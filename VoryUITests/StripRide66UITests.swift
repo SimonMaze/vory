@@ -1,13 +1,14 @@
 import XCTest
 
-/// The closed Duo's tab capsule under a chat's push and pop (the capsule rides under the page, not on its own timer), and
-/// #755 (the Board's options at the Board tab's root).
+/// The closed Duo's tab capsule under a chat's push and pop (the capsule slides across the strip's outer edge in step with
+/// the page, not on its own timer), and #755 (the Board's options at the Board tab's root).
 ///
-/// The capsule leaves the accessibility tree as a chat opens, so its drawn part is read from the bar's DEBUG frame log
+/// The capsule leaves the accessibility tree as a chat opens, so its place is read from the bar's DEBUG frame log
 /// (`-vory-morph-frames -vory-morph-log`, the `debug.morphlog` element): each drawn frame of the ride is a line
-/// "<wall time> ride <minX> <edge> <shown width> <capsule width> <scene>", the page's leading edge and the capsule's part
-/// drawn to the leading side of it. The log check guards the mask's arithmetic only; what the eye sees (no ghost, no cut)
-/// is read from recorded frames, not here.
+/// "<wall time> ride <minX> <edge> <shown width> <capsule width> <scene>", the capsule's place as drawn, the page's
+/// leading edge (the transition's progress times the window's width) and the part of the capsule inside the window. The
+/// log check guards the slide's arithmetic only; what the eye sees (no ghost, no cut) is read from recorded frames, not
+/// here.
 @MainActor
 final class StripRide66UITests: XCTestCase {
     private var app: XCUIApplication!
@@ -30,19 +31,25 @@ final class StripRide66UITests: XCTestCase {
         app.launch()
     }
 
-    /// The "ride" lines of the frame log: (edge, the capsule's minX, the part drawn).
-    private func rideLines() -> [(edge: Double, minX: Double, shown: Double)] {
+    /// The "ride" lines of the frame log: (edge, the capsule's minX, the part drawn, the capsule's width).
+    private func rideLines() -> [(edge: Double, minX: Double, shown: Double, width: Double)] {
         let text = (any("debug.morphlog").value as? String) ?? ""
         return text.split(separator: "\n").compactMap { line in
             let p = line.split(separator: " ")
-            guard p.count >= 6, p[1] == "ride", let minX = Double(p[2]), let edge = Double(p[3]), let shown = Double(p[4]) else { return nil }
-            return (edge, minX, shown)
+            guard p.count >= 6, p[1] == "ride", let minX = Double(p[2]), let edge = Double(p[3]), let shown = Double(p[4]),
+                  let width = Double(p[5]) else { return nil }
+            return (edge, minX, shown, width)
         }
     }
 
-    /// Open the first demo chat and go back, twice; every drawn frame of the ride keeps the capsule to the leading side
-    /// of the page's edge, the push and the pop are both followed (lines with the edge between the two ends), and the
-    /// capsule is back and in reach after each pop.
+    /// How far the capsule slides between the chat open and Chats at rest: the strip's center line from the edge (48),
+    /// half the capsule's width (25) and its touch margin (4).
+    private let slide = 48.0 + 25 + 4
+
+    /// Open the first demo chat and go back, twice; every drawn frame of the ride puts the capsule where the page's
+    /// progress says (its resting place plus the part of the slide still to go), the push and the pop are both followed
+    /// (lines with the edge between the two ends), the capsule is wholly out with the chat open and wholly in at rest, and
+    /// it is back and in reach after each pop.
     func testTheCapsuleRidesUnderAChatOnTheClosedStrip() throws {
         try launchDemo()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (identifier BEGINSWITH 'chat.')", "Packing list for the lake weekend")).firstMatch
@@ -63,12 +70,16 @@ final class StripRide66UITests: XCTestCase {
         let between = lines.filter { $0.edge > 1 && $0.edge < width - 1 }
         print("RIDE66 lines \(lines.count), between the ends \(between.count)")
         XCTAssertGreaterThanOrEqual(between.count, 8, "the ride wasn't followed frame by frame (\(between.count) lines mid-slide)")
-        // This guards the mask's arithmetic only (no part drawn past the page's edge; a fully covered capsule draws
-        // nothing). What the eye sees, no ghost and no cut, is read from recorded frames, not here.
-        for l in lines {
-            XCTAssertTrue(l.shown == 0 || l.minX + l.shown <= l.edge + 0.5,
-                          "the capsule drawn past the page's edge: edge \(l.edge), minX \(l.minX), shown \(l.shown)")
-        }
+        // This guards the slide's arithmetic only: one resting place behind every frame (the capsule moves with the
+        // page, not on its own), wholly out at some frame and wholly in at another. What the eye sees, no ghost and no
+        // cut, is read from recorded frames, not here.
+        let w = Double(width)
+        let rests = lines.map { $0.minX - (1 - min(1, max(0, $0.edge / w))) * slide }
+        let spread = (rests.max() ?? 0) - (rests.min() ?? 0)
+        print("RIDE66 resting place \(rests.min() ?? 0) to \(rests.max() ?? 0), spread \(spread)")
+        XCTAssertLessThanOrEqual(spread, 1, "the capsule didn't follow the page's progress: its resting place moved \(spread) pt")
+        XCTAssertTrue(lines.contains { $0.shown == 0 }, "the capsule was never wholly out with the chat open")
+        XCTAssertTrue(lines.contains { $0.width > 0 && $0.shown >= $0.width - 0.5 }, "the capsule was never wholly in at rest")
     }
 
     /// #755: at the Board tab's root, the bar's Board options opens the board's menu (Refresh), on the mock gateway

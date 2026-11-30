@@ -425,6 +425,26 @@ private struct MorphPageActions: ViewModifier {
         withTransaction(tr) { t = f; followed = nil }
     }
 
+    /// Back in front (#780): a followed push or pop that no transition runs any more ends where the stack stands,
+    /// unanimated, as `followTick` ends one it saw. The display link that ends a follow does not fire while the app is
+    /// away, and a `followed` left standing is what the bar draws: over a chat at rest it drew the list's end, so Back
+    /// and More stood as empty glass in the closed column and the chat's name was gone, while the bar headed for the chat.
+    func cameToFront() {
+        #if DEBUG
+        // One line for each return (the bar's state log drops a line the same as the last): its time is in it.
+        MorphFramesProbe.noteBarState(String(format: "front %.3f ", Date().timeIntervalSince1970) + debugLine)
+        #endif
+        guard !scrubbing, followed != nil, let nav = chatsNav, nav.transitionCoordinator == nil else { return }
+        followLink?.invalidate(); followLink = nil
+        let end: CGFloat = nav.viewControllers.count > 1 ? 0 : 1
+        var tr = Transaction(); tr.disablesAnimations = true
+        withTransaction(tr) {
+            followed = nil
+            t = end
+            if end >= 1 { settleOnRoot() }
+        }
+    }
+
     /// Where a page of the stack is on screen, as a fraction of the stack's width (0 in place, 1
     /// off the trailing edge), read through the presentation layers: the transition slides a
     /// wrapper around the page, whose own frame stays at 0.
@@ -670,6 +690,15 @@ struct MorphTopBar: View {
     /// control at a time in each capsule, the next one coming in as the last is gone. A gap
     /// between them (the list's set came in from the half) drew empty glass at every switch.
     static let handoff: CGFloat = 1 / 2.4
+    /// Where the closed strip's chat column finishes fading and shrinking in place; those slots carry no root control.
+    nonisolated static let columnEnd: CGFloat = 0.6
+    nonisolated static func columnOpacity(_ shown: CGFloat) -> Double {
+        Double(max(0, min(1, 1 - shown / columnEnd)))
+    }
+    nonisolated static func columnScale(shown: CGFloat, present: Bool) -> CGFloat {
+        guard present else { return 0.01 }
+        return max(0.01, min(1, 1 - shown / columnEnd))
+    }
     /// Reduce Motion: the two sets cross-fade at the halfway point instead of interpolating.
     private var shown: CGFloat { reduceMotion ? (t < 0.5 ? 0 : 1) : t }
     private var shownTarget: CGFloat { reduceMotion ? (target < 0.5 ? 0 : 1) : target }
@@ -823,7 +852,7 @@ struct MorphTopBar: View {
         // A chat has its own slots (`chatHas`): closed, its Back and More stand in the status column and the list's title
         // and trailing capsules go where they are; nothing moves from one place to another (#542).
         let awayHas = state.chat != nil ? chatHas(slot) : (holdSides ? true : (state.pushedTab != nil || state.opening ? slot == .mid || (slot == .trail && pushedActions != nil) : pageHas))
-        let has = !pushedAway && (shownTarget < 0.5 ? awayHas : pageHas)
+        let has = !pushedAway && ((slot.inColumn ? shown < Self.columnEnd : shownTarget < 0.5) ? awayHas : pageHas)
         // Closed, with the keyboard up and no room for the pair (#637): Back is merged into More and its slot goes.
         // Its control goes out of the view with it (`fits` below, where the chat's set is put up): a column slot that is
         // only not present keeps its frame and shrinks in place, and a Back left in it was still an element on the page,
@@ -840,7 +869,7 @@ struct MorphTopBar: View {
         // it with the morph left the Bots + standing beside the Back as it formed (feedback on 1.5
         // (17): "the back button leave behind a trail button once in the new window"). It comes
         // back with the usual move; a tab switch still shrinks it where it was.
-        let goesAtOnce = !present && state.away
+        let goesAtOnce = !present && state.away && !slot.inColumn
         if pushedAway {
             EmptyView()
         } else if let b = slot.inColumn ? columnFrame(slot) : (listFrames[slot] ?? lastListFrames[slot] ?? awayFrames[slot]) {
@@ -864,7 +893,7 @@ struct MorphTopBar: View {
                 // opacity is 0 and with no transition of their own (a fade in on top of the one
                 // here would lag it).
                 if shown < 1 {
-                    if let chat = state.chat, chatHas(slot), fits { chatContent(slot, chat).opacity(Double(max(0, 1 - shown * 2.4))).allowsHitTesting(shownTarget < 0.5).transition(.identity) }
+                    if let chat = state.chat, chatHas(slot), fits { chatContent(slot, chat).opacity(slot.inColumn ? Self.columnOpacity(shown) : Double(max(0, 1 - shown * 2.4))).allowsHitTesting(shownTarget < 0.5).transition(.identity) }
                     else if let tab = state.pushedTab ?? (state.opening ? .chats : nil), slot == .mid { pageBack(tab).opacity(Double(max(0, 1 - shown * 2.4))).allowsHitTesting(shownTarget < 0.5).transition(.identity) }
                     else if slot == .trail, let acts = pushedActions { pageActionButtons(acts).opacity(Double(max(0, 1 - shown * 2.4))).allowsHitTesting(shownTarget < 0.5).transition(.identity) }
                 }
@@ -1450,7 +1479,7 @@ private struct CapsuleFrame: ViewModifier {
             // circle: its own button is round, and a square around it would take touches it doesn't answer. The empty set
             // of kinds leaves every other slot as it was, without a second view for the capsule.
             .contentShape(squareHit ? ContentShapeKinds.interaction : [], .rect)
-            .scaleEffect(inPlace && !present ? 0.01 : 1)
+            .scaleEffect(inPlace ? MorphTopBar.columnScale(shown: widen, present: present) : 1)
             .position(x: present || inPlace ? frame.minX + width / 2 : frame.midX, y: frame.midY)
             // With the wheel's own slot: one snappy step open, and closed after the refresh.
             .animation(.snappy(duration: 0.3), value: open)

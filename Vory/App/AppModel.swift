@@ -365,8 +365,10 @@ final class AppModel {
         // them too (VoryApp).
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.store.remembered.reload()
-                await self?.gatewaysReadable()
+                guard let self else { return }
+                self.store.remembered.reload()
+                await self.gatewaysReadable()
+                await self.signInAgainIfExpired()
             }
         }
         // A runtime started away (a launch in the background) is in front once the app is.
@@ -394,7 +396,16 @@ final class AppModel {
     /// The saved gateways read again, once the Keychain can be read after a launch that couldn't (a phone still locked
     /// after a restart): then iCloud's pass runs and the gateway in use connects, as at a launch.
     func gatewaysReadable() async {
-        guard store.reloadIfUnreadable() else { return }
+        let installIDWasUnreadable = push.isInstallIDUnreadable
+        let installIDReady = push.reloadInstallIDIfUnreadable()
+        let reloaded = store.reloadIfUnreadable()
+        #if os(iOS)
+        if !store.isUnreadable { WatchSync.shared.flushIfNeeded() }
+        #endif
+        if installIDWasUnreadable, installIDReady, let rt = runtime, !rt.isEphemeral {
+            await push.syncRegistration(runtime: rt)
+        }
+        guard reloaded else { return }
         CloudSync.shared.syncNow()
         await activateSavedConnection()
     }
@@ -541,8 +552,31 @@ final class AppModel {
     /// turned the refresh token down: the remembered sign-in gets its go now, if it could not
     /// while the app was away or locked. A socket refused for another reason is left to the
     /// person (see `RememberedSignInCoordinator.signInAgainOnReturn`).
+    ///
+    /// One run at a time: an unlock into the app sends both the protected-data notification and the scene's return,
+    /// and two runs would race two remembered sign-ins (two Face ID prompts). A call while one runs waits for it.
     func signInAgainIfExpired() async {
-        guard let rt = runtime, let renewed = await rememberedSignIn.signInAgainOnReturn(rt), runtime === rt else { return }
+        if let running = signInAgainRun { await running.value; return }
+        let run = Task { @MainActor [weak self] in
+            await self?.signInAgainOnce()
+            self?.signInAgainRun = nil
+        }
+        signInAgainRun = run
+        await run.value
+    }
+
+    /// The run `signInAgainIfExpired` holds while it goes.
+    @ObservationIgnored private var signInAgainRun: Task<Void, Never>?
+
+    private func signInAgainOnce() async {
+        guard let rt = runtime else { return }
+        if rt.connection.hasAccessHeaders, !rt.secrets.access.isConfigured {
+            guard let saved = store.secretsIfReadable(for: rt.connection.id) else { return }
+            var merged = rt.secrets
+            merged.access = saved.access
+            await rt.replaceSecrets(merged)
+        }
+        guard runtime === rt, let renewed = await rememberedSignIn.signInAgainOnReturn(rt), runtime === rt else { return }
         await rt.replaceSecrets(renewed)
     }
 
@@ -553,7 +587,8 @@ final class AppModel {
 
     /// The Sign In sheet's Face ID button: the remembered sign-in, asked for by the person.
     func signInWithRemembered(_ c: GatewayConnection) async throws {
-        let renewed = try await rememberedSignIn.signInWithRemembered(c, access: store.secrets(for: c.id).access)
+        guard let existing = store.secretsIfReadable(for: c.id) else { throw ConnectionStoreError.secretsUnreadable }
+        let renewed = try await rememberedSignIn.signInWithRemembered(c, access: existing.access)
         if let rt = runtime, rt.connection.id == c.id {
             await rt.replaceSecrets(renewed)
         } else {

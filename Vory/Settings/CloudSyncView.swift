@@ -78,7 +78,7 @@ struct CloudSyncView: View {
             Section {
                 row("paintpalette", "Appearance", "Accent, theme and what a chat shows")
                 row("house", "Home", "Your name, the cards and their order")
-                row("cloud", "Bot looks", "Each bot's colour, body, eyes and photo")
+                row("cloud", "Bot looks", "Each bot's color, body, eyes and photo")
                 row("network", "Gateways", "Their addresses, session tokens and Cloudflare Access values, through iCloud Keychain")
             } header: { Text("What syncs") } footer: {
                 Text("Stays on each device: notifications, the app lock, the \(DeviceWords.isMac ? "sidebar" : "tab bar"), text size, and browser sign-ins (a gateway signed in with the browser asks once on each device).")

@@ -1,6 +1,6 @@
 import XCTest
 
-/// Settings › About says where the source code is and under which licence, as a link row. A
+/// Settings › About says where the source code is and under which license, as a link row. A
 /// screenshot of the row is kept. HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the demo copy.
 final class AboutSourceUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -42,9 +42,13 @@ final class AboutSourceUITests: XCTestCase {
         let e = ProcessInfo.processInfo.environment
         if let bundle = e["HERMES_E2E_BUNDLE"], !bundle.isEmpty {
             app = XCUIApplication(bundleIdentifier: bundle)
-            var args = ["-companionPromptShown", "YES", "-launchTab", "settings"]
-            if let u = e["HERMES_E2E_URL"], let t = e["HERMES_E2E_TOKEN"], !u.isEmpty, !t.isEmpty { args = ["-vory-demo-gateway", u, t, "Workshop"] + args }
-            app.launchArguments = args
+            // The mock's gateway when one is given, else the demo's own gateway: either way the app opens past onboarding.
+            let args = ["-companionPromptShown", "YES", "-launchTab", "settings"]
+            if let u = e["HERMES_E2E_URL"], let t = e["HERMES_E2E_TOKEN"], !u.isEmpty, !t.isEmpty {
+                app.launchArguments = ["-vory-demo-gateway", u, t, "Workshop"] + args
+            } else {
+                app.launchArguments = ["-vory-demo"] + args
+            }
         } else {
             app = XCUIApplication()
             app.launchArguments = ["-launchTab", "settings"]
@@ -58,7 +62,7 @@ final class AboutSourceUITests: XCTestCase {
         about.tap()
         // A link or a button, depending on how the list exposes it.
         guard let source = scrolledTo(app.descendants(matching: .any).matching(identifier: "about.source")) else { shot("about-no-source"); return XCTFail("no source code row on About") }
-        XCTAssertEqual(source.label, "Source code on GitHub, MIT licence")
+        XCTAssertEqual(source.label, "Source code on GitHub, MIT license")
         shot("about-source-row")
     }
 }

@@ -2,8 +2,8 @@ import SwiftUI
 import VoryCore
 
 /// Our own tab bar, drawn to the system Liquid Glass tab bar on iOS 27: a glass capsule of
-/// equal-width, icon-only tabs, a clear glass lens over the selected one (its label shows under
-/// the icon only there), and a detached glass compose circle the full height of the capsule.
+/// equal-width tabs, each an icon over its name along the bottom, a clear glass lens over the
+/// selected one, and a detached glass compose circle the full height of the capsule.
 /// The system TabView cannot draw this on the current iOS (a search-role tab renders inline),
 /// so the tab pages sit in a ZStack behind it instead.
 ///
@@ -29,9 +29,6 @@ struct VoryTabBar: View {
     /// takes the room). Applies as it is switched, no relaunch.
     @AppStorage(Self.showVoiceKey) private var showVoice = true
     static let showVoiceKey = "tabBar.showVoice"
-    /// Settings › Appearance › Tab labels: the word under the selected tab's icon, or icons only.
-    @AppStorage(Self.showLabelsKey) private var showLabels = true
-    static let showLabelsKey = "tabBar.showLabels"
 
     private func run(_ action: ComposeAction) {
         switch action {
@@ -111,8 +108,9 @@ struct VoryTabBar: View {
     /// the vertical strip instead. If the iPhone's portrait lock is ever lifted, a phone on its side
     /// would get this capped, centred bar too, as an iPad does: look at it then.
     static let maxHorizontalLength: CGFloat = 440 - 2 * 21
-    /// Down a strip the bar is compact, like the system's vertical bars: icons only, in 46 pt
-    /// slots and circles, so it fits under the navigation items the strip already holds.
+    /// Down a strip the bar is compact, like the system's vertical bars: icons only at rest (every
+    /// name shows under its icon only while the lens is dragged), in 42 pt slots and circles, so it
+    /// fits under the navigation items the strip already holds.
     private let verticalSlot: CGFloat = 42
     /// The closed Duo's column (#694): the circles and the capsule are as wide as the search button's glass under them
     /// (`TopBarRoom.columnSide`, 48), so the column reads as one. The capsule's slots keep their 42 pt down the strip and
@@ -266,23 +264,29 @@ struct VoryTabBar: View {
         .padding(inset)
     }
 
-    /// One tab: a large icon on its own, or a smaller icon over its label when it is selected
-    /// (no labels at all while the lens is being dragged, like the system bar, or when
-    /// Settings › Appearance › Tab labels is off).
+    /// One tab: its icon over its name. Along the bottom every tab shows its name, at rest and
+    /// while the lens is dragged, as the system's bottom bar does. Down a strip the icons stand
+    /// alone at rest and every name shows only while the lens is dragged, as the system's side
+    /// bars do.
     @ViewBuilder private func slot(_ tab: AppModel.AppTab, dragging: Bool) -> some View {
         let selected = (hoverTab ?? model.selectedTab) == tab
-        let labelled = selected && !dragging && showLabels && axis == .horizontal
+        let labelled = axis == .horizontal || dragging
         VStack(spacing: 2) {
-            icon(for: tab, size: axis == .vertical ? 21 : (labelled ? 21 : 25))
-                .frame(height: axis == .vertical ? 26 : (labelled ? 24 : 30))
+            icon(for: tab, size: 21)
+                .frame(height: axis == .vertical ? 26 : 24)
             if labelled {
-                Text(tab.title).font(.system(size: 10, weight: .semibold))
+                // Bold, not semibold: at 2x the thinner strokes of a longer word (Settings) fell short of contrast on the
+                // glass in dark mode. The same size as the system's label.
+                Text(tab.title).font(.system(size: 10, weight: .bold))
+                    // The label color, not the accent, which fell short of contrast on the glass in dark mode. The icons take
+                    // it too (below), so the lens alone marks the selected tab.
+                    .foregroundStyle(Color.primary)
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(selected ? Color.vory : Color.primary)
+        .foregroundStyle(Color.primary)
         .animation(.snappy(duration: 0.24), value: labelled)
         .overlay(alignment: .top) {
             if let b = badge(for: tab) { b.offset(x: 14, y: 4) }
@@ -296,6 +300,11 @@ struct VoryTabBar: View {
         .accessibilityIdentifier("tab.\(tab.rawValue)")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { select(tab) }
+        // The label keeps its fixed size, as the system tab bar's does. At the accessibility text sizes a press and hold
+        // shows the tab's icon and title enlarged instead (the large content viewer).
+        .accessibilityShowsLargeContentViewer {
+            Label(tab.title, systemImage: tab.symbol)
+        }
     }
 
     /// A press moves the lens under the finger once it is held for a moment or slides sideways;

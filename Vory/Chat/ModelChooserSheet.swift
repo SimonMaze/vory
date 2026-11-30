@@ -47,7 +47,7 @@ struct ModelChooserSheet: View {
             let groups = filtered(q)
             List {
                 if !favs.isEmpty {
-                    Section("Favourites") {
+                    Section("Favorites") {
                         ForEach(favs) { f in row(f, inFavourites: true) }
                             // Reordered in the whole list only: a search shows some of them.
                             .onMove(perform: q.isEmpty ? { favourites.move(gateway, from: $0, to: $1) } : nil)
@@ -135,15 +135,15 @@ struct ModelChooserSheet: View {
                     .frame(width: 30, height: 30).contentShape(.rect)
             }
             .buttonStyle(.borderless)
-            .help(isFav ? "Remove from favourites" : "Add to favourites")
-            .accessibilityLabel(isFav ? "Remove from favourites" : "Add to favourites")
+            .help(isFav ? "Remove from favorites" : "Add to favorites")
+            .accessibilityLabel(isFav ? "Remove from favorites" : "Add to favorites")
             .accessibilityIdentifier("models.star.\(f.id)")
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([f.model, provider, current ? "current" : nil, offered ? nil : "unavailable", isFav ? "favourite" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([f.model, provider, current ? "current" : nil, offered ? nil : "unavailable", isFav ? "favorite" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { if offered { pick(f) } }
-        .accessibilityAction(named: isFav ? "Remove from favourites" : "Add to favourites") { favourites.toggle(f, gateway) }
+        .accessibilityAction(named: isFav ? "Remove from favorites" : "Add to favorites") { favourites.toggle(f, gateway) }
         .accessibilityIdentifier(inFavourites ? "models.favrow.\(f.id)" : "models.row.\(f.id)")
     }
 

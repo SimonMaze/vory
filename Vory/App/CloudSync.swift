@@ -484,6 +484,7 @@ protocol GatewayStoring: AnyObject {
     var connections: [GatewayConnection] { get }
     func connection(id: UUID) -> GatewayConnection?
     func secrets(for id: UUID) -> GatewaySecrets
+    func secretsIfReadable(for id: UUID) -> GatewaySecrets?
     func upsert(_ connection: GatewayConnection, secrets: GatewaySecrets) throws
     /// Forgets the sign-in this device remembers for the gateway, if any (no Face ID needed).
     /// A merge while the device is locked cannot delete it: it is no longer offered, and is
@@ -498,6 +499,7 @@ protocol GatewayStoring: AnyObject {
 }
 
 extension GatewayStoring {
+    func secretsIfReadable(for id: UUID) -> GatewaySecrets? { secrets(for: id) }
     var isUnreadable: Bool { false }
     var removedHere: Set<UUID> { [] }
     func forgetRemoved(_ ids: Set<UUID>) {}
@@ -522,17 +524,25 @@ enum CloudGateways {
         var pushed = false
     }
 
-    /// The cloud's file. A dictionary in tests; the synced Keychain item in the app.
+    /// The cloud's file, or nil when the synced Keychain couldn't be read. A dictionary in tests; the synced Keychain
+    /// item in the app.
     struct Storage {
-        var load: () -> CloudGatewayFile
+        var load: () -> CloudGatewayFile?
         var save: (CloudGatewayFile) -> Void
 
         @MainActor static let keychain = Storage(
-            load: { Keychain.getSynced(account: CloudGateways.account).flatMap { try? JSONDecoder().decode(CloudGatewayFile.self, from: $0) } ?? CloudGatewayFile() },
+            load: {
+                switch Keychain.readSynced(account: CloudGateways.account) {
+                case .absent: CloudGatewayFile()
+                case .unreadable: nil
+                case .data(let data): (try? JSONDecoder().decode(CloudGatewayFile.self, from: data)) ?? CloudGatewayFile()
+                }
+            },
             save: { file in if let data = try? JSONEncoder().encode(file) { try? Keychain.setSynced(data, account: CloudGateways.account) } })
     }
 
-    static func load() -> CloudGatewayFile { Storage.keychain.load() }
+    /// The cloud's file for a count or a date on screen; empty when it couldn't be read.
+    static func load() -> CloudGatewayFile { Storage.keychain.load() ?? CloudGatewayFile() }
 
     nonisolated static func address(_ c: GatewayConnection) -> String {
         "\(c.gateway.description.lowercased())|\(c.authMode)|\(c.authProvider ?? "")"
@@ -557,22 +567,26 @@ enum CloudGateways {
     /// - A gateway removed here leaves the cloud and is remembered as removed.
     /// - `importNew`: gateways only the cloud has are added here. Off for a device that has
     ///   none yet, where bringing them in is Restore's job.
-    /// - A saved list that couldn't be read: nothing at all, not even the memory of what was pushed.
+    /// - A saved list, or the cloud's file, that couldn't be read: nothing at all, not even the memory of what was pushed.
     /// - No gateway here, and the device had pushed some: only the ones the person removed here leave the cloud. An
     ///   empty list is otherwise taken for one that hasn't come back yet, never for "removed them all".
     @discardableResult
     static func reconcile(store: any GatewayStoring, importNew: Bool, storage: Storage = .keychain,
                           defaults: UserDefaults = .standard, now: Double = Date().timeIntervalSince1970) -> Outcome {
-        guard !store.isUnreadable else { return Outcome() }
-        var file = storage.load()
+        guard !store.isUnreadable, var file = storage.load() else { return Outcome() }
         let before = file
         var out = Outcome()
         var stamps = (defaults.dictionary(forKey: stampsKey) as? [String: Double]) ?? [:]
         var seen = (defaults.dictionary(forKey: seenKey) as? [String: String]) ?? [:]
         let known = Set(defaults.stringArray(forKey: knownKey) ?? [])
 
-        func copy(of c: GatewayConnection) -> CloudGateway {
-            let secrets = store.secrets(for: c.id)
+        var readableSecrets: [UUID: GatewaySecrets] = [:]
+        for c in store.connections {
+            guard let s = store.secretsIfReadable(for: c.id) else { return Outcome() }
+            readableSecrets[c.id] = s
+        }
+
+        func copy(of c: GatewayConnection, secrets: GatewaySecrets) -> CloudGateway {
             // The backup address travels in its own item (`CloudAlternates`): a device on 1.5 (20)
             // writes this file back without it, and would drop it for everyone.
             var c = c
@@ -581,8 +595,9 @@ enum CloudGateways {
         }
 
         for c in store.connections {
+            guard let localSecrets = readableSecrets[c.id] else { return Outcome() }
             let id = c.id.uuidString
-            let mine = copy(of: c)
+            let mine = copy(of: c, secrets: localSecrets)
             if let i = file.gateways.firstIndex(where: { $0.connection.id == c.id }) {
                 let theirs = file.gateways[i]
                 if theirs.signature == mine.signature {
@@ -603,7 +618,7 @@ enum CloudGateways {
                     conn.authMode = theirs.connection.authMode
                     conn.authProvider = theirs.connection.authProvider
                     conn.connectionKind = theirs.connection.connectionKind
-                    var secrets = store.secrets(for: c.id)
+                    var secrets = localSecrets
                     if theirs.connection.authMode == .sessionToken { secrets.sessionToken = theirs.sessionToken }
                     secrets.access = theirs.access
                     if (try? store.upsert(conn, secrets: secrets)) != nil {
@@ -678,12 +693,19 @@ enum CloudAlternates {
         var updatedAt: Double
     }
 
+    /// The backups' item, or nil when the synced Keychain couldn't be read.
     struct Storage {
-        var load: () -> [String: Entry]
+        var load: () -> [String: Entry]?
         var save: ([String: Entry]) -> Void
 
         @MainActor static let keychain = Storage(
-            load: { Keychain.getSynced(account: CloudAlternates.account).flatMap { try? JSONDecoder().decode([String: Entry].self, from: $0) } ?? [:] },
+            load: {
+                switch Keychain.readSynced(account: CloudAlternates.account) {
+                case .absent: [:]
+                case .unreadable: nil
+                case .data(let data): (try? JSONDecoder().decode([String: Entry].self, from: data)) ?? [:]
+                }
+            },
             save: { file in if let data = try? JSONEncoder().encode(file) { try? Keychain.setSynced(data, account: CloudAlternates.account) } })
     }
 
@@ -691,9 +713,8 @@ enum CloudAlternates {
     @discardableResult
     static func reconcile(store: any GatewayStoring, storage: Storage = .keychain, listedIDs: Set<String>? = nil,
                           defaults: UserDefaults = .standard, now: Double = Date().timeIntervalSince1970) -> [UUID] {
-        // A saved list that couldn't be read: no backup is taken as gone.
-        guard !store.isUnreadable else { return [] }
-        var file = storage.load()
+        // A saved list, or the backups' item, that couldn't be read: no backup is taken as gone.
+        guard !store.isUnreadable, var file = storage.load() else { return [] }
         let before = file
         var changed: [UUID] = []
         var stamps = (defaults.dictionary(forKey: stampsKey) as? [String: Double]) ?? [:]
@@ -718,18 +739,21 @@ enum CloudAlternates {
                 stamps[id] = now; seen[id] = mine ?? none
             } else if theirs.updatedAt > (stamps[id] ?? 0) || seen[id] == nil {
                 // Edited on another device (or new to this one): taken.
+                guard let secrets = store.secretsIfReadable(for: c.id) else { continue }
                 var conn = c
                 conn.alternate = theirs.alternate.flatMap { try? GatewayURL.normalize($0) }
-                if (try? store.upsert(conn, secrets: store.secrets(for: c.id))) != nil {
+                if (try? store.upsert(conn, secrets: secrets)) != nil {
                     changed.append(c.id)
                     stamps[id] = theirs.updatedAt; seen[id] = theirs.alternate ?? none
                 }
             }
         }
-        // Gateways gone from this device and from the list: their backups go too.
+        // Gateways gone from this device and from the list: their backups go too. A list that couldn't be read takes
+        // none of them for gone.
         let ids = Set(store.connections.map(\.id.uuidString))
-        let listed = listedIDs ?? Set(CloudGateways.load().gateways.map(\.connection.id.uuidString))
-        for id in file.keys where !ids.contains(id) && !listed.contains(id) { file[id] = nil }
+        if let listed = listedIDs ?? CloudGateways.Storage.keychain.load().map({ Set($0.gateways.map(\.connection.id.uuidString)) }) {
+            for id in file.keys where !ids.contains(id) && !listed.contains(id) { file[id] = nil }
+        }
         defaults.set(stamps, forKey: stampsKey)
         defaults.set(seen, forKey: seenKey)
         if file != before { storage.save(file) }
@@ -743,7 +767,7 @@ enum CloudAlternates {
 @Observable
 final class CloudSync {
     static let shared = CloudSync()
-    static let enabledKey = "cloudSync.enabled"
+    static let enabledKey = GatewaySyncMemory.enabledKey
     static let deviceIDKey = "cloudSync.deviceID"
     static let erasedSeenKey = "cloudSync.erasedSeen"
     /// In the key-value store: when the iCloud data was last erased from a device.
@@ -783,7 +807,8 @@ final class CloudSync {
     var enabled: Bool {
         didSet {
             UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
-            if enabled { pausedByErase = nil; syncNow() }
+            // Off, no pass runs to take a removal made here, so none is kept.
+            if enabled { pausedByErase = nil; syncNow() } else if let store { store.forgetRemoved(store.removedHere) }
         }
     }
     private(set) var lastSyncedAt: Date?
@@ -830,7 +855,7 @@ final class CloudSync {
 
     private init() {
         let defaults = UserDefaults.standard
-        enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? true
+        enabled = GatewaySyncMemory.isSyncEnabled(in: defaults)
         autoBackup = defaults.object(forKey: Self.autoBackupKey) as? Bool ?? true
         let last = defaults.double(forKey: Self.lastOwnBackupKey)
         lastOwnBackupAt = last > 0 ? Date(timeIntervalSince1970: last) : nil

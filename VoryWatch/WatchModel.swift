@@ -103,8 +103,25 @@ final class WatchModel {
     private var activation = UUID()
     /// One move at a time into or out of the phone's demo (#502, `WatchDemoRules.DemoMove`).
     private var demoMove = WatchDemoRules.DemoMove()
+    /// Latest context held back while the Watch Keychain is still locked before first unlock.
+    private var pendingContext: [String: Any]?
+
+    func reloadGatewaysIfUnreadable() async {
+        let reloaded = store.reloadIfUnreadable()
+        if reloaded {
+            looks = BotLooks.load()
+            if usage == nil { usage = WidgetSnapshot.load()?.usage }
+        }
+        if let ctx = pendingContext, !store.isUnreadable {
+            pendingContext = nil
+            receive(context: ctx)
+        } else if reloaded, runtime == nil, let c = store.active {
+            await activate(c)
+        }
+    }
 
     func start() async {
+        await reloadGatewaysIfUnreadable()
         #if DEBUG
         // Simulator/e2e only: seed a gateway from the environment instead of typing it on a watch.
         let env = ProcessInfo.processInfo.environment
@@ -290,6 +307,7 @@ final class WatchModel {
 
     /// Background refresh for a complication push.
     func refreshForWidgets() async {
+        await reloadGatewaysIfUnreadable()
         if runtime == nil, let c = store.active { await activate(c) }
         runtime?.publishSnapshot(refreshSessions: true)
         // The complications cannot go through the iPhone: their numbers are refreshed here.
@@ -329,6 +347,12 @@ final class WatchModel {
 
     /// The phone sends every saved gateway plus its secrets as one application context.
     private func receive(context: [String: Any]) {
+        if store.isUnreadable, !store.reloadIfUnreadable() {
+            pendingContext = context
+            syncStatus = "Waiting for unlock…"
+            return
+        }
+        pendingContext = nil
         // The phone runs the demo (#502): shown here through the phone, kept nowhere.
         let inDemo = context[WatchDemoRules.demoKey] as? Bool == true
         if let ldata = context["looks"] as? Data, let l = try? JSONDecoder().decode(BotLooks.self, from: ldata) {
@@ -346,7 +370,12 @@ final class WatchModel {
               let connections = try? JSONDecoder().decode([GatewayConnection].self, from: cdata),
               let secrets = try? JSONDecoder().decode([String: GatewaySecrets].self, from: sdata) else { return }
         for c in connections {
-            if let s = secrets[c.id.uuidString] { try? store.upsert(c, secrets: s) }
+            if let s = secrets[c.id.uuidString] {
+                guard (try? store.upsert(c, secrets: s)) != nil else {
+                    pendingContext = context
+                    return
+                }
+            }
         }
         // The running gateway takes what changed on the phone: a new address starts it again,
         // new credentials go to its client (they used to wait for the next launch).
@@ -629,8 +658,8 @@ final class WatchPushRegistrar: PushRegistrationSyncing {
             "device_name": .string(WKInterfaceDevice.current().name),
             "registered_at": .string(ISO8601DateFormatter().string(from: Date())),
         ]
-        payload.merge(PushRelay.deviceFileFields()) { $1 }
         do {
+            payload.merge(try PushRelay.deviceFileFields()) { $1 }
             let data = try JSONEncoder().encode(JSONValue.object(payload))
             let body: JSONValue = ["path": .string(path), "data_url": .string("data:application/json;base64," + data.base64EncodedString()), "overwrite": true]
             let _: ManagedUploadResult = try await runtime.api.send("POST", "/api/files/upload", json: body)

@@ -101,7 +101,7 @@ struct ModelMenuContent: View {
             let options = shown
             let favs = favourites.list(chat.runtime.connection.id)
             if !favs.isEmpty {
-                Section("Favourites") {
+                Section("Favorites") {
                     ForEach(favs) { f in favouriteItem(f) }
                 }
             }

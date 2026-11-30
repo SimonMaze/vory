@@ -102,6 +102,10 @@ public final class ConnectionStore {
         self.keepsNothing = keepsNothing
         self.isUnreadable = unreadable
         if unreadable { return }
+        // While sync is off no pass runs to take a removal, so none is kept (one kept from before is let go).
+        if !keepsNothing, !GatewaySyncMemory.isSyncEnabled(in: defaults) {
+            defaults.removeObject(forKey: Self.removedKey)
+        }
         if !keepsNothing, let s = defaults.string(forKey: Self.activeKey), let id = UUID(uuidString: s), connections.contains(where: { $0.id == id }) {
             savedActiveID = id
         } else {
@@ -140,14 +144,26 @@ public final class ConnectionStore {
         }
     }
 
-    public func secrets(for id: UUID) -> GatewaySecrets {
+    /// The gateway's saved secrets, or nil when the Keychain could not be read. An absent or
+    /// undecodable item answers with empty secrets, never nil, so only an unreadable Keychain
+    /// holds callers back.
+    public func secretsIfReadable(for id: UUID) -> GatewaySecrets? {
         if id == GatewayConnection.demoID || keepsNothing { return GatewaySecrets() }
-        return Keychain.getCodable(GatewaySecrets.self, account: secretsAccount(id)) ?? GatewaySecrets()
+        guard !isUnreadable else { return nil }
+        switch Keychain.read(account: secretsAccount(id)) {
+        case .unreadable: return nil
+        case .absent: return GatewaySecrets()
+        case .data(let data): return (try? JSONDecoder().decode(GatewaySecrets.self, from: data)) ?? GatewaySecrets()
+        }
+    }
+
+    public func secrets(for id: UUID) -> GatewaySecrets {
+        secretsIfReadable(for: id) ?? GatewaySecrets()
     }
 
     public func saveSecrets(_ secrets: GatewaySecrets, for id: UUID) {
-        guard id != GatewayConnection.demoID, !keepsNothing else { return }
-        try? Keychain.setCodable(secrets, account: secretsAccount(id))
+        guard id != GatewayConnection.demoID, !keepsNothing, !isUnreadable else { return }
+        guard (try? Keychain.setCodable(secrets, account: secretsAccount(id))) != nil else { return }
         if let i = connections.firstIndex(where: { $0.id == id }) {
             connections[i].hasAccessHeaders = secrets.access.isConfigured
             try? persistIndex()
@@ -164,8 +180,12 @@ public final class ConnectionStore {
         try? persistIndex()
         if savedActiveID == id { savedActiveID = connections.first?.id }
         // Kept until the iCloud pass takes it: a removal the person made is the only way every gateway may leave the
-        // iCloud copy at once.
-        defaults.set((removedHere.map(\.uuidString) + [id.uuidString]).sorted(), forKey: Self.removedKey)
+        // iCloud copy at once. While sync is off no pass runs, so nothing is kept.
+        if GatewaySyncMemory.isSyncEnabled(in: defaults) {
+            defaults.set(removedHere.union([id]).map(\.uuidString).sorted(), forKey: Self.removedKey)
+        } else {
+            defaults.removeObject(forKey: Self.removedKey)
+        }
     }
 
     /// The gateways the person removed here that the iCloud pass hasn't taken yet.
@@ -191,9 +211,15 @@ public final class ConnectionStore {
 /// What iCloud's gateway pass remembers in the defaults (`CloudGateways`): the gateways this device pushed, and when
 /// each last agreed with the iCloud copy.
 public enum GatewaySyncMemory {
+    public static let enabledKey = "cloudSync.enabled"
     public static let knownKey = "cloudSync.knownGateways"
     public static let stampsKey = "cloudSync.gatewayStamps"
     public static let seenKey = "cloudSync.gatewaySeen"
+
+    /// Whether iCloud sync is on in `defaults` (on unless switched off).
+    public static func isSyncEnabled(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: enabledKey) as? Bool ?? true
+    }
 
     /// Forgets the pushed gateways, and their stamps: the pass then takes none of them for removed here.
     public static func forget(in defaults: UserDefaults) {
@@ -208,13 +234,16 @@ public enum GatewaySyncMemory {
 }
 
 /// A write the store refused.
-public enum ConnectionStoreError: LocalizedError, Sendable {
+public enum ConnectionStoreError: LocalizedError, Equatable, Sendable {
     /// The saved list couldn't be read (a phone still locked after a restart): saving now would replace it.
     case listUnreadable
+    /// A gateway's saved secrets couldn't be read: saving over them would wipe its Access headers or tokens.
+    case secretsUnreadable
 
     public var errorDescription: String? {
         switch self {
         case .listUnreadable: "Your saved gateways can't be read until this device is unlocked. Unlock it and try again."
+        case .secretsUnreadable: "This gateway's saved credentials can't be read until this device is unlocked. Unlock it and try again."
         }
     }
 }

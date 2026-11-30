@@ -49,9 +49,9 @@ struct AcknowledgementsView: View {
     var body: some View {
         SettingsList {
             SettingsHeaderSection(title: "Acknowledgements", symbol: "doc.text", color: .gray,
-                                  description: "Open-source code inside Vory, and the licence each comes under.")
+                                  description: "Open-source code inside Vory, and the license each comes under.")
             if list.isEmpty {
-                Section { Text("The licences couldn't be read.").foregroundStyle(.secondary) }
+                Section { Text("The licenses couldn't be read.").foregroundStyle(.secondary) }
             }
             ForEach(list) { item in
                 Section {

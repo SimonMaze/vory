@@ -1465,6 +1465,11 @@ private struct CapsuleFrame: ViewModifier {
     func body(content: Content) -> some View {
         let open = pull.map { $0.refreshing || $0.shown > 0 } ?? false
         let width = inPlace ? frame.width : present ? frame.width + (open ? side * 1.4 * widen : 0) : 0
+        // A status-column slot shrinks about its middle (`MorphTopBar.columnScale`): its control inside the glass, and the
+        // glass by its own shape (#797). Scaled from outside the glass, the glass shrank in place but its control was drawn
+        // full size from the shrunken glass's corner, so on a slow swipe back the chevron and the ellipsis slid off their
+        // glass and over the chat. The hit shapes shrink with it, as before. Every other slot keeps a scale of 1.
+        let scale = inPlace ? MorphTopBar.columnScale(shown: widen, present: present) : 1
         content
             .frame(width: width, height: present || inPlace ? frame.height : 0)
             #if DEBUG
@@ -1473,13 +1478,13 @@ private struct CapsuleFrame: ViewModifier {
             // The page's glass under the capsule stays still when it is touched (#344).
             .barShieldShape(square: squareHit)
             .clipShape(.capsule)
-            .glassEffect(present && !bare ? .regular : .identity, in: .capsule)
+            .scaleEffect(scale)
+            .glassEffect(present && !bare ? .regular : .identity, in: Capsule().scale(scale))
             // The glass's capsule is its hit shape as well: on a 44 pt slot a circle, so a touch at a corner went to what's
             // under the bar. A button's slot takes the whole square (#584). A menu's slot (More, the bot menu) keeps the
             // circle: its own button is round, and a square around it would take touches it doesn't answer. The empty set
             // of kinds leaves every other slot as it was, without a second view for the capsule.
-            .contentShape(squareHit ? ContentShapeKinds.interaction : [], .rect)
-            .scaleEffect(inPlace ? MorphTopBar.columnScale(shown: widen, present: present) : 1)
+            .contentShape(squareHit ? ContentShapeKinds.interaction : [], Rectangle().scale(scale))
             .position(x: present || inPlace ? frame.minX + width / 2 : frame.midX, y: frame.midY)
             // With the wheel's own slot: one snappy step open, and closed after the refresh.
             .animation(.snappy(duration: 0.3), value: open)

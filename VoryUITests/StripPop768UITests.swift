@@ -86,6 +86,29 @@ final class StripPop768UITests: XCTestCase {
         return (frames, handover)
     }
 
+    /// The chat's Back and More as the frame log lays them out since `t0` (#797): how many lines, the largest move of either
+    /// one's middle from its place at rest (its last line before `t0`), and how many lines stand outside the strip. The log
+    /// has the laid-out place, not the drawn glyph, so this can't see a glyph leave its glass; it checks only that the
+    /// column itself stays put in the strip.
+    private func columnMoves(since t0: Double) -> (lines: Int, largest: Double, outside: Int) {
+        let text = (any("debug.morphlog").value as? String) ?? ""
+        let width = Double(app.windows.firstMatch.frame.width)
+        var rest: [String: (x: Double, y: Double)] = [:]
+        var lines = 0, outside = 0
+        var largest = 0.0
+        for line in text.split(separator: "\n") {
+            let p = line.split(separator: " ")
+            guard p.count >= 6, p[1] == "columnBack" || p[1] == "columnMore", let time = Double(p[0]), let x = Double(p[2]),
+                  let y = Double(p[3]), let w = Double(p[4]), let h = Double(p[5]), w > 0, h > 0 else { continue }
+            let name = String(p[1]), mid = (x: x + w / 2, y: y + h / 2)
+            guard time >= t0 else { rest[name] = mid; continue }
+            lines += 1
+            if mid.x < width - 120 { outside += 1 }
+            if let r = rest[name] { largest = max(largest, abs(mid.x - r.x), abs(mid.y - r.y)) }
+        }
+        return (lines, largest, outside)
+    }
+
     /// Every drawn frame with the page between `low` and `high` has something in the strip: the capsule drawn, or the
     /// chat's Back or More there; at least `atLeast` such frames, so a swipe too quick to look at can't pass. Where the
     /// handover is logged, neither share is near nothing at once through the middle of the swipe.
@@ -99,6 +122,10 @@ final class StripPop768UITests: XCTestCase {
         for h in handover where h.progress >= 0.1 && h.progress <= 0.9 {
             XCTAssertGreaterThanOrEqual(max(h.out, h.into), 0.15, "\(look): the strip's handover near nothing at progress \(h.progress): Back and More \(h.out), the capsule \(h.into)")
         }
+        let column = columnMoves(since: t0)
+        print("STRIP797 \(look) column lines \(column.lines), largest move \(String(format: "%.1f", column.largest)) pt, outside the strip \(column.outside)")
+        XCTAssertEqual(column.outside, 0, "\(look): Back or More stood outside the strip at \(column.outside) logged frames")
+        XCTAssertLessThanOrEqual(column.largest, 1, "\(look): Back or More moved \(String(format: "%.1f", column.largest)) pt from its place at rest")
     }
 
     /// The audit, every issue printed and attached; the issues whose element lies within `touched` returned.

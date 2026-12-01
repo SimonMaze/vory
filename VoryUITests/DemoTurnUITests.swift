@@ -20,6 +20,7 @@ final class DemoTurnUITests: XCTestCase {
     }
 
     private func send(_ words: String) {
+        app.focusComposer(timeout: 20)
         guard let composer = hittable(app.textViews.matching(identifier: "composer.text"), timeout: 20) else {
             return XCTFail("no composer for \"\(words)\"")
         }

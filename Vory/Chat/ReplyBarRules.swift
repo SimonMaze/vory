@@ -95,6 +95,22 @@ enum ReplyBarRules {
             - dockShift(safeBottom: safeBottom, keyboardUp: false, barBelow: barReserve > 0, noBarBelowWide: noBarBelowWide)
     }
 
+    // MARK: Riding the keyboard (#777)
+
+    /// The dock's bottom edge above the window's bottom edge at rest, with no keyboard and no lift: the safe area's
+    /// bottom, the bar's reserve, and the shift (`restingDockBottom` is the window's height less this).
+    static func restDistance(safeBottom: CGFloat, barReserve: CGFloat, noBarBelowWide: Bool = false) -> CGFloat {
+        safeBottom + barReserve + dockShift(safeBottom: safeBottom, keyboardUp: false, barBelow: barReserve > 0, noBarBelowWide: noBarBelowWide)
+    }
+
+    /// The dock's bottom edge above the window's bottom edge, from the keyboard's height above that edge alone (`keyboard`,
+    /// 0 with none): the rest distance at rest, the keyboard's top with the keyboard up (the card `gap` above it, by the
+    /// dock's own padding), and the higher of the two in between. The dock had a rest place and a keyboard place switched
+    /// as the keyboard was announced, ahead of its animation: the bar jumped before the keyboard moved, and after a swipe
+    /// down it held where the keyboard had left it, then dropped. Read in the layout pass that has the keyboard's inset, it
+    /// moves only as the keyboard does.
+    static func dockDistance(keyboard: CGFloat, rest: CGFloat) -> CGFloat { max(rest, keyboard) }
+
     // MARK: Hold to dictate
 
     /// How long a press is held before it dictates, and how far it may move first.

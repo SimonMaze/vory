@@ -144,6 +144,44 @@ import Testing
         #expect(w.0 - w.1 - shift == R.restingDockBottom(windowHeight: w.0, safeBottom: w.1, barReserve: 0, noBarBelowWide: true))
     }
 
+    // MARK: Riding the keyboard (#777)
+
+    /// The rest distance is the rest place as before: the window's height less restingDockBottom. A 17 Pro, an SE, an
+    /// iPad with the bar under the chat, the closed Duo (678 tall, 15 pt).
+    @Test(arguments: [(CGFloat(874), CGFloat(34), CGFloat(0)), (667, 0, 0), (1194, 20, 43), (678, 15, 0)])
+    func theRestDistanceIsTheRestPlace(_ w: (CGFloat, CGFloat, CGFloat)) {
+        #expect(R.restDistance(safeBottom: w.1, barReserve: w.2) == w.0 - (R.restingDockBottom(windowHeight: w.0, safeBottom: w.1, barReserve: w.2) ?? 0))
+    }
+
+    /// Both ends as before: with no keyboard the rest distance (the card 21 above the edge on a 17 Pro, 8 on the closed
+    /// Duo, 8 above the bar on an iPad); with the keyboard up the keyboard's top, the card 8 above it.
+    @Test func bothEndsAsBefore() {
+        #expect(R.dockDistance(keyboard: 0, rest: R.restDistance(safeBottom: 34, barReserve: 0)) == 13)
+        #expect(R.dockDistance(keyboard: 336, rest: 13) == 336)
+        #expect(R.dockDistance(keyboard: 0, rest: R.restDistance(safeBottom: 15, barReserve: 0)) == 0)
+        #expect(R.dockDistance(keyboard: 304, rest: 0) == 304)
+        #expect(R.dockDistance(keyboard: 0, rest: R.restDistance(safeBottom: 20, barReserve: 43)) == 63)
+        #expect(R.dockDistance(keyboard: 398, rest: 63) == 398)
+    }
+
+    /// In between, continuous: never under the keyboard or the rest place, and a point more of keyboard moves the dock a
+    /// point at most. The bar waits at rest until the keyboard reaches it, then rides it.
+    @Test func continuousInBetween() {
+        let rest = R.restDistance(safeBottom: 34, barReserve: 0)
+        var last = R.dockDistance(keyboard: 0, rest: rest)
+        for k in stride(from: CGFloat(1), through: 336, by: 1) {
+            let d = R.dockDistance(keyboard: k, rest: rest)
+            #expect(d >= k && d >= rest)
+            #expect(abs(d - last) <= 1)
+            last = d
+        }
+    }
+
+    /// A hardware keyboard's short bar (55 pt on an iPad) under the rest place over Vory's tab bar: the dock stays at rest.
+    @Test func aShortKeyboardBarUnderTheRestPlace() {
+        #expect(R.dockDistance(keyboard: 55, rest: R.restDistance(safeBottom: 20, barReserve: 43)) == 63)
+    }
+
     // MARK: Hold to dictate
 
     /// Only on the pill: never on a focused field (its selection, cursor and edit menu stay as they are).

@@ -66,6 +66,31 @@ struct VoryTabBar: View {
     /// 34 pt on phones with a home indicator, 0 on a home-button phone (iPhone SE), which iOS 26
     /// still runs on, and whatever the window has after a fold or a resize.
     @Environment(\.windowGeometry) private var windowGeometry
+    /// The lens's tint down a strip depends on it (`lensTint`).
+    @Environment(\.colorScheme) private var colorScheme
+    /// The lens's dark tint down a strip, by the look (#796). In the light look 0.22 lets the selected icon's accent read on
+    /// it. In the dark look the clear lens draws lighter than the bar around it, and while held it lenses the names under it
+    /// into a faint copy below them, so the white name stood on too light a patch for the held contrast audit: it takes
+    /// one step above the least darker tint that passes there.
+    static let lensTintLight: Double = 0.22
+    static let lensTintDark: Double = 0.26
+    private var lensTint: Double {
+        guard colorScheme == .dark else { return Self.lensTintLight }
+        #if DEBUG
+        if let tried = Self.lensDarkTried { return tried }
+        #endif
+        return Self.lensTintDark
+    }
+    #if DEBUG
+    /// DEBUG only, never in a release build (#796): a dark tint to try, from `lens-dark-tint.txt` in the app's Caches,
+    /// written there by a test run to find the least strength the held audit passes at. Read once; no file, no change.
+    static let lensDarkTried: Double? = {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+              let text = try? String(contentsOf: caches.appendingPathComponent("lens-dark-tint.txt"), encoding: .utf8),
+              let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)), value >= 0, value <= 1 else { return nil }
+        return value
+    }()
+    #endif
     /// How far the capsule hangs into the home-indicator area: the full 13 pt when there is one.
     /// Without one the capsule would hang off the screen, so it hangs by what is there (nothing on
     /// an SE) and keeps the rest as a gap above the screen edge instead.
@@ -109,16 +134,39 @@ struct VoryTabBar: View {
     /// would get this capped, centred bar too, as an iPad does: look at it then.
     static let maxHorizontalLength: CGFloat = 440 - 2 * 21
     /// Down a strip the bar is compact, like the system's vertical bars: icons only at rest (every
-    /// name shows under its icon only while the lens is dragged), in 42 pt slots and circles, so it
-    /// fits under the navigation items the strip already holds.
+    /// name shows under its icon only while the lens is dragged), 42 pt across, so it fits beside
+    /// the navigation items the strip already holds.
+    private let verticalAcross: CGFloat = 42
+    /// Each slot's length down a strip at rest: icons only, tightly spaced, as the system's side bar stands (#796).
     private let verticalSlot: CGFloat = 42
+    /// While the lens is held down a strip, the bar grows as the system's does (#796): each slot as tall as a slot along
+    /// the bottom (the 56 pt capsule less its insets), so a name fits under its icon at full size, and the capsule this
+    /// much wider. The capsule keeps its resting place in the layout and its bottom edge: it grows over the page, to each
+    /// side and upward, never toward the mic circle under it, which it would merge with in the glass container.
+    private let verticalSlotExpanded: CGFloat = 48
+    private let expandedWidthFactor: CGFloat = 1.5
+    /// The name's row under each icon: one line of the 10 pt bold label, kept on every slot whether the name shows or not.
+    static let nameRow: CGFloat = 12
+    /// The resting capsule's length down a strip.
+    private var verticalCapsuleLength: CGFloat { CGFloat(max(1, tabs.count)) * verticalSlot + inset * 2 }
+    /// Down a strip, the bar is expanded while the lens is held.
+    private var expanded: Bool { axis == .vertical && (dragX != nil || Self.heldForTest) }
+    #if DEBUG
+    /// UI tests of #796 (`TabHeldAudit796UITests`): with `-vory-test-bar-held`, a side bar stands as if its lens were held
+    /// on the selected tab (expanded, every name shown), so the accessibility audit can read the bar held.
+    static let heldForTest = ProcessInfo.processInfo.arguments.contains("-vory-test-bar-held")
+    #else
+    static let heldForTest = false
+    #endif
+    /// For the capsule's glass to morph between its resting and expanded shapes (`glassEffectID`).
+    @Namespace private var glassSpace
     /// The closed Duo's column (#694): the circles and the capsule are as wide as the search button's glass under them
-    /// (`TopBarRoom.columnSide`, 48), so the column reads as one. The capsule's slots keep their 42 pt down the strip and
+    /// (`TopBarRoom.columnSide`, 48), so the column reads as one. The capsule's slots keep their length down the strip and
     /// are 40 across. Any other vertical bar is as it was.
     private var closedColumn: Bool { axis == .vertical && TopBarRoom.closedStrip(barsVertical: true, size: windowGeometry.bounds.size) }
     private var circleSize: CGFloat { axis == .vertical ? (closedColumn ? TopBarRoom.columnSide : 42) : barHeight }
     /// The capsule's width down a strip: one slot and the inset each side, or the column's side on the closed Duo.
-    private var verticalCapsuleWidth: CGFloat { closedColumn ? TopBarRoom.columnSide : verticalSlot + inset * 2 }
+    private var verticalCapsuleWidth: CGFloat { closedColumn ? TopBarRoom.columnSide : verticalAcross + inset * 2 }
 
     var body: some View {
         let gap = axis == .horizontal ? circleGap : Self.stripGroupGap
@@ -205,7 +253,7 @@ struct VoryTabBar: View {
             let slotWidth = axis == .horizontal ? slotAlong : slotAcross
             let slotHeight = axis == .horizontal ? slotAcross : slotAlong
             let selectedIndex = CGFloat(tabs.firstIndex(of: model.selectedTab) ?? 0)
-            let dragging = dragX != nil
+            let dragging = dragX != nil || (axis == .vertical && Self.heldForTest)
             let lensAlong: CGFloat = {
                 guard let x = dragX else { return inset + selectedIndex * slotAlong }
                 return min(max(inset, x - slotAlong / 2), length - inset - slotAlong)
@@ -219,7 +267,10 @@ struct VoryTabBar: View {
                 GlassEffectContainer {
                     Capsule().fill(.clear)
                         .frame(width: slotWidth, height: slotHeight)
-                        .glassEffect(.clear.interactive(), in: .capsule)
+                        // Down a strip the lens is tinted a little dark, so the selected icon's accent reads on it, and a
+                        // little darker in the dark look (`lensTint`, #796).
+                        .glassEffect(axis == .vertical ? Glass.clear.tint(Color.black.opacity(lensTint)).interactive() : .clear.interactive(),
+                                     in: .capsule)
                 }
                 .scaleEffect(dragging ? 1.12 : 1)
                 .offset(x: lensX, y: lensY)
@@ -249,9 +300,23 @@ struct VoryTabBar: View {
             .gesture(barGesture(slotAlong: slotAlong), including: gestureMask)
             .onChange(of: touching) { _, on in if !on { DispatchQueue.main.async { dragGone() } } }
         }
-        .frame(width: axis == .vertical ? verticalCapsuleWidth : nil,
-               height: axis == .horizontal ? barHeight : CGFloat(max(1, tabs.count)) * verticalSlot + inset * 2)
+        // Down a strip, the capsule as drawn: resting, or expanded while the lens is held (#796).
+        .frame(width: axis == .vertical ? verticalCapsuleWidth * (expanded ? expandedWidthFactor : 1) : nil,
+               height: axis == .horizontal ? barHeight
+                   : CGFloat(max(1, tabs.count)) * (expanded ? verticalSlotExpanded : verticalSlot) + inset * 2)
         .glassEffect(.regular, in: .capsule)
+        .glassEffectID(axis == .vertical ? "capsule" : nil, in: glassSpace)
+        .animation(.snappy(duration: 0.2), value: expanded)
+        // Down a strip, the layout keeps the resting capsule's size: the expanded one is drawn over the page from there,
+        // centered across and kept to its bottom edge, so nothing else moves. Along the bottom this is the same frame.
+        .frame(width: axis == .vertical ? verticalCapsuleWidth : nil,
+               height: axis == .horizontal ? barHeight : verticalCapsuleLength, alignment: .bottom)
+        // The system's own feedback, one for the whole drag (#796; a new generator was made at each tab it passed): a
+        // light tap as the lens lifts, and a selection tick at each tab it passes, not at the drop.
+        .sensoryFeedback(.impact(weight: .light), trigger: dragX != nil) { was, now in !was && now }
+        .sensoryFeedback(.selection, trigger: hoverTab) { _, now in now != nil }
+        // A bar that goes away mid-drag (no drop, no cancel) leaves no drag interval open.
+        .onDisappear { Smooth.end("tabDrag") }
     }
 
     private func iconRow(slotWidth: CGFloat, slotHeight: CGFloat, dragging: Bool) -> some View {
@@ -267,27 +332,16 @@ struct VoryTabBar: View {
     /// One tab: its icon over its name. Along the bottom every tab shows its name, at rest and
     /// while the lens is dragged, as the system's bottom bar does. Down a strip the icons stand
     /// alone at rest and every name shows only while the lens is dragged, as the system's side
-    /// bars do.
+    /// bars do: there the whole capsule grows while the lens is held (`sideContent`, #796). What a
+    /// slot is for VoiceOver and the audit is the same on both.
     @ViewBuilder private func slot(_ tab: AppModel.AppTab, dragging: Bool) -> some View {
         let selected = (hoverTab ?? model.selectedTab) == tab
         let labelled = axis == .horizontal || dragging
-        VStack(spacing: 2) {
-            icon(for: tab, size: 21)
-                .frame(height: axis == .vertical ? 26 : 24)
-            if labelled {
-                // Bold, not semibold: at 2x the thinner strokes of a longer word (Settings) fell short of contrast on the
-                // glass in dark mode. The same size as the system's label.
-                Text(tab.title).font(.system(size: 10, weight: .bold))
-                    // The label color, not the accent, which fell short of contrast on the glass in dark mode. The icons take
-                    // it too (below), so the lens alone marks the selected tab.
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1).minimumScaleFactor(0.8)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
+        Group {
+            if axis == .vertical { sideContent(tab, dragging: dragging) } else { bottomContent(tab, labelled: labelled) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(Color.primary)
-        .animation(.snappy(duration: 0.24), value: labelled)
         .overlay(alignment: .top) {
             if let b = badge(for: tab) { b.offset(x: 14, y: 4) }
         }
@@ -307,6 +361,58 @@ struct VoryTabBar: View {
         }
     }
 
+    /// Down a strip (#796), as the system's side bar: the icon alone at rest, the selected one in the accent; while the
+    /// lens is held the slot is taller and the name shows under its icon at full size, and the tab under the lens is the
+    /// one whose icon is in the accent. Every name is in the label color, the one under the lens too: small accent text
+    /// on the lens's tint fell short of contrast in light mode (the held audit). No name is drawn at rest, so none is
+    /// there for the contrast audit to read.
+    @ViewBuilder private func sideContent(_ tab: AppModel.AppTab, dragging: Bool) -> some View {
+        let lit = (dragging ? (hoverTab ?? model.selectedTab) : model.selectedTab) == tab
+        VStack(spacing: 2) {
+            icon(for: tab, size: 21)
+                .frame(height: 24)
+                .foregroundStyle(lit ? Color.accentColor : Color.primary)
+            if dragging {
+                // Bold, as along the bottom, and at full size: the expanded slot fits the longest name whole.
+                Text(tab.title).font(.system(size: 10, weight: .bold))
+                    .lineLimit(1)
+                    .foregroundStyle(Color.primary)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: dragging)
+    }
+
+    /// Along the bottom: every tab's icon over its name, at rest and while the lens is dragged, as the system's bottom
+    /// bar does (as before #796's side bar changes).
+    @ViewBuilder private func bottomContent(_ tab: AppModel.AppTab, labelled: Bool) -> some View {
+        VStack(spacing: 2) {
+            icon(for: tab, size: 21)
+                .frame(height: 24)
+            Color.clear
+                .frame(height: Self.nameRow)
+                .overlay {
+                    if labelled {
+                        // Bold, not semibold: at 2x the thinner strokes of a longer word (Settings) fell short of contrast
+                        // on the glass in dark mode. The same size as the system's label.
+                        Text(tab.title).font(.system(size: 10, weight: .bold))
+                            // The label color, not the accent, which fell short of contrast on the glass in dark mode. The
+                            // icons take it too (below), so the lens alone marks the selected tab.
+                            .foregroundStyle(Color.primary)
+                            // Down a strip the name may shrink further than along the bottom: its room is narrower there.
+                            .lineLimit(1).minimumScaleFactor(axis == .vertical ? 0.7 : 0.8)
+                            // Down a strip, 2 pt in from each side of the slot: the lens's copy of the names is masked to
+                            // the lens less its rim (36.8 pt on the closed column), and a name as wide as the slot
+                            // (Settings) lost its first and last letters there (#796). The name fits by its scale factor;
+                            // at 0.8 Settings still didn't, and was cut short.
+                            .padding(.horizontal, axis == .vertical ? 2 : 0)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.18), value: labelled)
+        }
+    }
+
     /// A press moves the lens under the finger once it is held for a moment or slides sideways;
     /// the tab under the lens is tinted as it passes and the page switches to it when the lens
     /// is dropped. A quick press is a tap on that tab.
@@ -318,11 +424,14 @@ struct VoryTabBar: View {
                 let held = Date().timeIntervalSince(pressStart ?? Date()) > 0.22
                 let slid = abs(axis == .horizontal ? v.translation.width : v.translation.height) > 8
                 guard dragX != nil || held || slid else { return }
-                if dragX == nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                if dragX == nil {
+                    // The lens lifts: the drag is one animation interval for the hitch metrics (`Smooth`), to its drop or
+                    // its cancel. Its tap and the tick at each tab it passes are the capsule's `sensoryFeedback`.
+                    Smooth.begin("tabDrag")
+                }
                 let along = axis == .horizontal ? v.location.x : v.location.y
                 dragX = along
                 if let tab = tab(at: along, slotAlong: slotAlong), tab != (hoverTab ?? model.selectedTab) {
-                    UISelectionFeedbackGenerator().selectionChanged()
                     hoverTab = tab
                     #if DEBUG
                     if tab != model.selectedTab { TabBarDragTesting.cancelSoon { testCancel = $0 } }
@@ -330,6 +439,7 @@ struct VoryTabBar: View {
                 }
             }
             .onEnded { v in
+                Smooth.end("tabDrag")
                 let along = axis == .horizontal ? v.location.x : v.location.y
                 let dropped = dragX != nil
                 dragX = nil
@@ -361,6 +471,7 @@ struct VoryTabBar: View {
     /// (a cancelled tap) does nothing. The tint and the page never disagree.
     private func dragGone() {
         guard dragX != nil || pressStart != nil else { return }
+        Smooth.end("tabDrag")
         let lifted = dragX != nil
         let target = hoverTab
         dragX = nil

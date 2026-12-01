@@ -34,14 +34,27 @@ public enum PushRelay {
 
     public static var isConfigured: Bool { url != nil }
 
-    /// Existing credentials, or freshly minted ones written to the Keychain.
-    public static func credentials() -> Credentials {
-        if let c = Keychain.getCodable(Credentials.self, account: credentialsAccount) { return c }
-        let c = Credentials(installID: UUID().uuidString.lowercased(),
-                            secret: randomToken(48),
-                            payloadKey: SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64EncodedString() })
-        try? Keychain.setCodable(c, account: credentialsAccount)
-        return c
+    /// Existing credentials from the Keychain, or freshly minted ones persisted when none exist yet.
+    /// Throws when the Keychain cannot be read or cannot persist a newly minted key.
+    public static func loadOrMintCredentials() throws -> Credentials {
+        switch Keychain.read(account: credentialsAccount) {
+        case .unreadable(let status):
+            throw KeychainError(status: status)
+        case .data(let data):
+            if let c = try? JSONDecoder().decode(Credentials.self, from: data) { return c }
+            fallthrough
+        case .absent:
+            let c = Credentials(installID: UUID().uuidString.lowercased(),
+                                secret: randomToken(48),
+                                payloadKey: SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64EncodedString() })
+            try Keychain.setCodable(c, account: credentialsAccount)
+            return c
+        }
+    }
+
+    /// Existing or newly minted credentials, or nil when the Keychain cannot be read or written.
+    public static func credentials() -> Credentials? {
+        try? loadOrMintCredentials()
     }
 
     private static func randomToken(_ bytes: Int) -> String {
@@ -51,9 +64,9 @@ public enum PushRelay {
     }
 
     /// Fields for the device registration file the gateway's relay reads.
-    public static func deviceFileFields() -> [String: JSONValue] {
+    public static func deviceFileFields() throws -> [String: JSONValue] {
         guard let url else { return [:] }
-        let c = credentials()
+        let c = try loadOrMintCredentials()
         return ["relay": .object(["url": .string(url.absoluteString), "install_id": .string(c.installID), "secret": .string(c.secret)]),
                 "payload_key": .string(c.payloadKey)]
     }
@@ -61,7 +74,7 @@ public enum PushRelay {
     /// Registers (or refreshes) this device with the relay. Safe to call on every token change.
     public static func register(deviceToken: String, platform: String, bundleID: String, environment: String, liveActivityToken: String? = nil) async throws {
         guard let url else { return }
-        let c = credentials()
+        let c = try loadOrMintCredentials()
         var body: [String: JSONValue] = ["install_id": .string(c.installID), "secret": .string(c.secret), "device_token": .string(deviceToken),
                                          "platform": .string(platform), "bundle_id": .string(bundleID), "environment": .string(environment)]
         if let t = liveActivityToken { body["live_activity_token"] = .string(t) }
@@ -77,7 +90,8 @@ public enum PushRelay {
 
     public static func unregister() async {
         guard let url else { return }
-        let c = credentials()
+        guard case .data(let data) = Keychain.read(account: credentialsAccount),
+              let c = try? JSONDecoder().decode(Credentials.self, from: data) else { return }
         var req = URLRequest(url: url.appending(path: "v1/register"))
         req.httpMethod = "DELETE"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

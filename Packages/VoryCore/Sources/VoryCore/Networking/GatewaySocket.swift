@@ -40,7 +40,7 @@ public enum SocketError: LocalizedError, Sendable {
         case .notConnected: return "Not connected to the gateway."
         case .timeout(let m): return "Timed out waiting for \(m)."
         case .closed(let code, let reason): return "WebSocket closed (\(code))\(reason.isEmpty ? "" : ": \(reason)")"
-        case .cancelled: return "Cancelled."
+        case .cancelled: return "Canceled."
         case .refused(let status, _, let cloudflare, _): return "The gateway's address answered the WebSocket with HTTP \(status)\(cloudflare ? " from Cloudflare" : "")."
         }
     }

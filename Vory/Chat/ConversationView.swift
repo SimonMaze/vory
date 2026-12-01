@@ -24,16 +24,18 @@ struct ConversationView: View {
     struct DraftReplacement { var text: String; var id: String? }
     @State private var dockHeight: CGFloat = 60
     #if os(iOS)
-    /// The tab bar's height under the chat, when it is there and runs along the bottom.
-    private var barReserve: CGFloat { model.tabBarReserved && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    /// The tab bar's height under the chat, when it is there at rest and runs along the bottom. At rest, not as it is now:
+    /// the bar steps aside for the keyboard, and a reserve that went with it moved the dock ahead of the keyboard (#777).
+    /// The dock rides the keyboard's inset up from this rest place instead (`ReplyBarRules.dockDistance`).
+    private var barReserve: CGFloat { model.tabBarReservedAtRest && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
     /// The fold of a partly open Duo across the window (a laptop pose): the dock moves up above
     /// it, with Apple's margin, when the keyboard has pushed it onto the fold, and while an open
     /// list (+, "/", "@") would reach across it from under the fold (Duo stage 2;
     /// `ReservedRegions.dockLift`).
     @Environment(\.reservedRegions) private var regions
-    /// The bottom of the dock's slot, lift and bar reserve included (window space): the lift
-    /// is worked out from where the dock stands unlifted, never from where the lift has put
-    /// it. Measured lifted, the dock was off the fold, the lift went to 0 and it dropped back.
+    /// The bottom of the dock's slot (window space), for the DEBUG readout. The lift is worked out from where the dock
+    /// stands unlifted (`foldLift(keyboard:)`), never from where the lift has put it: measured lifted, the dock was off the
+    /// fold, the lift went to 0 and it dropped back.
     @State private var dockSlotBottom: CGFloat = 0
     /// How far the composer's open list reaches above its bottom edge (`ComposerListReach`).
     @State private var listReach: CGFloat = 0
@@ -53,16 +55,19 @@ struct ConversationView: View {
     }
     /// How far the top bar stands up in the status band (the open Duo upright); 0 elsewhere.
     @Environment(\.barLift) private var barLift
-    private var foldLift: CGFloat {
-        guard dockSlotBottom > 0, dockHeight > 0 else { return 0 }
-        let bottom = dockSlotBottom - barReserve - dockShift
+    /// The lift off the fold for the dock where it stands unlifted with the keyboard `keyboard` points above the window's
+    /// bottom edge (`dockPlace`).
+    private func foldLift(keyboard: CGFloat) -> CGFloat {
+        let window = windowGeometry.bounds.height
+        guard window > 0, dockHeight > 0 else { return 0 }
+        let bottom = window - ReplyBarRules.dockDistance(keyboard: keyboard, rest: restDistance)
         let dock = CGRect(x: 0, y: bottom - dockHeight, width: 1, height: dockHeight)
         let listTop = listReach > 0 ? bottom - BottomDock.bottomPadding - listReach : nil
         return regions.dockLift(dock: dock, listTop: listTop, held: liftHeldForList, restingBottom: restingDockBottom)
     }
-    /// Where the dock's bottom edge stands with no keyboard, in the same space as `foldLift`'s `bottom` (window space, the
-    /// bar's reserve taken off): the window's safe bottom less the bar's reserve, less the 59 shift. Nil until the window is
-    /// measured.
+    /// Where the dock's bottom edge stands with no keyboard, in the same space as `foldLift(keyboard:)`'s `bottom` (window
+    /// space): the window's safe bottom less the bar's reserve, less the 59 shift; the window's height less the rest
+    /// distance. Nil until the window is measured.
     private var restingDockBottom: CGFloat? {
         ReplyBarRules.restingDockBottom(windowHeight: windowGeometry.bounds.height, safeBottom: windowGeometry.safeArea.bottom,
                                         barReserve: barReserve, noBarBelowWide: noBarBelowWide)
@@ -70,23 +75,25 @@ struct ConversationView: View {
     /// #731: a wide window (the chat beside the list, or opened from Home) with no tab bar under the chat. The bar rests
     /// lower there (`ReplyBarRules.wideDrop`): nothing at the bottom to rest level with.
     private var noBarBelowWide: Bool { wide && barReserve == 0 }
-    /// 59: the dock's shift below 57's place at rest (`ReplyBarRules.dockShift`): negative on a phone with a home
-    /// indicator, 0 with the keyboard up or the tab bar under the chat.
-    private var dockShift: CGFloat {
-        ReplyBarRules.dockShift(safeBottom: windowGeometry.safeArea.bottom, keyboardUp: windowGeometry.keyboardOverlap > 0,
-                                barBelow: barReserve > 0, noBarBelowWide: noBarBelowWide)
+    /// The dock's bottom edge above the window's bottom edge at rest (`ReplyBarRules.restDistance`): the safe area's
+    /// bottom, the bar's reserve at rest, and 59's shift below 57's place (negative on a phone with a home indicator).
+    private var restDistance: CGFloat {
+        ReplyBarRules.restDistance(safeBottom: windowGeometry.safeArea.bottom, barReserve: barReserve, noBarBelowWide: noBarBelowWide)
     }
     #if DEBUG
-    /// #731's measure: the dock's rest terms on a 1 pt element (`debug.dockrest`), with `-vory-dock-rest` only.
+    /// #731's measure: the dock's rest terms on a 1 pt element (`debug.dockrest`), with `-vory-dock-rest` only. #777: with
+    /// the keyboard's height above the window's edge as the dock reads it (`kb`) and the dock's distance from it (`distance`).
     static let dockRestOn = ProcessInfo.processInfo.arguments.contains("-vory-dock-rest")
-    private var dockRestReadout: String {
+    private func dockRestReadout(keyboard: CGFloat, lift: CGFloat) -> String {
         let g = windowGeometry
         func n(_ v: CGFloat) -> String { String(format: "%.1f", v) }
+        let shift = ReplyBarRules.dockShift(safeBottom: g.safeArea.bottom, keyboardUp: false, barBelow: barReserve > 0, noBarBelowWide: noBarBelowWide)
         return "safeBottom \(n(g.safeArea.bottom));overhang \(n(ReplyBarRules.overhang));gap \(n(ReplyBarRules.gap))"
-            + ";barReserve \(n(barReserve));vertical \(model.tabBarVertical ? 1 : 0);wide \(wide ? 1 : 0);foldLift \(n(foldLift))"
-            + ";noBarBelowWide \(noBarBelowWide ? 1 : 0);dockShift \(n(dockShift))"
+            + ";barReserve \(n(barReserve));vertical \(model.tabBarVertical ? 1 : 0);wide \(wide ? 1 : 0);foldLift \(n(lift))"
+            + ";noBarBelowWide \(noBarBelowWide ? 1 : 0);dockShift \(n(shift))"
             + ";restingGap \(n(ReplyBarRules.restingGap(safeBottom: g.safeArea.bottom, noBarBelowWide: noBarBelowWide)))"
             + ";slotBottom \(n(dockSlotBottom));window \(n(g.bounds.height));keyboard \(n(g.keyboardOverlap))"
+            + ";kb \(n(keyboard));rest \(n(restDistance));distance \(n(ReplyBarRules.dockDistance(keyboard: keyboard, rest: restDistance)))"
     }
     #endif
     #endif
@@ -345,12 +352,6 @@ struct ConversationView: View {
             // as the fallback (`keyboardOverlap`, the window's number, unanimated).
             thread(chat)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
-            #if DEBUG
-            if Self.dockRestOn {
-                Color.clear.frame(width: 1, height: 1).allowsHitTesting(false)
-                    .accessibilityElement().accessibilityIdentifier("debug.dockrest").accessibilityLabel(dockRestReadout)
-            }
-            #endif
             // The dock is a sibling, not an overlay of the thread: it sits in the keyboard's own
             // safe area and rides the keyboard's animation (2026-10-11: the bar "lags
             // behind the keyboard opening and closing", "the keyboard collapses completely
@@ -359,12 +360,7 @@ struct ConversationView: View {
             // Above the tab bar when the bar stands under the chat (a wide layout with the bar
             // along the bottom: the open Duo upright, the iPad): the pages do not pick up the
             // bar's inset on this iOS (see MainTabView), and the dock sat under the bar.
-            dock(chat).frame(maxWidth: wide ? ChatStyle.readingColumn : .infinity, alignment: .bottom).padding(.bottom, barReserve + foldLift + dockShift)
-                .environment(\.chatHeaderBottom, chatHeaderBottom)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { dockSlotBottom = $0 }
-                .onPreferenceChange(ComposerListReach.self) { listReach = $0 }
-                .onChange(of: listReach > 0) { _, open in if !open { liftHeldForList = false } }
-                .onChange(of: listReach > 0 && foldLift > 0) { _, lifted in if lifted { liftHeldForList = true } }
+            dockPlace(chat)
         }
             // On a one-column layout the morph bar (MorphTopBar) draws the chat's controls; on a
             // wide window this header does, over the detail column.
@@ -515,6 +511,40 @@ struct ConversationView: View {
     /// The bound was 400 pt, which the dock passes at the accessibility sizes; the half-open Duo's lift then read a stale
     /// height (#669).
     static func keepsDockHeight(_ height: CGFloat, window: CGFloat) -> Bool { height > 0 && (window <= 0 || height < window) }
+
+    #if os(iOS)
+    /// #777: the dock in a frame that keeps the keyboard's region and not the home indicator's, so it ends at the keyboard's
+    /// top with a keyboard and at the window's bottom edge without one. The keyboard's height above that edge is read from
+    /// the frame in the layout pass that has the keyboard's inset, and the dock stands `ReplyBarRules.dockDistance` above
+    /// the edge: its rest place, or the keyboard's top, whichever is higher. Nothing switches when the keyboard is
+    /// announced, so the dock moves only as the keyboard's inset does: with its animation, and frame by frame in a swipe
+    /// down. (59's shift and the bar's reserve switched ahead of that animation: the bar jumped before the keyboard moved,
+    /// and after a swipe down it held where the keyboard had left it, then dropped.)
+    private func dockPlace(_ chat: ChatSession) -> some View {
+        GeometryReader { g in
+            let keyboard = max(0, windowGeometry.bounds.height - g.frame(in: .global).maxY)
+            let lift = foldLift(keyboard: keyboard)
+            ZStack(alignment: .bottom) {
+                #if DEBUG
+                if Self.dockRestOn {
+                    Color.clear.frame(width: 1, height: 1).allowsHitTesting(false)
+                        .accessibilityElement().accessibilityIdentifier("debug.dockrest")
+                        .accessibilityLabel(dockRestReadout(keyboard: keyboard, lift: lift))
+                }
+                #endif
+                dock(chat).frame(maxWidth: wide ? ChatStyle.readingColumn : .infinity, alignment: .bottom)
+                    .padding(.bottom, max(0, restDistance - keyboard) + lift)
+                    .environment(\.chatHeaderBottom, chatHeaderBottom)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { dockSlotBottom = $0 }
+                    .onPreferenceChange(ComposerListReach.self) { listReach = $0 }
+                    .onChange(of: listReach > 0) { _, open in if !open { liftHeldForList = false } }
+                    .onChange(of: listReach > 0 && lift > 0) { _, lifted in if lifted { liftHeldForList = true } }
+            }
+            .frame(width: g.size.width, height: g.size.height, alignment: .bottom)
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+    }
+    #endif
 
     private func dock(_ chat: ChatSession) -> some View {
         BottomDock(chat: chat, text: $composerText, quote: $composerQuote, namespace: glassNamespace, readOnly: route.readOnly)

@@ -136,7 +136,7 @@ final class ChatScrollUITests: XCTestCase {
     }
 
     private func sendMarathon(_ steps: Int) {
-        let composer = app.textViews["composer.text"].firstMatch
+        let composer = app.focusComposer(timeout: 30)
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         composer.tap()
         let prompt = "marathon \(steps)"

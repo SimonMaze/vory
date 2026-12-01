@@ -4,11 +4,11 @@ import XCTest
 /// Settings and the Chats list, each light and dark, in the demo. Every issue is printed; the test fails only on an issue
 /// whose element lies on the bar (its tabs and its voice and compose circles).
 ///
-/// Left out of the failing rule: the selected tab's title text, a static text inside a tab button. It is the bar's
-/// fixed 10 pt label (VoryTabBar's slot, `Text(tab.title).font(.system(size: 10, weight: .semibold))`), whose size and
-/// color the foot fix does not touch. Before the fix the mask cut that label in half at the bar's frame, so the audit
-/// could not measure it; drawn whole, it reports the label's own fixed size and its contrast on the glass. Those are
-/// the label's, tracked apart, and printed here marked "excluded". The tab buttons and the circles stay judged.
+/// Left out of the failing rule: a Dynamic Type issue on a tab's title text (a static text inside a tab button), and
+/// only that. The selected tab's label keeps a fixed 10 pt size, as the system tab bar's does, and each tab offers the
+/// large content viewer in its place (the tab's icon and title, shown on a press and hold at the accessibility text
+/// sizes). If the audit still reports the fixed size, that issue is printed marked "excluded". The label's contrast,
+/// any other issue on it, the tab buttons and the circles stay judged.
 ///
 /// HERMES_E2E_BUNDLE names the demo copy to drive, as the other demo tests take it.
 @MainActor
@@ -38,8 +38,8 @@ final class TabBarAudit774UITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab.'")).allElementsBoundByIndex.map(\.frame)
     }
 
-    /// The audit, every issue printed and attached; the issues whose element lies on the bar returned, but for a tab's
-    /// title text (a static text inside a tab button), which is printed as excluded.
+    /// The audit, every issue printed and attached; the issues whose element lies on the bar returned, but for a Dynamic
+    /// Type issue on a tab's title text (a static text inside a tab button), which is printed as excluded.
     private func audit(_ name: String) throws -> [String] {
         let bar = barFrames, tabs = tabFrames
         print("AUDIT774 \(name) bar controls \(bar.count)")
@@ -52,8 +52,8 @@ final class TabBarAudit774UITests: XCTestCase {
                 print("AUDIT774 \(name) \(line)")
                 return true
             }
-            if e.elementType == .staticText, tabs.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(e.frame) }) {
-                print("AUDIT774 \(name) excluded (a tab's title text) \(line)")
+            if issue.auditType == .dynamicType, e.elementType == .staticText, tabs.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(e.frame) }) {
+                print("AUDIT774 \(name) excluded (a tab's title text, Dynamic Type) \(line)")
             } else {
                 print("AUDIT774 \(name) ON THE BAR \(line)")
                 flagged.append(line)

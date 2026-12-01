@@ -397,6 +397,11 @@ extension DemoGateway {
            let data = Data(base64Encoded: b64) {
             return (name, data)
         }
+        // The JSON upload the app sends: the path, and the bytes as a data URL ("data:<type>;base64,<bytes>").
+        if let name = payload["path"] as? String ?? payload["name"] as? String, let url = payload["data_url"] as? String,
+           let comma = url.firstIndex(of: ","), let data = Data(base64Encoded: String(url[url.index(after: comma)...])) {
+            return (name, data)
+        }
         // multipart/form-data: the file part's name and bytes.
         guard let boundary = contentType.components(separatedBy: "boundary=").last, contentType.contains("multipart") else { return ("upload.bin", body) }
         let marker = Data(("--" + boundary).utf8)

@@ -27,6 +27,8 @@ public enum Keychain {
     /// Tests only: every device-only read answers as if the Keychain had returned this status, as a phone that is still
     /// locked after a restart does (errSecInteractionNotAllowed). Nil reads normally.
     nonisolated(unsafe) public static var forcedReadStatus: OSStatus?
+    /// Tests only: every synced read answers as if the Keychain had returned this status. Nil reads normally.
+    nonisolated(unsafe) public static var forcedSyncedReadStatus: OSStatus?
     nonisolated(unsafe) private static var memory: [String: Data] = [:]
     private static let memoryLock = NSLock()
     /// Reads, writes (a value) or removes (nil) an in-memory item; returns what is there after.
@@ -206,15 +208,28 @@ public enum Keychain {
         }
     }
 
-    public static func getSynced(account: String) -> Data? {
+    /// The synced item, or why there is none: absent only on errSecItemNotFound, unreadable on any other failure.
+    public static func readSynced(account: String) -> Read {
         #if DEBUG
-        if memoryOnly { return inMemory("cloud:" + account) }
+        if let s = forcedSyncedReadStatus { return s == errSecItemNotFound ? .absent : .unreadable(s) }
+        if memoryOnly { return inMemory("cloud:" + account).map(Read.data) ?? .absent }
         #endif
         var q = cloudBase(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
-        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        switch status {
+        case errSecSuccess: return (out as? Data).map(Read.data) ?? .unreadable(errSecDecode)
+        case errSecItemNotFound: return .absent
+        default: return .unreadable(status)
+        }
+    }
+
+    /// The synced item's data, for a caller to whom "unreadable" and "absent" are the same.
+    public static func getSynced(account: String) -> Data? {
+        if case .data(let d) = readSynced(account: account) { return d }
+        return nil
     }
 
     public static func deleteSynced(account: String) {

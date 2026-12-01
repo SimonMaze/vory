@@ -732,7 +732,6 @@ struct AppearanceView: View {
     #if os(iOS)
     @AppStorage(ChatStyle.closeKeyboardAfterSend) private var closeKeyboardAfterSend = false
     @AppStorage(VoryTabBar.showVoiceKey) private var showVoiceButton = true
-    @AppStorage(VoryTabBar.showLabelsKey) private var showTabLabels = true
     #endif
     @AppStorage(ComposeAction.holdKey) private var composeHold = ComposeAction.holdDefault.rawValue
     @Environment(\.editMode) private var editMode
@@ -767,7 +766,7 @@ struct AppearanceView: View {
             #endif
             Section {
                 AccentPicker()
-            } header: { Text("Accent") } footer: { Text("Buttons, the selected tab, links and your bubbles take this colour. Bots keep their own.") }
+            } header: { Text("Accent") } footer: { Text("Buttons, the selected tab, links and your bubbles take this color. Bots keep their own.") }
             Section {
                 Picker("Theme", selection: $scheme) {
                     Text("System").tag("system")
@@ -883,10 +882,9 @@ struct AppearanceView: View {
                 Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. On a hardware keyboard Return sends and Shift-Return adds a line either way; ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one. A tap in the chat closes it either way.")
             }
             Section {
-                Toggle("Tab labels", isOn: $showTabLabels)
                 Toggle("Voice button", isOn: $showVoiceButton)
-            } header: { Text("Labels and the voice button") } footer: {
-                Text("Tab labels shows the page's name under the selected icon; off, the bar is icons only. The Voice button is the mic circle beside the bar, a fresh chat by voice (held, it offers the bots); off, the bar takes its room, and voice mode still starts from a chat's + panel, or by holding a chat's mic when Settings › Voice › Hold the mic to is Start voice mode.")
+            } footer: {
+                Text("The mic circle beside the bar starts a fresh chat by voice (held, it offers the bots); off, the bar takes its room, and voice mode still starts from a chat's + panel, or by holding a chat's mic when Settings › Voice › Hold the mic to is Start voice mode.")
             }
             Section {
                 Picker("Tap", selection: $composeTap) {
@@ -933,7 +931,7 @@ struct AppearanceView: View {
                     Text("Rounded").tag("rounded")
                     Text("Plain").tag("plain")
                 }
-                Toggle("Bot colour on replies", isOn: $botTint)
+                Toggle("Bot color on replies", isOn: $botTint)
                 Toggle("Wide replies", isOn: $wideReplies)
                 Picker("Text size", selection: $textSize) {
                     Text("Small").tag("small")
@@ -1063,10 +1061,10 @@ struct AboutView: View {
                     .accessibilityIdentifier("about.website")
                 // Vory is open source: the code anyone can read, and the licence it is under.
                 Link(destination: Self.sourceURL) {
-                    LabeledContent { Text("MIT licence").foregroundStyle(.secondary) }
+                    LabeledContent { Text("MIT license").foregroundStyle(.secondary) }
                            label: { Label("Source code on GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
                 }
-                .accessibilityLabel("Source code on GitHub, MIT licence")
+                .accessibilityLabel("Source code on GitHub, MIT license")
                 .accessibilityIdentifier("about.source")
                 // The open-source code inside the app, and each licence in full.
                 NavigationLink { AcknowledgementsView().pushedPage() } label: { Label("Acknowledgements", systemImage: "doc.text") }

@@ -163,7 +163,12 @@ struct RootView: View {
         // Manager or Split View window. The window's shape decides, never the device or a pose.
         .environment(\.wideLayout, wide)
         .onChange(of: liveWide, initial: true) { _, w in if scenePhase != .background { shownWide = w } }
-        .onChange(of: scenePhase) { _, phase in if phase != .background { shownWide = liveWide } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .background { shownWide = liveWide }
+            // Back in front: a chat's push or pop the app left in the middle of ends where the Chats stack stands, so
+            // the bar draws where it is heading (#780).
+            if phase == .active, MorphTopBar.on { MorphState.shared.cameToFront() }
+        }
         .onChange(of: wide, initial: true) { _, w in model.wideLayout = w }
         // Belt and braces: the same value again once the layout has settled after a change of
         // shape (the Duo's turn from one column to two).
@@ -300,12 +305,10 @@ struct MainTabView: View {
     var body: some View {
         let tabs = TabLayout.parse(layoutRaw).visible(hiding: model.hiddenTabs)
         let barHeight = VoryTabBar.reservedHeight(in: windowGeometry)
-        // On the closed strip, a chat's push and pop on Chats cover the capsule instead of timing it out: the chat's page
-        // passes over it as the system's own tab bar is covered by a pushed page (`RidesUnderChat`), drawn from the place
-        // the top bar already follows every frame (`MorphState.followed`, else its timed `t`). Before this change the capsule
-        // slid toward the edge and faded on its own 0.3 s, over the chat sliding in under it: a ghost, then a cut. Reduce Motion
-        // keeps the fade (no slide), as there is no slide to follow there. Right to left (a page coming from the left) keeps
-        // the old hide too. Everywhere else, as before.
+        // On the closed strip, a chat's push and pop on Chats slide the vertical bar across the strip's outer edge in step
+        // with the transition (`RidesUnderChat`), driven by the progress the top bar already follows every frame
+        // (`MorphState.followed`, else `t`) without fading glass in place. Reduce Motion keeps the plain fade (no slide).
+        // Right to left keeps the standard hide. Everywhere else, as before.
         let morph = MorphState.shared
         let closedStrip = TopBarRoom.closedStrip(barsVertical: model.tabBarVertical, size: windowGeometry.bounds.size)
         let rides = closedStrip && layoutDirection == .leftToRight && MorphTopBar.active(model) && model.selectedTab == .chats
@@ -358,10 +361,10 @@ struct MainTabView: View {
                 // path alone it snapped back half a second early and re-laid out the chat while
                 // it slid away.
                 .animation(.snappy(duration: 0.3), value: model.tabBarHidden)
-                // Covered by a chat sliding over it, on the closed strip (`rides` above). Outside the fade's animation: the
-                // edge is the page's own place each frame, or the morph's timed `t`, which animates itself. The page's place
-                // is read inside the modifier, so only the capsule's mask redraws each frame, never this whole view.
-                .modifier(RidesUnderChat(on: rides && !reduceMotion, width: windowGeometry.bounds.width))
+                // Slides across the closed strip's outer edge with the chat's transition (`rides` above). Outside the fade's
+                // animation: the progress is the page's own place each frame, or the morph's `t`, read inside the modifier so
+                // every-frame changes move only the bar, never this whole view.
+                .modifier(RidesUnderChat(on: rides && !reduceMotion, side: edge ?? .trailing, width: windowGeometry.bounds.width))
                 // Anchored to the window's edge: with no room reserved the bar stands over
                 // the page (as the system's does over a chat sliding away), not below the screen.
                 .frame(width: vertical ? (model.tabBarReserved ? VoryTabBar.reservedWidth : 0) : nil,
@@ -485,48 +488,62 @@ struct MainTabView: View {
     }
 }
 
-/// The closed strip's capsule under a chat's page as it slides (`MainTabView`'s `rides`): drawn only to the leading side of
-/// the page's leading edge, so the page covers it as it comes and uncovers it as it goes, with the finger on a swipe back.
-/// Nothing moves and nothing fades: the page passes over a bar that stands still, as the system's tab bar is covered by a
-/// pushed page. The edge is the page's place as the top bar draws it (`MorphBarHost`: `followed` while a push or pop is
-/// followed, else the morph's `t`), read here so its every-frame changes redraw this modifier only.
+/// Moves the closed strip's tab bar across its outer screen edge in step with a chat's transition (`MainTabView`'s `rides`),
+/// driven by the same progress the top bar draws (`MorphBarHost`: `followed` while a push or pop is followed, else `t`), so
+/// the bar slides out with a push, scrubs back in with a finger swipe, and finishes or reverses on release without fading
+/// glass in place.
 private struct RidesUnderChat: ViewModifier {
     var on: Bool
+    var side: HorizontalEdge
     var width: CGFloat
     func body(content: Content) -> some View {
         let s = MorphState.shared
-        let p: CGFloat = s.away ? (s.followed ?? s.t) : 1
-        content.modifier(EdgeMask(edge: on ? p * width : .greatestFiniteMagnitude))
+        let p: CGFloat = on && s.away ? (s.followed ?? s.t) : 1
+        content.modifier(StripSlide(progress: p, side: side, width: width, active: on))
     }
 }
 
-/// The mask itself: what stands to the leading side of `edge` (window space). A huge edge draws the whole capsule.
-/// The mask reaches `bleed` past the bar's layout frame above and below, always, and on both sides only for the huge
-/// edge: along the bottom the capsule and its circles hang past that frame into the home-indicator area
-/// (`VoryTabBar.overhang`), and a mask the frame's size cut them flat at its foot. A real edge keeps its exact cut.
-private struct EdgeMask: ViewModifier, Animatable {
-    static let bleed: CGFloat = 40
-    var edge: CGFloat
+/// Translates the vertical strip bar from its resting column line (`progress == 1`) just past the window's edge
+/// (`progress == 0`), animated across release springs via `animatableData`.
+struct StripSlide: ViewModifier, Animatable {
+    static var distance: CGFloat {
+        VoryTabBar.stripCentreFromEdge + VoryTabBar.stripItemWidth / 2 + VoryTabBar.touchMargin
+    }
+    nonisolated static func offset(progress: CGFloat, side: HorizontalEdge, distance: CGFloat) -> CGFloat {
+        let clamped = min(1, max(0, progress))
+        return (side == .leading ? -1 : 1) * (1 - clamped) * distance
+    }
+    nonisolated static func shownWidth(minX: CGFloat, barWidth: CGFloat, windowWidth: CGFloat) -> CGFloat {
+        max(0, min(windowWidth, minX + barWidth) - max(0, minX))
+    }
+
+    var progress: CGFloat
+    var side: HorizontalEdge
+    var width: CGFloat
+    var active: Bool
     var animatableData: CGFloat {
-        get { edge }
-        set { edge = newValue }
+        get { progress }
+        set { progress = newValue }
     }
     func body(content: Content) -> some View {
-        content.mask(alignment: .topLeading) {
-            GeometryReader { g in
-                let f = g.frame(in: .global)
-                let shown = max(0, min(g.size.width, edge - f.minX))
-                #if DEBUG
-                // The frame log (`-vory-morph-log`): the capsule's drawn part and the page's edge, while the edge is real,
-                // "<wall time> ride <minX> <edge> <shown width> <capsule width>" (StripRide66UITests reads it).
-                let _ = edge < 1e6 ? MorphFramesProbe.note("ride", CGRect(x: f.minX, y: edge, width: shown, height: f.width)) : ()
-                #endif
-                let b = Self.bleed, whole = edge >= 1e6
-                Rectangle()
-                    .frame(width: whole ? g.size.width + 2 * b : shown, height: g.size.height + 2 * b)
-                    .offset(x: whole ? -b : 0, y: -b)
+        let shift = Self.offset(progress: progress, side: side, distance: Self.distance)
+        content
+            .offset(x: shift)
+            #if DEBUG && os(iOS)
+            .background {
+                if active && MorphFramesProbe.logs {
+                    // The frame log (`-vory-morph-log`): "<wall time> ride <minX> <progress * width> <shown width>
+                    // <bar width>", the bar's place as drawn, after the slide.
+                    GeometryReader { g in
+                        let f = g.frame(in: .global)
+                        let x = f.minX + shift
+                        let shown = Self.shownWidth(minX: x, barWidth: f.width, windowWidth: width)
+                        let _ = MorphFramesProbe.note("ride", CGRect(x: x, y: progress * width, width: shown, height: f.width))
+                        Color.clear
+                    }
+                }
             }
-        }
+            #endif
     }
 }
 

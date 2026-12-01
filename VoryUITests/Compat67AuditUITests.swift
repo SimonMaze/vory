@@ -114,11 +114,37 @@ final class Compat67AuditUITests: XCTestCase {
     }
 
     /// Scrolls up until the element is on screen.
+    /// The last drag or swipe this test made before a sign-in, for its SIGNINSTATE line.
+    private var lastDrag = "none"
+
+    /// A swipe up on the app, as before, with one SIGNINDRAG line first. XCTest picks the swipe's start itself, somewhere in
+    /// the app's frame, and doesn't say where; the frame reaches the window's bottom edge, so the line flags that the start
+    /// may lie within 4 pt of it (the edge that can open the App Switcher).
+    private func swipeUpLogged() {
+        let f = app.frame
+        print("SIGNINDRAG \(testLabel): swipeUp on the app, frame \(f); start is XCTest's own, inside that frame, whose bottom is the window's bottom edge (\(f.maxY)): may start within 4 pt of it")
+        lastDrag = "swipeUp on the app (start XCTest's own, in \(f))"
+        app.swipeUp(velocity: .slow)
+    }
+
+    /// The app's state and the last drag before it, one SIGNINSTATE line: just before the return key and the Sign in tap.
+    private func signInState(_ when: String) {
+        let s: String
+        switch app.state {
+        case .runningForeground: s = "foreground"
+        case .runningBackground: s = "background"
+        case .runningBackgroundSuspended: s = "suspended"
+        case .notRunning: s = "not running"
+        default: s = "unknown (\(app.state.rawValue))"
+        }
+        print("SIGNINSTATE \(testLabel) \(when): state \(s), last drag \(lastDrag)")
+    }
+
     private func scrolledTo(_ query: XCUIElementQuery, swipes: Int = 8) -> XCUIElement? {
         var e = hittable(query, timeout: 2)
         var n = 0
         while e == nil, n < swipes {
-            app.swipeUp(velocity: .slow)
+            swipeUpLogged()
             n += 1
             e = hittable(query, timeout: 2)
         }
@@ -145,6 +171,39 @@ final class Compat67AuditUITests: XCTestCase {
         return nil
     }
 
+    /// A secure field's dots, counted: its length as the field shows it. Never its value: only the dot character is
+    /// counted, so a field that showed anything else counts nothing of it.
+    private func dots(_ field: XCUIElement) -> Int {
+        guard field.exists, let v = field.value as? String else { return 0 }
+        return v.filter { $0 == "\u{2022}" }.count
+    }
+
+    /// The test's own name, short, for the sign-in lines.
+    private var testLabel: String {
+        name.split(separator: " ").last.map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "]")) } ?? "test"
+    }
+
+    /// The sign-in sheet's password: typed into the field once it has the keyboard's focus, then its length read back
+    /// (its dots). Short of the password's length (iOS's Passwords offer can take the field), the field is cleared and the
+    /// password typed once more, the field focused again first. One SIGNINLEN line with lengths only; the Passwords item
+    /// is never pressed, and nothing is set.
+    private func typePassword(_ secret: XCUIElement, _ password: String) throws {
+        let field = try XCTUnwrap(focused(secret), "the Password field never took the keyboard's focus (three taps)")
+        field.typeText(password)
+        let n = dots(field)
+        if n == password.count {
+            print("SIGNINLEN \(testLabel): typed \(n) of \(password.count), retyped: no")
+            return
+        }
+        guard let again = focused(secret) else {
+            print("SIGNINLEN \(testLabel): typed \(n) of \(password.count), retyped: no (the field didn't take the focus again)")
+            return
+        }
+        again.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(n, password.count) + 4))
+        again.typeText(password)
+        print("SIGNINLEN \(testLabel): typed \(n) of \(password.count), retyped: yes, now \(dots(again)) of \(password.count)")
+    }
+
     private func shot(_ name: String) {
         let s = XCUIScreen.main.screenshot()
         let a = XCTAttachment(screenshot: s); a.name = name; a.lifetime = .keepAlways; add(a)
@@ -152,6 +211,105 @@ final class Compat67AuditUITests: XCTestCase {
         let d = URL(fileURLWithPath: dir, isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         try? s.pngRepresentation.write(to: d.appendingPathComponent("audit67-\(name).png"))
+    }
+
+    /// What the companion's sign-in left on screen, when the row it should bring doesn't come: looks only, presses nothing,
+    /// in the app or in SpringBoard, and changes no setting. Attached, as text: the app's tree and SpringBoard's, then a
+    /// still. Before anything is attached or logged, the run's test password is taken out wherever it appears, whole or as
+    /// any leading part of 6 characters or more (a tree cuts a long value short, "abc..."); a secure field reads as dots,
+    /// but this doesn't rest on that. Logged: one SIGNIN786 line naming every element in either whose label reads as a
+    /// system password, AutoFill or keychain offer, and every alert or sheet over the app; "none" when there is none.
+    private func diagnoseSignIn(_ what: String) {
+        let secret = env["HERMES_E2E_PASSWORD"] ?? ""
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for (name, tree) in [("signin-app-tree-\(what)", app.debugDescription), ("signin-springboard-tree-\(what)", board.debugDescription)] {
+            let a = XCTAttachment(string: redacted(tree)); a.name = name; a.lifetime = .keepAlways; add(a)
+        }
+        shot("signin-stall-\(what)")
+        let offer = NSPredicate(format: "label CONTAINS[c] 'password' OR label CONTAINS[c] 'autofill' OR label CONTAINS[c] 'keychain' OR label CONTAINS[c] 'passwords' OR label CONTAINS[c] 'passkey'")
+        var found: [String] = []
+        for (who, root) in [("app", app as XCUIApplication), ("springboard", board)] {
+            for e in root.descendants(matching: .any).matching(offer).allElementsBoundByIndex where e.exists {
+                found.append("\(who) type \(e.elementType.rawValue) '\(redacted(e.label))' id '\(e.identifier)' \(e.frame)")
+            }
+            for e in root.alerts.allElementsBoundByIndex + root.sheets.allElementsBoundByIndex where e.exists {
+                found.append("\(who) over: type \(e.elementType.rawValue) '\(redacted(e.label))' id '\(e.identifier)' \(e.frame)")
+            }
+        }
+        // The sheet's password field's length as it shows it (its dots), against the password's: lengths only.
+        let field = app.secureTextFields.matching(NSPredicate(format: "placeholderValue == 'Password'")).firstMatch
+        let length = field.exists ? "field \(dots(field)) of \(secret.count)" : "no Password field"
+        print("SIGNIN786 \(what): \(length); \(found.isEmpty ? "none" : found.joined(separator: "; "))")
+    }
+
+    /// The row a companion sign-in should bring, waited for; when it doesn't come, the stall is looked at first.
+    private func afterSignIn(_ row: String, _ what: String, timeout: TimeInterval = 30) -> XCUIElement? {
+        if let e = hittable(labelled(row), timeout: timeout) {
+            // A sign-in that worked: SpringBoard's tree once, redacted as a stall's is, to set beside a stalled one.
+            let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let a = XCTAttachment(string: redacted(board.debugDescription)); a.name = "signin-springboard-tree-ok-\(what)"; a.lifetime = .keepAlways; add(a)
+            return e
+        }
+        diagnoseSignIn(what)
+        return nil
+    }
+
+    /// Text with the run's test password taken out wherever it appears, whole or as any leading part of 6 characters or
+    /// more (a tree cuts a long value short, "abc..."), before it is attached or logged.
+    private func redacted(_ s: String) -> String {
+        let secret = env["HERMES_E2E_PASSWORD"] ?? ""
+        guard secret.count >= 6 else { return s }
+        var out = s
+        for k in stride(from: secret.count, through: 6, by: -1) {
+            out = out.replacingOccurrences(of: String(secret.prefix(k)), with: "<redacted>")
+        }
+        return out
+    }
+
+    /// The sign-in sheet's editing ended by the keyboard's own return key (Return, Go or Done, whichever it shows),
+    /// never by the Passwords item, then 2 s to settle. True when that submitted the form: the sheet's Sign in is gone,
+    /// or "Signed in" shows. One SIGNINKEY line.
+    /// The wizard's own step Back (a 54 pt chevron, label Back): a hittable Back that is neither the top bar's page Back
+    /// (id page.back) nor at that Back's frame (its chevron is listed there too); the largest such, nil when none.
+    private func stepBack(timeout: TimeInterval = 10) -> XCUIElement? {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            let page = app.buttons.matching(identifier: "page.back").firstMatch
+            let pageFrame: CGRect? = page.exists ? page.frame : nil
+            let backs = all(app.buttons.matching(NSPredicate(format: "label == 'Back'"))).filter { b in
+                guard b.isHittable, b.identifier != "page.back" else { return false }
+                guard let p = pageFrame else { return true }
+                return !(abs(b.frame.minX - p.minX) <= 1 && abs(b.frame.minY - p.minY) <= 1 && abs(b.frame.width - p.width) <= 1 && abs(b.frame.height - p.height) <= 1)
+            }
+            if let b = backs.max(by: { $0.frame.width < $1.frame.width }) { return b }
+            pause(0.5)
+        } while Date() < end
+        return nil
+    }
+
+    /// Once, without failing: whether the top bar's page Back stands over the wizard, and where (E2PAGEBACK).
+    private func logPageBackOverWizard() {
+        let page = app.buttons.matching(identifier: "page.back").firstMatch
+        if page.exists {
+            let f = page.frame
+            print("E2PAGEBACK present at \(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height)), hittable \(page.isHittable)")
+        } else {
+            print("E2PAGEBACK absent")
+        }
+    }
+
+    private func pressReturn() -> Bool {
+        signInState("before return")
+        // The keyboard's return key, by its identifier (a key, not a button; its label reads 'return').
+        let key = app.keyboards.keys.matching(identifier: "Return").firstMatch
+        var pressed = false
+        if key.exists && key.isHittable { key.tap(); pressed = true }
+        pause(2)
+        let keyboardGone = !app.keyboards.firstMatch.exists
+        let sheetSignIn = app.buttons.matching(NSPredicate(format: "label == 'Sign in'")).firstMatch
+        let submitted = pressed && (!sheetSignIn.exists || labelled("label BEGINSWITH 'Signed in'").firstMatch.exists)
+        print("SIGNINKEY \(testLabel): return \(pressed ? "pressed" : "not found"), keyboard gone: \(keyboardGone ? "yes" : "no"), submitted by return: \(submitted ? "yes" : "no")")
+        return submitted
     }
 
     /// One call to the mock's own controls, answered as JSON (RememberSignInUITests' form).
@@ -337,12 +495,14 @@ final class Compat67AuditUITests: XCTestCase {
 
     func testE2_aTurnedDownCompanionSignInIsSaidAccessibly() throws {
         try need("E2")
-        try credentials(state: "turned-down", row: "label == \"The gateway turned down the companion's sign-in\"")
+        try credentials(state: "turned-down", row: "label == \"The gateway turned down the companion's sign-in\"", reopened: true)
     }
 
     /// Signed in with a password, the wizard opened on its sign-in step (`-vory-setup-signin`), the companion's own
-    /// sign-in made in its sheet, then the Credentials section audited with contrast.
-    private func credentials(state: String, row: String) throws {
+    /// sign-in made in its sheet, then the Credentials section audited with contrast. `reopened`: the companion's
+    /// heartbeat still carries the previous sign-in's refusal, which a sign-in made on this visit doesn't show; the
+    /// wizard is left by its own Back and Exit and opened again, so the row shows without a sign-in on that visit.
+    private func credentials(state: String, row: String, reopened: Bool = false) throws {
         try launchSigningIn(extra: ["-vory-setup-signin"])
         try openSettings("companion")
         try tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Configure'")), "no Configure on the Companion page", timeout: 20)
@@ -351,14 +511,121 @@ final class Compat67AuditUITests: XCTestCase {
         let userField = try XCTUnwrap(hittable(app.textFields.matching(NSPredicate(format: "placeholderValue == 'Username'"))), "no Username field")
         userField.tap(); userField.typeText(user)
         let secret = try XCTUnwrap(hittable(app.secureTextFields.matching(NSPredicate(format: "placeholderValue == 'Password'"))), "no Password field")
-        try XCTUnwrap(focused(secret), "the Password field never took the keyboard's focus (three taps)").typeText(password)
-        try tap(app.buttons.matching(NSPredicate(format: "label == 'Sign in'")), "no Sign in in the sheet")
-        let label = try XCTUnwrap(hittable(labelled(row), timeout: 30), "the Credentials section doesn't show the \(state) row")
+        try typePassword(secret, password)
+        if !pressReturn() { signInState("before Sign in"); try tap(app.buttons.matching(NSPredicate(format: "label == 'Sign in'")), "no Sign in in the sheet") }
+        if reopened {
+            XCTAssertNotNil(afterSignIn("label BEGINSWITH 'Signed in'", "\(state)-visit"), "a sign-in made on this visit was flagged by the old heartbeat")
+            // The demo copy keeps the sign-in in memory only, so the app stays open: Back to the first step, Exit, Configure.
+            // The wizard's own step Back, twice; the top bar's page Back stands over the wizard too (as 68 has it), once logged.
+            logPageBackOverWizard()
+            // Each step Back's state, a still, and a wait while the wizard holds it locked. If it stays locked, the wizard is
+            // left by the top bar's page Back (68's own way out); otherwise Back, Back, then Exit, as before.
+            var leftByPageBack = false
+            for (n, step) in ["the sign-in step", "the address step"].enumerated() where !leftByPageBack {
+                let back = try XCTUnwrap(stepBack(), "no step Back on \(step)")
+                print("E2STEPBACK \(n + 1): enabled \(back.isEnabled ? "yes" : "no")")
+                shot("e2-stepback-\(n + 1)")
+                if !back.isEnabled {
+                    let start = Date()
+                    let enabled = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: back)], timeout: 60) == .completed
+                    if !enabled {
+                        print("E2LOCKED after \(Int(Date().timeIntervalSince(start))) s")
+                        try tap(app.buttons.matching(identifier: "page.back"), "no page Back to leave the locked wizard by")
+                        leftByPageBack = true
+                        break
+                    }
+                }
+                back.tap(); pause(1.5)
+            }
+            if !leftByPageBack { try tap(app.buttons.matching(identifier: "setup.exit"), "no Exit on the first step") }
+            try tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Configure'")), "no Configure after leaving the wizard", timeout: 20)
+        }
+        let label = try XCTUnwrap(afterSignIn(row, state), "the Credentials section doesn't show the \(state) row")
         pause(1)
         // Only what this release adds to the section: the state's row and, when the sign-in was turned down, its line.
         // The section's other controls and the chat under the sheet are older; they are audited and printed, not judged.
         let section = [label] + all(labelled("label BEGINSWITH 'Sign in again, then install'"))
         try audit("companion-credentials", state, changed: section, contrast: true)
         XCTAssertTrue(flagged.isEmpty, "the audit flags the Credentials section: \(flagged)")
+    }
+
+    // MARK: #786, the wizard's sign-in step at rest once the companion's sign-in sheet has closed
+
+    /// One Back on the wizard's sign-in step, not two: about 3 s after the companion's sign-in sheet closes, and again
+    /// after a scroll of the step. Each Back on screen is printed with its frame ("BACK786"), with a still at each. The
+    /// mock with its password gate on, as E1 has it (HERMES_E2E_GROUP=R786).
+    func testR786_theSignInStepShowsOneBackAtRest() throws {
+        try XCTSkipIf(true, "#786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
+        try need("R786")
+        try launchSigningIn(extra: ["-vory-setup-signin"])
+        try openSettings("companion")
+        try tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Configure'")), "no Configure on the Companion page", timeout: 20)
+        try tap(app.buttons.matching(NSPredicate(format: "label == 'Sign in for the companion'")), "the wizard isn't on its sign-in step", timeout: 20)
+        let user = env["HERMES_E2E_USER"] ?? "", password = env["HERMES_E2E_PASSWORD"] ?? ""
+        let userField = try XCTUnwrap(hittable(app.textFields.matching(NSPredicate(format: "placeholderValue == 'Username'"))), "no Username field")
+        userField.tap(); userField.typeText(user)
+        let secret = try XCTUnwrap(hittable(app.secureTextFields.matching(NSPredicate(format: "placeholderValue == 'Password'"))), "no Password field")
+        try typePassword(secret, password)
+        if !pressReturn() { signInState("before Sign in"); try tap(app.buttons.matching(NSPredicate(format: "label == 'Sign in'")), "no Sign in in the sheet") }
+        XCTAssertNotNil(afterSignIn("label BEGINSWITH 'Signed in'", "r786"), "the sign-in step doesn't show the sign-in")
+        // At rest: about 3 s after the sheet has gone.
+        pause(3)
+        let atRest = backs()
+        shot("786-at-rest")
+        print("BACK786 at rest: \(atRest.count) on screen \(atRest.map { "\($0.identifier.isEmpty ? "-" : $0.identifier) \($0.frame)" })")
+        // After a scroll of the step.
+        app.swipeUp(velocity: .slow); pause(1.5)
+        let scrolled = backs()
+        shot("786-after-scroll")
+        print("BACK786 after a scroll: \(scrolled.count) on screen \(scrolled.map { "\($0.identifier.isEmpty ? "-" : $0.identifier) \($0.frame)" })")
+        XCTAssertLessThanOrEqual(atRest.count, 1, "the sign-in step shows \(atRest.count) Backs at rest")
+        XCTAssertLessThanOrEqual(scrolled.count, 1, "the sign-in step shows \(scrolled.count) Backs after a scroll")
+    }
+
+    /// #786's edge swipe: on the wizard's sign-in step at rest, before its sign-in sheet is opened (so no sheet and no
+    /// password of the companion's are on screen), a swipe in from the left edge (starting 10 pt in, past the system's 4 pt
+    /// edge band). The step is a later one (`-vory-setup-signin` opens the wizard on it, with steps before it). It logs
+    /// where it landed, one SWIPE786 line either way: the Companion page (a stock pop out of the wizard), another wizard
+    /// step, or the same step (the swipe did nothing). It fails only when it did nothing.
+    func testR786S_anEdgeSwipeOnALaterStepLeavesTheStep() throws {
+        try XCTSkipIf(true, "#786 is out of 69: the wizard keeps 68's push and its page Back; a way out while locked is 70's")
+        try need("R786")
+        try launchSigningIn(extra: ["-vory-setup-signin"])
+        try openSettings("companion")
+        try tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Configure'")), "no Configure on the Companion page", timeout: 20)
+        // On the sign-in step: its "Sign in for the companion" there, and not tapped.
+        XCTAssertNotNil(hittable(app.buttons.matching(NSPredicate(format: "label == 'Sign in for the companion'")), timeout: 20), "the wizard isn't on its sign-in step")
+        pause(3)
+        let before = backs()
+        print("SWIPE786 before: \(where786()), \(before.count) Backs \(before.map { "\($0.identifier.isEmpty ? "-" : $0.identifier) \($0.frame)" })")
+        shot("786-swipe-before")
+
+        let w = app.windows.firstMatch.frame
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: w.minX + 10, dy: w.midY))
+        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: w.minX + w.width * 0.75, dy: w.midY))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        pause(1.5)
+
+        let landed = where786()
+        let after = backs()
+        print("SWIPE786 landed: \(landed), \(after.count) Backs \(after.map { "\($0.identifier.isEmpty ? "-" : $0.identifier) \($0.frame)" })")
+        shot("786-swipe-after")
+        XCTAssertNotEqual(landed, "the same wizard step", "an edge swipe on the wizard's sign-in step did nothing")
+    }
+
+    /// Where the Companion wizard's swipe left the app, by what is on screen: the sign-in step (its title), another
+    /// wizard step (its Exit or Cancel setup, without that title), or the Companion page (its Configure row).
+    private func where786() -> String {
+        let configure = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Configure'")).firstMatch
+        let wizard = app.buttons.matching(NSPredicate(format: "label == 'Cancel setup' OR identifier == 'setup.exit'")).firstMatch
+        let title = app.staticTexts.matching(NSPredicate(format: "label == 'Companion sign-in'")).firstMatch
+        if wizard.exists && wizard.isHittable { return title.exists ? "the same wizard step" : "another wizard step" }
+        if configure.exists && configure.isHittable { return "the Companion page" }
+        return "elsewhere"
+    }
+
+    /// Every Back button on screen (hittable), by its label.
+    private func backs() -> [XCUIElement] {
+        all(app.buttons.matching(NSPredicate(format: "label == 'Back'"))).filter(\.isHittable)
     }
 }

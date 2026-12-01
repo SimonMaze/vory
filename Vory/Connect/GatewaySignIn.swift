@@ -30,7 +30,8 @@ enum GatewaySignIn {
     /// Runs the browser sign-in for a saved gateway, saves the session and connects with it,
     /// the same way saving the gateway's form does.
     static func browser(_ c: GatewayConnection, model: AppModel, client: NativeAuthClient) async throws {
-        let access = model.store.secrets(for: c.id).access
+        guard let existing = model.store.secretsIfReadable(for: c.id) else { throw ConnectionStoreError.secretsUnreadable }
+        let access = existing.access
         var secrets = try await client.signInWithBrowser(gateway: c.gateway, provider: c.authProvider, access: access)
         secrets.access = access
         try model.store.upsert(c, secrets: secrets)
@@ -198,7 +199,17 @@ struct GatewaySignInSheet: View {
 /// what is wrong, and the button that fixes it.
 struct GatewaySignInBanner: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     var connection: GatewayConnection
+
+    /// Stock control size that keeps the Sign In button at or above 28 pt high on both platforms.
+    static var buttonControlSize: ControlSize {
+        #if os(macOS)
+        .large
+        #else
+        .regular
+        #endif
+    }
 
     /// The gateway ended this connection's sign-in for good (its refresh was turned down).
     private var signInEnded: Bool {
@@ -207,23 +218,55 @@ struct GatewaySignInBanner: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "person.badge.key.fill").font(.title3).foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Sign in to \(connection.name)").font(.subheadline.weight(.semibold))
-                if signInEnded {
-                    Text(ConnectProblem.signInEnded).font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("\(DeviceWords.This) is not signed in to this gateway.").font(.caption).foregroundStyle(.secondary)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        bannerIcon
+                        labelColumn
+                    }
+                    signInButton
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 12) {
+                    bannerIcon
+                    labelColumn
+                    Spacer(minLength: 8)
+                    signInButton
                 }
             }
-            Spacer(minLength: 8)
-            Button("Sign In") { model.signInPrompt = [connection] }
-                .buttonStyle(.borderedProminent).controlSize(.small)
-                .accessibilityIdentifier("signin.banner")
         }
         .padding(12)
         .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 14))
         .accessibilityElement(children: .contain)
+    }
+
+    private var bannerIcon: some View {
+        Image(systemName: "person.badge.key.fill")
+            .font(.title3)
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+    }
+
+    private var labelColumn: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // Words, not a control: at one line the title is under 28 pt tall and the hit-region
+            // audit otherwise mistakes "Sign in ..." for a tap target that is too small.
+            Text("Sign in to \(connection.name)")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityRespondsToUserInteraction(false)
+            Text(signInEnded ? ConnectProblem.signInEnded : "\(DeviceWords.This) is not signed in to this gateway.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityRespondsToUserInteraction(false)
+        }
+    }
+
+    private var signInButton: some View {
+        Button("Sign In") { model.signInPrompt = [connection] }
+            .buttonStyle(.borderedProminent)
+            .controlSize(Self.buttonControlSize)
+            .accessibilityIdentifier("signin.banner")
     }
 }

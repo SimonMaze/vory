@@ -41,6 +41,29 @@ final class ThreadLayoutUITests: XCTestCase {
             app = XCUIApplication()
         }
         app.launch()
+        toTheChatList()
+    }
+
+    /// The chat list, as each test starts from it. A launch may reopen a chat left within the hour (as intended),
+    /// which hides the list and its New Chat button; Back (`chat.back`) returns to it, as a reader would. Waits up
+    /// to 40 s for either the list's New Chat button or the chat's Back, by element.
+    private func toTheChatList() {
+        let newChat = app.buttons["chats.new"].firstMatch
+        let back = app.buttons["chat.back"].firstMatch
+        let deadline = Date().addingTimeInterval(40)
+        while Date() < deadline {
+            if newChat.exists, newChat.isHittable { return }
+            if back.exists, back.isHittable {
+                back.tap()
+                // Hittable, not only there: the button exists off screen while the tab bar slides back.
+                let settled = Date().addingTimeInterval(10)
+                while Date() < settled, !(newChat.exists && newChat.isHittable) {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                }
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
     }
 
     private func cell(_ fragment: String) -> XCUIElement {
@@ -143,7 +166,7 @@ final class ThreadLayoutUITests: XCTestCase {
     /// Sends a "tools" turn and checks the rows over and over while it streams, until its last
     /// words are on screen.
     private func streamTurn(_ n: Int, prompt: String = "tools", dockCheck: Bool = true) {
-        let composer = app.textViews["composer.text"].firstMatch
+        let composer = app.focusComposer(timeout: 30)
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         composer.tap()
         composer.typeText("\(prompt): check the whole host, pass \(n)")
@@ -210,7 +233,7 @@ final class ThreadLayoutUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 40))
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
-        let composer = app.textViews["composer.text"].firstMatch
+        let composer = app.focusComposer(timeout: 30)
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         composer.tap()
         composer.typeText("marathon 70")

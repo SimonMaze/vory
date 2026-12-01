@@ -566,6 +566,8 @@ import Testing
     /// (`PushRelay.testURL`, an `.invalid` host the watch catches) and fails without it.
     @Test func theDemoRegistersNowhere() async throws {
         PushRelay.testURL = URL(string: "https://relay.test.invalid")
+        let keychainWas = Self.useWorkingKeychain()
+        let credsBefore = Keychain.get(account: PushRelay.credentialsAccount)
         let model = AppModel.shared, push = AppModel.shared.push
         let tokenBefore = push.deviceToken, relayAtBefore = push.relayRegisteredAt
         URLProtocol.registerClass(SharedSessionWatch.self)
@@ -573,6 +575,8 @@ import Testing
             URLProtocol.unregisterClass(SharedSessionWatch.self)
             PushRelay.testURL = nil; PushRegistrar.ownGatewayForTests = nil
             push.deviceToken = tokenBefore; push.relayRegisteredAt = relayAtBefore
+            if let credsBefore { try? Keychain.set(credsBefore, account: PushRelay.credentialsAccount) } else { Keychain.delete(account: PushRelay.credentialsAccount) }
+            Keychain.memoryOnly = keychainWas
         }
         try #require(PushRelay.isConfigured, "no relay: the check would never see the relay path run")
         func toRelay() -> [String] { SharedSessionWatch.seen.filter { $0.contains("relay.test.invalid") } }
@@ -673,6 +677,8 @@ import Testing
         #expect(PushRegistrar.relayForgets(everywhere: true, otherOwnGateways: true))
 
         PushRelay.testURL = URL(string: "https://relay.test.invalid")
+        let keychainWas = Self.useWorkingKeychain()
+        let credsBefore = Keychain.get(account: PushRelay.credentialsAccount)
         let push = AppModel.shared.push
         let tokenBefore = push.deviceToken, relayAtBefore = push.relayRegisteredAt, relayErrorBefore = push.relayError
         URLProtocol.registerClass(SharedSessionWatch.self)
@@ -680,6 +686,8 @@ import Testing
             URLProtocol.unregisterClass(SharedSessionWatch.self)
             PushRelay.testURL = nil; PushRegistrar.ownGatewaysForTests = nil; PushRegistrar.ownGatewayForTests = nil
             push.deviceToken = tokenBefore; push.relayRegisteredAt = relayAtBefore; push.relayError = relayErrorBefore
+            if let credsBefore { try? Keychain.set(credsBefore, account: PushRelay.credentialsAccount) } else { Keychain.delete(account: PushRelay.credentialsAccount) }
+            Keychain.memoryOnly = keychainWas
         }
         try #require(PushRelay.isConfigured, "no relay: the check would never see the relay path run")
         func toRelay(_ method: String) -> [String] {
@@ -691,6 +699,7 @@ import Testing
         }
         let a = try gateway("a"), b = try gateway("b")
         let registered = Date()
+        _ = try PushRelay.loadOrMintCredentials()
 
         // One of two removed: the relay keeps this device, and the day's registration stands.
         PushRegistrar.ownGatewaysForTests = [a.connection.id, b.connection.id]

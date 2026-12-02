@@ -135,6 +135,7 @@ extension DemoGateway {
     }
 
     func liveRoute(method: String, path: String, query: [String: String], payload: [String: Any], body: Data, contentType: String) -> (Int, Any)? {
+        if method == "DELETE", path == "/api/files", let answer = deleteUpload(payload: payload, query: query) { return answer }
         switch path {
         case "/api/files/upload", "/api/files/upload-stream":
             let (name, data) = Self.uploaded(body: body, contentType: contentType, payload: payload)
@@ -391,6 +392,17 @@ extension DemoGateway {
     }
 
     // MARK: Uploads
+
+    /// DELETE /api/files ({"path", "recursive"}, as push setup and the Watch send it to take a device file back): an upload
+    /// the demo kept goes, and with `recursive` the uploads under it too. Nil for any other path, which is taken as before.
+    func deleteUpload(payload: [String: Any], query: [String: String]) -> (Int, Any)? {
+        let target = payload["path"] as? String ?? query["path"] ?? ""
+        let recursive = payload["recursive"] as? Bool ?? false
+        let gone = uploads.keys.filter { $0 == target || (recursive && $0.hasPrefix(target + "/")) }
+        guard !target.isEmpty, !gone.isEmpty else { return nil }
+        for key in gone { uploads[key] = nil }
+        return (200, ["ok": true, "path": target])
+    }
 
     static func uploaded(body: Data, contentType: String, payload: [String: Any]) -> (String, Data) {
         if let name = payload["path"] as? String ?? payload["name"] as? String, let b64 = payload["content"] as? String ?? payload["data"] as? String,

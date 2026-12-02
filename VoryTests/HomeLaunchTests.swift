@@ -25,7 +25,11 @@ import Testing
         let unread = ReservedRegions()
         let early = HomeLaunchFold.regions(live: unread, kept: upFold)
         #expect(early.upFold == upFold)
+        #if os(macOS)
+        #expect(HomeTiles.columns(regions: early) == 3, "the Mac keeps three to a row: no Mac window folds")
+        #else
         #expect(HomeTiles.columns(regions: early) == 2, "three to a row until the fold came")
+        #endif
         // Once read, the live regions, whatever was kept.
         #expect(HomeLaunchFold.regions(live: sideRead, kept: CGRect(x: 1, y: 0, width: 40, height: 669)).upFold == upFold)
         // Nothing kept: the live regions, as before (a first launch, a phone, an iPad, the Duo upright or closed).

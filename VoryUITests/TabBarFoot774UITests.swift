@@ -8,8 +8,9 @@ import XCTest
 /// row's pixel must differ from the page's pixel in the same row beside the bar. A bar cut flat at its frame leaves those
 /// rows plain page, and fails. A bar standing on a side strip is logged and skipped: its ride has its own tests.
 ///
-/// HERMES_E2E_BUNDLE names the demo copy to drive, as the other demo tests take it. Run it with the simulator in dark
-/// mode; in light mode the page and the glass are too close to tell apart, and it skips.
+/// HERMES_E2E_BUNDLE names the demo copy to drive, as the other demo tests take it. It launches the app in dark
+/// (`-colorSchemePreference dark`), whatever the simulator's own look; in light the page and the glass are too close to
+/// tell apart, and it skips.
 @MainActor
 final class TabBarFoot774UITests: XCTestCase {
     private var app: XCUIApplication!
@@ -55,7 +56,8 @@ final class TabBarFoot774UITests: XCTestCase {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
         if let b = env["HERMES_E2E_BUNDLE"], !b.isEmpty { app = XCUIApplication(bundleIdentifier: b) } else { app = XCUIApplication() }
-        app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-restore.openChat", "none"]
+        app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-restore.openChat", "none",
+                               "-colorSchemePreference", "dark"]
         app.launch()
         let tab = any("tab.settings")
         XCTAssertTrue(tab.waitForExistence(timeout: 30), "no Settings tab")

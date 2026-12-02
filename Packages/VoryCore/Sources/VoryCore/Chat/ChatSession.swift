@@ -8,6 +8,9 @@ public struct QueuedMessage: Identifiable, Hashable, Sendable {
     public var text: String
     /// Set when the message was spoken (hands-free): it goes out with the voice params.
     public var voice: VoiceTurn? = nil
+    /// What its row says under the words: a Steer on it that the running reply didn't take (`steerRefusedNote`). Gone
+    /// once it's steered, sent or edited, and once no reply runs (#811).
+    public var note: String? = nil
 
     public init(text: String, voice: VoiceTurn? = nil) {
         self.text = text
@@ -191,6 +194,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 approvalPollTask?.cancel(); approvalPollTask = nil
                 // A Stop refused while the turn ran is out of date once it has ended, on its own too (#684).
                 clearStopRefusal()
+                // #811: so is a refused Steer's note: the message goes when its turn comes.
+                clearSteerNotes()
                 // Every way a turn can stop (reclaim, a resume snapshot that says idle, a stray
                 // session.info) funnels through here, so the Live Activity cannot outlive the turn —
                 // but a moment later, so the brief idle blip between submit and the first token does
@@ -1869,8 +1874,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         do {
             guard try await steerSending(text) == "rejected" else { return nil }
             return await send(text)
-        } catch let e as RPCError where runtime.sessionAuthority && e.message == "stale_generation" {
-            // The turn ended between the tap and the call (#666): the words go as the next message.
+        } catch let e as RPCError where runtime.sessionAuthority && e.reason == "stale_generation" {
+            // The turn ended between the tap and the call (#666): the words go as the next message. The reason is read as
+            // `setModel` reads its own (#811).
             return await send(text)
         } catch {
             banner = error.localizedDescription
@@ -1882,21 +1888,57 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// first, so the turn's end (`drainQueue`) can't send it as well. One the gateway doesn't take ("rejected": its turn
     /// had ended) goes back where it was and is the next message. A steer that fails goes back too: still queued, said,
     /// while the turn runs; sent as the next message if the turn ended while the steer was out.
-    public func steerQueued(_ id: UUID) async {
-        guard isRunning, let i = queue.firstIndex(where: { $0.id == id }) else { return }
+    /// Answers the words to say to VoiceOver (#811): the Steer's row went away with the focused button while it was out, so
+    /// a refusal (`steerRefusedNote`) or a failure (the banner's words) is said; nil when the Steer was taken or nothing
+    /// changed.
+    @discardableResult
+    public func steerQueued(_ id: UUID) async -> String? {
+        guard isRunning, let i = queue.firstIndex(where: { $0.id == id }) else { return nil }
         let message = queue.remove(at: i)
         do {
-            guard try await steerSending(message.text) == "rejected" else { return }
-            queue.insert(message, at: min(i, queue.count))
-            if !isRunning { drainQueue() }
-        } catch let e as RPCError where runtime.sessionAuthority && e.message == "stale_generation" {
-            // The turn ended between the tap and the call (#666): the words wait their turn in the queue, said nowhere.
-            queue.insert(message, at: min(i, queue.count))
-            if !isRunning { drainQueue() }
+            guard try await steerSending(message.text) == "rejected" else { return nil }
+            return putBackRefused(message, at: i)
+        } catch let e as RPCError where runtime.sessionAuthority && e.reason == "stale_generation" {
+            // The turn ended between the tap and the call (#666), or the reply this client still shows had ended without
+            // it hearing: the words wait their turn in the queue. The reason is read as `setModel` reads its own, so a
+            // gateway that words the message differently is still heard.
+            return putBackRefused(message, at: i)
         } catch {
-            queue.insert(message, at: min(i, queue.count))
-            if isRunning { banner = error.localizedDescription } else { drainQueue() }
+            // An earlier refusal's note is out of date: the failure is the banner's, and said.
+            var back = message
+            back.note = nil
+            queue.insert(back, at: min(i, queue.count))
+            if isRunning { banner = error.localizedDescription; return error.localizedDescription }
+            drainQueue()
+            return nil
         }
+    }
+
+    /// What a queued message's row says when the running reply didn't take a Steer on it (#811): it stays queued, and the
+    /// queue goes on as it always has. It promises no time: a reply whose end never reaches this chat sends nothing.
+    nonisolated public static let steerRefusedNote = "Couldn't steer. It's still queued."
+
+    /// A Steer the gateway refused ("rejected", `stale_generation`): the message goes back where it was. While the reply
+    /// still runs here its row says so (`steerRefusedNote`); once the reply has ended it has no note and goes now, as the
+    /// next message (`drainQueue`, as before).
+    private func putBackRefused(_ message: QueuedMessage, at i: Int) -> String? {
+        var back = message
+        back.note = isRunning ? Self.steerRefusedNote : nil
+        queue.insert(back, at: min(i, queue.count))
+        if !isRunning { drainQueue() }
+        return back.note
+    }
+
+    /// #811: once no reply runs, a refused Steer's note is out of date: it was about that reply.
+    private func clearSteerNotes() {
+        if queue.contains(where: { $0.note != nil }) { queue = queue.map { var m = $0; m.note = nil; return m } }
+    }
+
+    /// #811: whether the words a Steer answered (`steerQueued`) still say what the chat shows, a moment later: that message
+    /// still queued with that note, or that failure still the banner. A reply's end meanwhile clears the note and may have
+    /// sent the message, so VoiceOver is told only while this holds.
+    public func steerWordsStillShown(_ words: String, for id: UUID) -> Bool {
+        queue.contains { $0.id == id && $0.note == words } || banner == words
     }
 
     /// session.steer, and the gateway's answer: "queued" when the running turn takes the words (they go in after its
@@ -1929,7 +1971,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     nonisolated static let steerUnsureLine = "This may not have reached the bot. It was sent as the turn ended."
 
     public func removeQueued(_ id: UUID) { queue.removeAll { $0.id == id } }
-    public func updateQueued(_ id: UUID, text: String) { if let i = queue.firstIndex(where: { $0.id == id }) { queue[i].text = text } }
+    /// An edited message's row loses a refused Steer's note (#811): the words it was about are gone.
+    public func updateQueued(_ id: UUID, text: String) {
+        if let i = queue.firstIndex(where: { $0.id == id }) { queue[i].text = text; queue[i].note = nil }
+    }
 
     /// Voice mode is on for this chat with this state line (nil: it ended); the platform's turn
     /// surface shows it.

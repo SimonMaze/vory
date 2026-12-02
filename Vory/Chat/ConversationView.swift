@@ -835,25 +835,43 @@ struct QueueStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Queued (\(chat.queue.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            // In the primary color: the secondary one on the strip's glass fell short of contrast. Its size and weight set
+            // it apart from the words (#811).
+            Text("Queued (\(chat.queue.count))").font(.caption.weight(.semibold)).foregroundStyle(.primary)
             ForEach(chat.queue) { q in
                 HStack(spacing: 0) {
-                    Text(q.text).font(.subheadline).lineLimit(2)
+                    // A Steer the running reply didn't take says so under the words (#811), read with them as one. A row
+                    // with no note reads as it always has. The note is in the primary color and semibold, as the heading
+                    // is: the secondary color, and then the regular weight in dark, fell short of contrast on the strip's
+                    // glass.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(q.text).font(.subheadline).lineLimit(2)
+                        if let note = q.note { Text(note).font(.caption.weight(.semibold)).foregroundStyle(.primary) }
+                    }
+                    .accessibilityElement(children: q.note == nil ? .contain : .combine)
                     Spacer()
-                    // Into the running turn now (#546), as the composer's Steer now: only while a turn runs. Its word in the
-                    // primary colour on a tinted capsule over the page's own background, so the capsule is opaque: the
-                    // tint's own blue as text on the strip's glass fell short of contrast, light and dark, and the tint
-                    // alone on the glass let the reply streaming under the strip through, short of it in dark. Not white
-                    // on the tint: the accent is the person's, and white on orange, green or teal reads far worse.
+                    // Into the running turn now (#546), as the composer's Steer now: only while a turn runs. In the system's
+                    // bordered style, as a capsule (#811): the word on a tinted capsule of the page's own background fell
+                    // short of contrast in dark. Its tint is the primary color: the bordered style draws its word and fill in
+                    // the tint, over any color the label sets, and the accent's blue on its own fill fell short of contrast.
+                    // In the large control size, the capsule itself is the tap target,
+                    // at least 44 points each way: a frame outside the button would size its layout, not where it takes a tap.
                     if chat.isRunning {
-                        Button { Task { await chat.steerQueued(q.id) } } label: {
+                        Button {
+                            // The focused Steer goes with its row while the Steer is out: VoiceOver is told what happened,
+                            // a refusal or a failure, once the strip is back, if it still holds then (#811).
+                            Task {
+                                guard let words = await chat.steerQueued(q.id) else { return }
+                                Self.announce(words) { [chat = self.chat, id = q.id] in chat.steerWordsStillShown(words, for: id) }
+                            }
+                        } label: {
                             // One line at every size: squeezed at the largest it broke into "Stee" and "r".
-                            Text("Steer").font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1).fixedSize()
-                                .padding(.horizontal, 12).frame(minHeight: 30)
-                                .background { Capsule().fill(.background).overlay(Capsule().fill(.tint.opacity(0.2))) }
-                                .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                            Text("Steer").font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.large)
+                        .tint(.primary)
                         .accessibilityHint("Sends it into the reply now")
                         .accessibilityIdentifier("queue.steer")
                     }
@@ -874,6 +892,22 @@ struct QueueStrip: View {
             TextField("Message", text: $draft)
             Button("Save") { if let e = editing { chat.updateQueued(e.id, text: draft) }; editing = nil }
             Button("Cancel", role: .cancel) { editing = nil }
+        }
+    }
+
+    /// Said to VoiceOver as the dock says its own lines (`BottomDock.announce`), but at high priority, and a moment after
+    /// the strip has come back, so the layout's own change doesn't cut it off. Only if `stillShown` holds then: a reply's
+    /// end in that moment may have cleared the note and sent the message.
+    private static func announce(_ words: String, if stillShown: @escaping @MainActor () -> Bool) {
+        let spoken: AttributedString = {
+            var s = AttributedString(words)
+            s.accessibilitySpeechAnnouncementPriority = .high
+            return s
+        }()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard stillShown() else { return }
+            AccessibilityNotification.Announcement(spoken).post()
         }
     }
 }

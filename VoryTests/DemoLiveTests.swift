@@ -121,4 +121,24 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         #expect(try Data(contentsOf: url) == words)
     }
+
+    @Test func aFileTheAppSendsCanBeTakenBack() async throws {
+        let gateway = DemoGateway(pace: .quick, approvalChoices: DemoGateway.allApprovalChoices)
+        let store = ConnectionStore(defaults: UserDefaults(suiteName: "dev.vory.tests.demolive." + UUID().uuidString)!, connections: [])
+        let rt = GatewayRuntime(connection: .demo, store: store, transport: .demo(gateway))
+        await rt.start()
+        defer { Task { await rt.stop() } }
+        let path = "/home/demo/push/devices/test.json"
+        // As push setup sends a device file: JSON, the path and the bytes as a data URL ("{}").
+        let _: ManagedUploadResult = try await rt.api.send("POST", "/api/files/upload",
+                                                           json: ["path": .string(path), "data_url": .string("data:application/json;base64,e30=")])
+        let before: FilesListing = try await rt.api.get("/api/files", query: [URLQueryItem(name: "path", value: "/home/demo/push/devices")])
+        #expect(before.entries.contains { $0.path == path }, "the upload isn't where the app put it")
+        let _: JSONValue = try await rt.api.send("DELETE", "/api/files", json: ["path": .string(path), "recursive": false])
+        let files: FilesListing = try await rt.api.get("/api/files", query: [URLQueryItem(name: "path", value: "/home/demo/push/devices")])
+        #expect(!files.entries.contains { $0.path == path }, "the delete left the upload in place")
+        let trips = await gateway.tripwire
+        print("demo tripwire after the delete: \(trips)")
+        #expect(!trips.contains("DELETE /api/files (taken)"), "the delete was taken by the catch-all: \(trips)")
+    }
 }

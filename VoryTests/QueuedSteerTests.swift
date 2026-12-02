@@ -110,6 +110,9 @@ import Testing
         #expect(submitted(calls).isEmpty)
         #expect(c.banner == nil)
         #expect(!c.items.contains { if case .steer = $0.kind { true } else { false } })
+        // #811: the refused one says so on its row; the other is as it was.
+        #expect(c.queue[1].note == "Couldn't steer. It's still queued.")
+        #expect(c.queue[0].note == nil)
     }
 
     /// The same race with the steer taken ("queued": the gateway queues it itself while it compresses, as it does): it

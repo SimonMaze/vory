@@ -179,7 +179,7 @@ final class DuoColumnStandInUITests: XCTestCase {
     /// The menu's own Back: a button labeled "Back" as wide as a menu's item (over 100 pt). The page's Back ("chat.back") and
     /// the chevron inside it carry the same label and are 48 and 44 pt wide; a menu's item here is 250.
     private func menuBack() -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label == 'Back'")).allElementsBoundByIndex.first(where: { $0.exists && $0.frame.width > 100 })
+        app.buttons.matching(NSPredicate(format: "label == 'Chats'")).allElementsBoundByIndex.first(where: { $0.exists && $0.frame.width > 100 })
             ?? app.buttons["vory.no-such-menu-item"].firstMatch
     }
 

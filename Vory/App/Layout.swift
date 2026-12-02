@@ -176,6 +176,43 @@ enum TopBarRoom {
         if back + stripPitch + half <= limit { return pair }
         return .merged(more: min(back, limit - half))
     }
+    /// #789: the closed column's room between its two circles when they stand apart in a group (the bar's glass spacing).
+    static let stripGroupGap: CGFloat = 10
+    /// #789: Back's marker middle, closed, with nothing pushing the strip (`StripMarkers.fallbackTops` closed [0] + 22).
+    static let unpushedBackMid: CGFloat = 199
+    /// #789: one system item's push of the closed strip (80 pt closed).
+    static let stripStep: CGFloat = 80
+    /// #789: how many steps a system item pushed the closed strip down, from Back's keyboard-down middle read this session:
+    /// 0 below 239 (half a step), 1 from 239, 2 from 319 (one and a half steps). Nothing read this session, or not
+    /// closed: 0.
+    static func stripPushSteps(backMid: CGFloat, closed: Bool, readThisSession: Bool) -> Int {
+        guard closed, readThisSession else { return 0 }
+        let down = backMid - unpushedBackMid
+        if down >= stripStep * 1.5 { return 2 }
+        if down >= stripStep / 2 { return 1 }
+        return 0
+    }
+    /// #789: whether the closed strip is pushed down by at least one step.
+    static func stripPushedDown(backMid: CGFloat, closed: Bool, readThisSession: Bool) -> Bool {
+        stripPushSteps(backMid: backMid, closed: closed, readThisSession: readThisSession) >= 1
+    }
+    /// #789: the held step count corrected by Vory's own count's change since the reading, never below 0.
+    static func pushCount(held: Int, ownNow: Int, ownAtRead: Int) -> Int { max(0, held + ownNow - ownAtRead) }
+    /// #789: the closed column with the keyboard. Keyboard down (nil top): the pair on the markers, whatever the steps.
+    /// 0 steps: `columnFit`, as before. 1 step: the pair with More at the message field's middle and Back
+    /// `columnSide + stripGroupGap` above it; merged at Back's marker where the pair doesn't fit under it (More's middle
+    /// less than that below Back's marker) or no field level is known. 2 or more: merged at Back's marker. Merged More
+    /// stands at `min(back, limit - half)`, as `columnFit` puts it.
+    static func column(back: CGFloat, keyboardTop: CGFloat?, steps: Int, field: CGFloat?) -> ColumnFit {
+        guard let keyboardTop else { return .pair(back: back, more: back + stripPitch) }
+        if steps <= 0 { return columnFit(back: back, keyboardTop: keyboardTop) }
+        let merged = ColumnFit.merged(more: min(back, keyboardTop - keyboardClear - columnSide / 2))
+        guard steps == 1, let field else { return merged }
+        let apart = columnSide + stripGroupGap
+        return field - back >= apart ? .pair(back: field - apart, more: field) : merged
+    }
+    /// #789: the merged menu's first item, Back's place in it (the issue's "Chats (back)").
+    static let mergedBackTitle = "Chats"
     /// Whether a page's search keeps the navigation bar while it's presented (`.searchPresentationToolbarBehavior
     /// (.avoidHidingContent)`): under a status in a top corner, with the bar up in the status band (#516), and wherever
     /// the floating top bar stands over the system's band (`floatingBar`, `floatingBarOverBand`: a standard iPhone too,
@@ -1004,3 +1041,85 @@ struct ReservedRegionsReader<Content: View>: View {
     }
     #endif
 }
+
+#if os(iOS)
+/// #789: the message field's level with the keyboard up, as a distance above the keyboard's top,
+/// written by the composer's field (`ComposerView`) and read by the closed column (`MorphTopBar`), which stands More at the
+/// keyboard's top less this. The composer and the bar are siblings (the bar is an overlay of the pages' stack), so it's a
+/// shared value, not a preference. Kept per window shape and text size, and across launches, so a launch's first rise
+/// has it; a change while the keyboard stays (the field grows to more lines) moves the column with the bar's own curve.
+/// A rise that starts with no level for its key keeps none for the whole rise (the column stays merged, nothing moves
+/// mid-rise or as it settles): the level noted during it is kept and stored at once, and shown from the keyboard's fall
+/// (`keyboardFell`), so the next rise has it.
+@MainActor @Observable final class ColumnFieldLevel {
+    static let shared = ColumnFieldLevel()
+    /// The field's middle above the keyboard's top, in points, by `key`.
+    private(set) var lifts: [String: CGFloat]
+    /// Levels noted during a rise that started with none for their key: stored, not shown until the keyboard falls.
+    @ObservationIgnored private var held: [String: CGFloat] = [:]
+    @ObservationIgnored private let defaults: UserDefaults
+    private static let storeKey = "vory.columnFieldLift.1"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let stored = defaults.dictionary(forKey: Self.storeKey) as? [String: Double] ?? [:]
+        lifts = stored.mapValues { CGFloat($0) }
+    }
+
+    /// A window shape (`SystemBarItems.shapeKey`) and a text size.
+    nonisolated static func key(shape: String, typeSize: String) -> String { shape + " " + typeSize }
+
+    func lift(for key: String) -> CGFloat? { lifts[key] }
+
+    /// Whether a level is noted for `key` but not shown yet (a first rise's, until the keyboard falls).
+    func isHeld(_ key: String) -> Bool { held[key] != nil }
+
+    /// The field's middle and the keyboard's top, both window space, with the keyboard up and the card on show: kept as
+    /// their distance, to the point. Nothing for a distance of none or less. A key with no level shown yet holds it
+    /// until the keyboard falls; a key with one moves it now.
+    func note(fieldMid: CGFloat, keyboardTop: CGFloat, key: String) {
+        let lift = (keyboardTop - fieldMid).rounded()
+        guard lift > 0 else { return }
+        if lifts[key] == nil {
+            guard held[key] != lift else { return }
+            held[key] = lift
+        } else {
+            guard lifts[key] != lift else { return }
+            withAnimation(.snappy(duration: 0.22)) { lifts[key] = lift }
+        }
+        defaults.set(lifts.merging(held) { _, new in new }.mapValues { Double($0) }, forKey: Self.storeKey)
+    }
+
+    /// The keyboard is down: the levels held through their first rise are shown, for the rises after it.
+    func keyboardFell() {
+        guard !held.isEmpty else { return }
+        lifts.merge(held) { _, new in new }
+        held = [:]
+    }
+
+    /// The composer's two reports, the field's frame (window space) and the keyboard's top (nil while the keyboard is
+    /// down or the card is at rest), in whichever order they come: each is kept, and the last to come gives the pair to
+    /// note, so the level is noted whether the field settles before the keyboard's overlap is reported or after it.
+    struct Reports {
+        private(set) var field: CGRect?
+        private(set) var keyboardTop: CGFloat?
+
+        /// The field's frame changed: the pair to note, if the keyboard's top is known.
+        mutating func field(_ frame: CGRect) -> (fieldMid: CGFloat, keyboardTop: CGFloat)? {
+            field = frame.height > 0 ? frame : nil
+            return pair
+        }
+
+        /// The keyboard's top changed: the pair to note, if the field's frame is known.
+        mutating func keyboard(top: CGFloat?) -> (fieldMid: CGFloat, keyboardTop: CGFloat)? {
+            keyboardTop = top
+            return pair
+        }
+
+        private var pair: (fieldMid: CGFloat, keyboardTop: CGFloat)? {
+            guard let field, let keyboardTop else { return nil }
+            return (field.midY, keyboardTop)
+        }
+    }
+}
+#endif

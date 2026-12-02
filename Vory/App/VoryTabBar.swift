@@ -171,57 +171,22 @@ struct VoryTabBar: View {
     var body: some View {
         let gap = axis == .horizontal ? circleGap : Self.stripGroupGap
         GlassEffectContainer(spacing: gap) {
-            // The capsule then the circles, side by side along the bottom or stacked down a strip.
+            // Along the bottom: the capsule, then the circles. Down a strip (#800): Compose, then Mic, then the capsule, top
+            // to bottom, the tabs at the foot of the stack as the system's side bar stands its tabs under its other items.
             let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: gap)) : AnyLayout(VStackLayout(spacing: gap))
             layout {
-                capsule
-                // Voice: one tap is a fresh chat with the current bot, straight into voice mode;
-                // held, it offers the bots (#237). With four tabs at most the capsule keeps 49 pt
-                // slots on the narrowest phone. Off in Settings › Appearance, it is not there and
-                // the capsule is wider (voice mode still starts from a chat and the + panel).
-                if showVoice {
-                    Menu {
-                        ForEach(model.runtime?.profiles ?? []) { p in
-                            Button { voice(p.name) } label: { Label(p.label, systemImage: "person.fill") }
-                        }
-                    } label: {
-                        Image(systemName: "mic.fill").font(.system(size: axis == .vertical ? 19 : 22, weight: .medium))
-                            .frame(width: circleSize, height: circleSize)
-                            .glassEffect(.regular.interactive(), in: .circle)
-                    } primaryAction: {
-                        voice(nil)
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    // Its own glass presses with the finger: left out of the bar's shield.
-                    .barShieldCircle("mic")
-                    .disabled(model.runtime == nil)
-                    .accessibilityLabel("Voice chat")
-                    .accessibilityHint("Tap for a voice chat with the current bot; press and hold to choose a bot")
-                    .accessibilityIdentifier("chats.voice")
-                    .transition(.scale.combined(with: .opacity))
+                if axis == .vertical {
+                    composeCircle
+                    if showVoice { voiceCircle }
+                    capsule
+                } else {
+                    capsule
+                    if showVoice { voiceCircle }
+                    composeCircle
                 }
-                Button { run(ComposeAction.tap(tapRaw)) } label: {
-                    // Centred on the square, not the glyph: the pencil hangs off its top-right
-                    // corner. Measured from a simulator screenshot (the square sat 2.5 pt low).
-                    Image(systemName: "square.and.pencil").font(.system(size: axis == .vertical ? 20 : 23, weight: .medium))
-                        .offset(x: 0, y: -2.5)
-                        .frame(width: circleSize, height: circleSize)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                }
-                .buttonStyle(.plain)
-                .barShieldCircle("compose")
-                .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
-                    let action = ComposeAction.hold(holdRaw)
-                    guard action != .none else { return }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    run(action)
-                })
-                .disabled(model.runtime == nil)
-                .accessibilityLabel("New Chat")
-                .accessibilityHint("Tap to \(ComposeAction.tap(tapRaw).spoken); press and hold to \(ComposeAction.hold(holdRaw).spoken)")
-                .accessibilityIdentifier("chats.new")
             }
+            // #800: the circles slide up and back with the held capsule's growth, in the capsule's own curve.
+            .animation(.snappy(duration: 0.2), value: expanded)
         }
         // Capped before the shield is drawn round it, so the shield is the capped bar's and a touch
         // beside it reaches the page, as beside the bar on an iPhone.
@@ -241,6 +206,61 @@ struct VoryTabBar: View {
         .frame(width: axis == .vertical ? Self.stripItemWidth : nil, height: axis == .horizontal ? Self.reservedHeight(in: windowGeometry) : nil,
                alignment: axis == .horizontal ? .top : .top)
         .animation(.snappy(duration: 0.25), value: showVoice)
+    }
+
+    /// #800: down a strip, the held capsule finds room by lifting the circles that stand above it. Its place in the layout
+    /// follows its held length, so the stack, kept to its foot, lifts Compose and Mic by the growth and lowers them after;
+    /// the tabs aren't laid out again. The held capsule's length down a strip:
+    private var verticalCapsuleExpandedLength: CGFloat { CGFloat(max(1, tabs.count)) * verticalSlotExpanded + inset * 2 }
+
+    /// Voice: one tap is a fresh chat with the current bot, straight into voice mode; held, it offers the bots (#237). With
+    /// four tabs at most the capsule keeps 49 pt slots on the narrowest phone. Off in Settings > Appearance, it is not there
+    /// and the capsule is wider (voice mode still starts from a chat and the + panel).
+    private var voiceCircle: some View {
+        Menu {
+            ForEach(model.runtime?.profiles ?? []) { p in
+                Button { voice(p.name) } label: { Label(p.label, systemImage: "person.fill") }
+            }
+        } label: {
+            Image(systemName: "mic.fill").font(.system(size: axis == .vertical ? 19 : 22, weight: .medium))
+                .frame(width: circleSize, height: circleSize)
+                .glassEffect(.regular.interactive(), in: .circle)
+        } primaryAction: {
+            voice(nil)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        // Its own glass presses with the finger: left out of the bar's shield.
+        .barShieldCircle("mic")
+        .disabled(model.runtime == nil)
+        .accessibilityLabel("Voice chat")
+        .accessibilityHint("Tap for a voice chat with the current bot; press and hold to choose a bot")
+        .accessibilityIdentifier("chats.voice")
+        .transition(.scale.combined(with: .opacity))
+    }
+
+    /// Compose: a tap runs the tap action, a hold the hold action (Settings).
+    private var composeCircle: some View {
+        Button { run(ComposeAction.tap(tapRaw)) } label: {
+            // Centred on the square, not the glyph: the pencil hangs off its top-right
+            // corner. Measured from a simulator screenshot (the square sat 2.5 pt low).
+            Image(systemName: "square.and.pencil").font(.system(size: axis == .vertical ? 20 : 23, weight: .medium))
+                .offset(x: 0, y: -2.5)
+                .frame(width: circleSize, height: circleSize)
+                .glassEffect(.regular.interactive(), in: .circle)
+        }
+        .buttonStyle(.plain)
+        .barShieldCircle("compose")
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+            let action = ComposeAction.hold(holdRaw)
+            guard action != .none else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            run(action)
+        })
+        .disabled(model.runtime == nil)
+        .accessibilityLabel("New Chat")
+        .accessibilityHint("Tap to \(ComposeAction.tap(tapRaw).spoken); press and hold to \(ComposeAction.hold(holdRaw).spoken)")
+        .accessibilityIdentifier("chats.new")
     }
 
     private var capsule: some View {
@@ -307,10 +327,12 @@ struct VoryTabBar: View {
         .glassEffect(.regular, in: .capsule)
         .glassEffectID(axis == .vertical ? "capsule" : nil, in: glassSpace)
         .animation(.snappy(duration: 0.2), value: expanded)
-        // Down a strip, the layout keeps the resting capsule's size: the expanded one is drawn over the page from there,
-        // centered across and kept to its bottom edge, so nothing else moves. Along the bottom this is the same frame.
+        // Down a strip, the layout keeps the resting capsule's width: the expanded one is drawn over the page to each side,
+        // kept to its bottom edge. Its length in the layout is the held length (#800), so the circles above it lift. Along
+        // the bottom this is the same frame.
         .frame(width: axis == .vertical ? verticalCapsuleWidth : nil,
-               height: axis == .horizontal ? barHeight : verticalCapsuleLength, alignment: .bottom)
+               height: axis == .horizontal ? barHeight
+                   : (expanded ? verticalCapsuleExpandedLength : verticalCapsuleLength), alignment: .bottom)
         // The system's own feedback, one for the whole drag (#796; a new generator was made at each tab it passed): a
         // light tap as the lens lifts, and a selection tick at each tab it passes, not at the drop.
         .sensoryFeedback(.impact(weight: .light), trigger: dragX != nil) { was, now in !was && now }

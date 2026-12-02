@@ -119,6 +119,10 @@ import Testing
         await c.steerQueued(c.queue[0].id)
         #expect(calls.last("session.steer")?["execution_generation"] == .number(7))
         #expect(c.queue.map(\.text) == ["a", "b"])
+        // #811: the row says the Steer wasn't taken, and the message stays for the next turn.
+        #expect(c.queue[0].note == "Couldn't steer. It's still queued.")
+        #expect(c.banner == nil)
+        #expect(!c.items.contains { if case .steer = $0.kind { true } else { false } })
     }
 
     @Test func aSteerThatMayHaveBeenDeliveredIsNotSentAgain() async throws {
@@ -143,6 +147,8 @@ import Testing
         await c.steerQueued(c.queue[0].id)
         #expect(c.queue.map(\.text) == ["a"])
         #expect(c.banner == nil)
+        // #811: said on the row, not in silence.
+        #expect(c.queue[0].note == "Couldn't steer. It's still queued.")
     }
 
     // MARK: Usage

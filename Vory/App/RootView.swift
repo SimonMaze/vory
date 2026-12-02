@@ -1,5 +1,8 @@
 import os
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 import VoryCore
 
 struct RootView: View {
@@ -105,6 +108,8 @@ struct RootView: View {
             // `-vory-morph-frames`: the top bar's capsules as drawn, for the headings and search fields checks (#516).
             if MorphFramesProbe.isOn { MorphFramesProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
             if MorphFramesProbe.isOn && MorphFramesProbe.logs { MorphFramesProbe.LogReadout().frame(width: 1, height: 1).allowsHitTesting(false) }
+            // `-vory-strip-finder`: the system's bar controls standing in the side strip on the page in front (#792).
+            if StripItemsFinder.isOn { StripItemsFinder.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
         }
         #endif
         #if DEBUG
@@ -336,6 +341,16 @@ struct MainTabView: View {
                         .environment(\.botsLive, model.selectedTab == tab)
                 }
             }
+            #if os(iOS)
+            // A hidden page's navigation and split controllers stay mounted at opacity 0, and the hiding above stops at
+            // their edge: their bars, search fields, banners and pushed pages stayed in the accessibility tree (#792).
+            .background {
+                TabPageAccessibility.Host(selected: model.selectedTab, tabs: tabs, wide: model.wideLayout)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            #endif
             // The morph prototype's top controls, over every page and outside the stacks.
             .overlay(alignment: .top) { if MorphTopBar.active(model) { MorphBarHost() } }
             // On the Duo's side and as a book, the open chat's Back and More take their taps here, above the split's
@@ -752,6 +767,359 @@ private enum HingeProbe {
             if h.status == .fullyOpen { return "open" }
             return "other"
         }
+    }
+}
+#endif
+
+#if os(iOS)
+/// #792: a tab that isn't selected stays mounted at opacity 0 (its stack, scroll place and drafts live on), and the
+/// accessibilityHidden on its page stops at its UIKit navigation or split controller: the bars, search fields, top banners
+/// and pushed pages inside stayed in the accessibility tree, for VoiceOver and for XCUITest's queries. This mutes each
+/// hidden tab's container views (hidden, with an empty element list, which XCUITest's snapshot follows too): the
+/// controller's own view and each navigation controller's view in it, plain UIKit containers that everything else of the
+/// tab sits inside. Pages, bars and search fields are never written: their element lists are computed, and a list read and
+/// set back would freeze the tree. When the tab is selected again, each container's hidden flag comes back as it was and
+/// its list goes back to nil, the default, never a saved one. A container that has a list of its own at its first mute is
+/// left alone. A tab's controller is the outermost navigation or split controller above the `TopBarRoomProbe` its root page
+/// carries; nothing without one is touched (the strip readers, the tab bar, sheets).
+@MainActor
+enum TabPageAccessibility {
+    /// A container view muted here (or left alone), and its hidden flag before.
+    struct Muted {
+        weak var view: UIView?
+        var wasHidden: Bool
+        /// It had an element list of its own at its first mute: never written.
+        var leftAlone: Bool
+    }
+
+    private static func isContainer(_ vc: UIViewController) -> Bool {
+        vc is UINavigationController || vc is UISplitViewController
+    }
+
+    /// Each mounted tab's outermost navigation or split controller under `host`, found through its root page's probe.
+    /// A controller that two tabs lead to stands above the tabs, not in one of them, and is left out: muting it would mute
+    /// the tab in front as well.
+    static func tabContainers(under host: UIViewController) -> [AppModel.AppTab: UIViewController] {
+        var found: [AppModel.AppTab: UIViewController] = [:]
+        var tabsByContainer: [ObjectIdentifier: Set<AppModel.AppTab>] = [:]
+        var queue: [(vc: UIViewController, top: UIViewController?)] = host.children.map { ($0, nil) }
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(host)]
+        var steps = 0
+        while !queue.isEmpty, steps < 512 {
+            let (current, above) = queue.removeFirst()
+            guard visited.insert(ObjectIdentifier(current)).inserted else { continue }
+            steps += 1
+            let top = above ?? (isContainer(current) ? current : nil)
+            if let probe = current as? TopBarRoomProbe.Probe {
+                if let top {
+                    if found[probe.rootTab] == nil { found[probe.rootTab] = top }
+                    tabsByContainer[ObjectIdentifier(top), default: []].insert(probe.rootTab)
+                }
+                continue
+            }
+            var next = current.children
+            if let split = current as? UISplitViewController { next += split.viewControllers }
+            for child in next { queue.append((child, top)) }
+        }
+        return found.filter { (tabsByContainer[ObjectIdentifier($0.value)]?.count ?? 0) == 1 }
+    }
+
+    /// The container views of a tab's controller: its own view, and in a split each column's navigation controller's view.
+    /// Everything else of the tab (pages, bars, search fields, the strip's items) sits inside these, so it leaves the tree
+    /// with them without being written.
+    static func targetViews(for container: UIViewController) -> [UIView] {
+        guard isContainer(container), let root = container.viewIfLoaded, !(root is UIWindow) else { return [] }
+        var seen: Set<ObjectIdentifier> = []
+        var views: [UIView] = []
+        func add(_ candidate: UIView?) {
+            guard let v = candidate, !(v is UIWindow), v === root || v.isDescendant(of: root),
+                  seen.insert(ObjectIdentifier(v)).inserted else { return }
+            views.append(v)
+        }
+        add(root)
+        if let split = container as? UISplitViewController {
+            for column in split.children + split.viewControllers {
+                if let nav = column as? UINavigationController { add(nav.viewIfLoaded) }
+            }
+        }
+        return views
+    }
+
+    /// Mutes every hidden tab's container views under `host` and gives back each muted view that is no longer one (its tab
+    /// selected, or its controller gone or shared). Returns how many views stand muted (not counting any left alone).
+    @discardableResult
+    static func apply(selected: AppModel.AppTab, under host: UIViewController, muted: inout [ObjectIdentifier: Muted]) -> Int {
+        var want: [ObjectIdentifier: UIView] = [:]
+        for (tab, container) in tabContainers(under: host) where tab != selected {
+            for view in targetViews(for: container) { want[ObjectIdentifier(view)] = view }
+        }
+        for (id, entry) in muted {
+            guard let view = entry.view else { muted[id] = nil; continue }
+            if want[id] == nil { if !entry.leftAlone { restore(view, entry) }; muted[id] = nil }
+        }
+        var count = 0
+        for (id, view) in want {
+            if muted[id] == nil {
+                // A list of its own here is computed or owned by someone else: never overwritten.
+                let own = view.accessibilityElements != nil
+                muted[id] = Muted(view: view, wasHidden: view.accessibilityElementsHidden, leftAlone: own)
+                #if DEBUG
+                if own { print("TabPageAccessibility: left alone, a container with an element list of its own: \(type(of: view))") }
+                #endif
+            }
+            guard muted[id]?.leftAlone == false else { continue }
+            // Set again only when changed: the steady state writes nothing.
+            if !view.accessibilityElementsHidden { view.accessibilityElementsHidden = true }
+            if view.accessibilityElements?.isEmpty != true { view.accessibilityElements = [] }
+            count += 1
+        }
+        return count
+    }
+
+    /// The hidden flag as it was; the list back to nil, the default (never a saved list: a saved one would freeze the tree).
+    static func restore(_ view: UIView, _ entry: Muted) {
+        view.accessibilityElementsHidden = entry.wasHidden
+        view.accessibilityElements = nil
+    }
+
+    static func restoreAll(_ muted: inout [ObjectIdentifier: Muted]) {
+        for entry in muted.values where !entry.leftAlone { if let view = entry.view { restore(view, entry) } }
+        muted.removeAll()
+    }
+
+    final class Controller: UIViewController {
+        /// What the Host last passed: the tabs' controllers are looked for again only when one of these changes, not on
+        /// every evaluation of the tab view's body (a streaming reply re-evaluates it many times a second).
+        struct Inputs: Equatable {
+            var selected: AppModel.AppTab
+            var tabs: [AppModel.AppTab]
+            var wide: Bool
+        }
+        var inputs: Inputs?
+        var selected: AppModel.AppTab = .chats
+        private var shown: AppModel.AppTab?
+        private var muted: [ObjectIdentifier: Muted] = [:]
+
+        override func loadView() {
+            let v = UIView()
+            v.isUserInteractionEnabled = false
+            v.accessibilityElementsHidden = true
+            view = v
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            sync()
+        }
+
+        /// From the window's root, never across a presented sheet; the parent when not in a window yet.
+        func sync() {
+            guard let host = viewIfLoaded?.window?.rootViewController ?? parent else { return }
+            let switched = shown != nil && shown != selected
+            shown = selected
+            TabPageAccessibility.apply(selected: selected, under: host, muted: &muted)
+            if switched, UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
+        }
+
+        func restoreAll() { TabPageAccessibility.restoreAll(&muted) }
+    }
+
+    struct Host: UIViewControllerRepresentable {
+        var selected: AppModel.AppTab
+        /// Read only as a change: either changes when the tabs' controllers do (a tab added or removed, the Chats split
+        /// and stack swapped on a resize), so the controllers are looked for again.
+        var tabs: [AppModel.AppTab]
+        var wide: Bool
+
+        func makeUIViewController(context: Context) -> Controller {
+            let c = Controller()
+            c.selected = selected
+            return c
+        }
+
+        func updateUIViewController(_ c: Controller, context: Context) {
+            let now = Controller.Inputs(selected: selected, tabs: tabs, wide: wide)
+            guard c.inputs != now else { return }
+            c.inputs = now
+            c.selected = selected
+            c.sync()
+            // The controllers SwiftUI puts up for this change are in place a turn later.
+            DispatchQueue.main.async { [weak c] in c?.sync() }
+        }
+
+        static func dismantleUIViewController(_ c: Controller, coordinator: ()) {
+            c.restoreAll()
+        }
+    }
+}
+#endif
+
+#if DEBUG && os(iOS)
+/// DEBUG, for UI tests (`-vory-strip-finder`, #792): the system's bar controls standing in the side strip on the page in
+/// front. There UIKit lays a page's bar items out in its navigation or split controller's view, outside the bar's
+/// zero-height frame, where XCUITest's navigationBars query finds none. A 1 pt element ("debug.stripitems") whose value
+/// lists "label|id|x,y,w,h" top to bottom (window points, tenths), or "none". Off a side strip it reads "none". Muted
+/// controllers (a hidden tab's), our own clear marker items and the readout itself are left out.
+@MainActor
+enum StripItemsFinder {
+    nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-strip-finder")
+
+    struct Item: Equatable {
+        var label: String
+        var id: String
+        var frame: CGRect
+    }
+
+    static func findStripControls(in window: UIWindow, safeArea overrideSafe: EdgeInsets? = nil) -> [Item] {
+        let insets = window.safeAreaInsets
+        let safe = overrideSafe ?? EdgeInsets(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
+        guard VoryTabBar.statusStrip(safe) != nil, var front = window.rootViewController else { return [] }
+        while let presented = front.presentedViewController, !presented.isBeingDismissed { front = presented }
+        var items: [Item] = []
+        for container in activeContainers(under: front, in: window) {
+            guard let root = container.viewIfLoaded else { continue }
+            items += controls(in: root, window: window, safe: safe, markerFrames: markerFrames(in: container, window: window))
+        }
+        return items.sorted {
+            abs($0.frame.minY - $1.frame.minY) > 0.5 ? $0.frame.minY < $1.frame.minY : $0.frame.minX < $1.frame.minX
+        }
+    }
+
+    static func readout(in window: UIWindow, safeArea overrideSafe: EdgeInsets? = nil) -> String {
+        let items = findStripControls(in: window, safeArea: overrideSafe)
+        guard !items.isEmpty else { return "none" }
+        return items.map { item in
+            let f = item.frame
+            let numbers = [f.minX, f.minY, f.width, f.height].map { String(format: "%.1f", Double($0)) }.joined(separator: ",")
+            return "\(item.label.isEmpty ? "-" : item.label)|\(item.id.isEmpty ? "-" : item.id)|\(numbers)"
+        }.joined(separator: "\n")
+    }
+
+    /// Our own place markers (`StripMarkerReader`): clear and without the shared glass, so never a control to read.
+    static func isMarker(_ item: UIBarButtonItem) -> Bool {
+        item.tintColor == UIColor.clear && item.hidesSharedBackground
+    }
+
+    private static func isMuted(_ v: UIView) -> Bool {
+        v.isHidden || v.alpha <= 0.01 || v.layer.opacity <= 0.01 || v.accessibilityElementsHidden || v.accessibilityElements?.isEmpty == true
+    }
+
+    private static func shown(_ view: UIView?, in window: UIWindow) -> Bool {
+        guard let start = view, start.window === window else { return false }
+        var cursor: UIView? = start
+        while let v = cursor, v !== window {
+            if isMuted(v) { return false }
+            cursor = v.superview
+        }
+        return true
+    }
+
+    private static func activeContainers(under front: UIViewController, in window: UIWindow) -> [UIViewController] {
+        if front is UINavigationController || front is UISplitViewController {
+            return shown(front.viewIfLoaded, in: window) ? [front] : []
+        }
+        var out: [UIViewController] = []
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(front)]
+        var queue: [(vc: UIViewController, depth: Int)] = front.children.map { ($0, 1) }
+        while !queue.isEmpty {
+            let (current, depth) = queue.removeFirst()
+            guard visited.insert(ObjectIdentifier(current)).inserted else { continue }
+            if current is UINavigationController || current is UISplitViewController {
+                if shown(current.viewIfLoaded, in: window) { out.append(current) }
+                continue
+            }
+            if depth < 8 { queue += current.children.map { ($0, depth + 1) } }
+        }
+        return out
+    }
+
+    private static func markerFrames(in container: UIViewController, window: UIWindow) -> [CGRect] {
+        var stacks: [UINavigationController] = []
+        if let nav = container as? UINavigationController { stacks = [nav] }
+        if let split = container as? UISplitViewController {
+            for column in split.children + split.viewControllers {
+                if let nav = column as? UINavigationController, !stacks.contains(where: { $0 === nav }) { stacks.append(nav) }
+            }
+        }
+        var frames: [CGRect] = []
+        for nav in stacks {
+            for page in nav.viewControllers {
+                let item = page.navigationItem
+                let all = (item.leadingItemGroups + item.trailingItemGroups).flatMap(\.barButtonItems)
+                    + (item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? [])
+                for b in all where isMarker(b) {
+                    if let f = b.frame(in: window), f.width > 0, f.height > 0 { frames.append(f) }
+                }
+            }
+        }
+        return frames
+    }
+
+    private static func near(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= 2 && abs(a.minY - b.minY) <= 2 && abs(a.width - b.width) <= 2 && abs(a.height - b.height) <= 2
+    }
+
+    private static func clean(_ text: String) -> String {
+        text.replacingOccurrences(of: "|", with: " ").replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func firstLabelText(in view: UIView, depth: Int = 0) -> String? {
+        if let label = view as? UILabel, let text = label.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return text
+        }
+        guard depth < 8 else { return nil }
+        for sub in view.subviews { if let found = firstLabelText(in: sub, depth: depth + 1) { return found } }
+        return nil
+    }
+
+    /// The shown controls under `root` whose window frames stand in the strip, less any within 2 pt of a marker's frame.
+    /// A control found is not looked inside (its own parts aren't counted again).
+    static func controls(in root: UIView, window: UIWindow, safe: EdgeInsets, markerFrames: [CGRect]) -> [Item] {
+        var items: [Item] = []
+        func walk(_ view: UIView, _ level: Int) {
+            guard !isMuted(view), !(view is StripItemsReadoutView) else { return }
+            if view is UIControl {
+                let f = view.convert(view.bounds, to: window)
+                if f.intersects(window.bounds),
+                   StripMarkers.inStrip(f, windowWidth: window.bounds.width, safeLeading: safe.leading, safeTrailing: safe.trailing),
+                   !markerFrames.contains(where: { near($0, f) }) {
+                    let spoken = view.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let label = clean(spoken.isEmpty ? (firstLabelText(in: view) ?? "") : spoken)
+                    let id = clean(view.accessibilityIdentifier ?? "")
+                    if !items.contains(where: { $0.label == label && $0.id == id && near($0.frame, f) }) {
+                        items.append(Item(label: label, id: id, frame: f))
+                    }
+                    return
+                }
+            }
+            guard level < 40 else { return }
+            for sub in view.subviews { walk(sub, level + 1) }
+        }
+        walk(root, 0)
+        return items
+    }
+
+    final class StripItemsReadoutView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.stripitems" } set {} }
+        override var accessibilityLabel: String? { get { "Debug strip items" } set {} }
+        /// Read when asked: the walk runs only when a test reads the value.
+        override var accessibilityValue: String? {
+            get { window.map { StripItemsFinder.readout(in: $0) } ?? "none" }
+            set {}
+        }
+    }
+
+    struct Readout: UIViewRepresentable {
+        func makeUIView(context: Context) -> StripItemsReadoutView { StripItemsReadoutView() }
+        func updateUIView(_ uiView: StripItemsReadoutView, context: Context) {}
     }
 }
 #endif

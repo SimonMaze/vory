@@ -1,6 +1,6 @@
 import Foundation
 import os
-#if DEBUG
+#if DEBUG || MOTION_PROBE
 import QuartzCore
 #if os(macOS)
 import AppKit
@@ -23,12 +23,12 @@ enum Smooth {
     /// length plus a little settle), then ends itself.
     static func animate(_ name: StaticString, for seconds: Double = 0.7) {
         let state = poster.beginAnimationInterval(name)
-        #if DEBUG
+        #if DEBUG || MOTION_PROBE
         FrameGapProbe.begin("\(name)")
         #endif
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             poster.endInterval(name, state)
-            #if DEBUG
+            #if DEBUG || MOTION_PROBE
             FrameGapProbe.end("\(name)")
             #endif
         }
@@ -40,7 +40,7 @@ enum Smooth {
         lock.lock(); defer { lock.unlock() }
         guard open[key] == nil else { return }
         open[key] = poster.beginAnimationInterval(name)
-        #if DEBUG
+        #if DEBUG || MOTION_PROBE
         FrameGapProbe.begin(key)
         #endif
     }
@@ -50,14 +50,16 @@ enum Smooth {
         lock.lock(); let state = open.removeValue(forKey: key); lock.unlock()
         if let state {
             poster.endInterval(name, state)
-            #if DEBUG
+            #if DEBUG || MOTION_PROBE
             FrameGapProbe.end(key)
             #endif
         }
     }
 }
 
-#if DEBUG
+// Also in a Release build that carries `MOTION_PROBE` on its xcodebuild command
+// line (SWIFT_ACTIVE_COMPILATION_CONDITIONS), for the timed runs only. The shipping build carries no such flag.
+#if DEBUG || MOTION_PROBE
 /// Debug builds only, and only with the `-vory-frame-gaps` launch argument: while a named `Smooth` interval is open, a
 /// display link times every frame. A frame that comes more than 1.5 frame lengths after the one before is late; its time
 /// past one frame length is its excess. When the interval ends, one line goes to `frame-gaps.jsonl` in the app's Caches

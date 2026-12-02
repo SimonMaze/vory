@@ -129,6 +129,13 @@ struct ColumnStandIn: Equatable {
     var status: CGFloat?
     var pick: Pick?
     var readout = false
+    /// #799's scripted stand-in (`-vory-standin-script "<t>:<back>:<status>[:<own>],..."`): from the clock's start (the
+    /// overlay's first appearance), each step puts Back's read at `back` (its middle, window space; More `systemPitch`
+    /// under it), the status block's bottom at `status`, and Vory's own count at `own` if given. Unlike
+    /// `-vory-standin-marker`, it's fed to the reader (`StripMarkers.scripted`), not to `centre`, so the kept store, the
+    /// settle and the slide all run as on a device. Steps in time order; a malformed list is no script.
+    struct Step: Equatable { var t: TimeInterval; var back: CGFloat; var status: CGFloat; var own: Int? }
+    var script: [Step] = []
     /// Whether the launch carries any stand-in argument at all: only then is the stand-in's overlay in the page.
     static func isOn(_ arguments: [String]) -> Bool { arguments.contains { $0.hasPrefix(prefix) } }
 
@@ -151,6 +158,21 @@ struct ColumnStandIn: Equatable {
         status = number("-vory-standin-status")
         pick = value("-vory-standin-pick").flatMap { Pick(rawValue: $0) }
         readout = arguments.contains("-vory-standin-readout")
+        script = value("-vory-standin-script").map(Self.parseScript) ?? []
+    }
+
+    /// "t:back:status[:own],..." as steps; any malformed step, or times not rising, gives no script.
+    static func parseScript(_ text: String) -> [Step] {
+        var steps: [Step] = []
+        for part in text.split(separator: ",") {
+            let f = part.split(separator: ":").map(String.init)
+            guard f.count == 3 || f.count == 4, let t = Double(f[0]), let b = Double(f[1]), let s = Double(f[2]), t >= 0, b > 0, s > 0 else { return [] }
+            var own: Int?
+            if f.count == 4 { guard let o = Int(f[3]), o >= 0 else { return [] }; own = o }
+            if let last = steps.last, t < last.t { return [] }
+            steps.append(Step(t: t, back: CGFloat(b), status: CGFloat(s), own: own))
+        }
+        return steps
     }
 
     /// Back's marker's middle for the keyboard's state, or nil where the system's own stands.
@@ -164,6 +186,40 @@ struct ColumnStandIn: Equatable {
         switch pick {
         case .a: return (nil, min(back, lowest))
         case .b: return (lowest - pitch, lowest)
+        }
+    }
+}
+
+/// DEBUG only (#799): the scripted stand-in's clock. Started once, by the stand-in's overlay as it first appears; at each
+/// step's time it moves to that step (the status block animates to it with the stand-in's own curve, 0.35 s ease in and
+/// out, a number of ours that says nothing about a device) and tells every live marker reader to read again, as the bar's
+/// layout pass does on a device when the status changes (`StripMarkers.standInStep`).
+@MainActor @Observable final class StandInClock {
+    static let shared = StandInClock()
+    /// The step in force: its index in the script, or -1 before the clock starts.
+    private(set) var step = -1
+    @ObservationIgnored private var started = false
+
+    /// The step in force, or nil with no script or before the start.
+    var current: ColumnStandIn.Step? {
+        let s = StripMarkers.shared.standIn.script
+        return step >= 0 && step < s.count ? s[step] : nil
+    }
+
+    func start() {
+        let script = StripMarkers.shared.standIn.script
+        guard !started, !script.isEmpty else { return }
+        started = true
+        let t0 = ProcessInfo.processInfo.systemUptime
+        for (i, s) in script.enumerated() {
+            Task { @MainActor in
+                let wait = s.t - (ProcessInfo.processInfo.systemUptime - t0)
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                withAnimation(.easeInOut(duration: 0.35)) { self.step = max(self.step, i) }
+                // #789: the step's own count, if given, stands for Vory's own (ActivityKit isn't read in a script launch).
+                if let own = s.own { OwnActivityCount.shared.setStandIn(own) }
+                NotificationCenter.default.post(name: StripMarkers.standInStep, object: nil)
+            }
         }
     }
 }
@@ -206,7 +262,137 @@ struct ColumnStandIn: Equatable {
     #if DEBUG
     /// DEBUG only, never in a release build (#637): the column's stand-in, this launch's unless a test gives its own.
     @ObservationIgnored var standIn = ColumnStandIn.launch
+    /// DEBUG only (#799): posted at each step of the scripted stand-in (`StandInClock`); every live reader reads again.
+    nonisolated static let standInStep = Notification.Name("vory.standInStep")
+    /// DEBUG only (#799): a marker's read as the scripted stand-in puts it: the read's own x and size, its middle at the
+    /// step's Back (Back) or `systemPitch` under it (More). With no script, or before the clock's first step, the read as
+    /// it came.
+    func scripted(_ read: CGRect, _ kind: Kind) -> CGRect {
+        guard let s = StandInClock.shared.current else { return read }
+        let mid = kind == .back ? s.back : s.back + ColumnStandIn.systemPitch
+        return CGRect(x: read.minX, y: mid - read.height / 2, width: read.width, height: read.height)
+    }
+    /// DEBUG only (#799, the readout's `root back` and `page back`): each reader's last read of Back's middle in the strip.
+    @ObservationIgnored var lastBackRead: [String: CGFloat] = [:]
+    /// DEBUG only (#799, the readout's `source`): what the column's place came from last (`current`, `cap` or `stand`).
+    @ObservationIgnored var lastSource = "none"
     #endif
+
+    // MARK: #799, the shown place
+
+    /// The shown place, by key then kind (window space): this session only, never stored, beside the kept `byShape`. Fed
+    /// by both readers' reads in a showing state, keyboard down, in the strip (`noteRead`). Closed, `centre` stands the
+    /// column on it.
+    private(set) var shown: [String: [String: CGRect]] = [:]
+    /// The key whose place was shown last: a read for another key replaces it only once it has stood `Settle.delay`.
+    @ObservationIgnored private var lastShownKey: String?
+    /// Vory's own count when each key's Back was last shown (#789, `TopBarRoom.pushCount`).
+    @ObservationIgnored private var ownAtShown: [String: Int] = [:]
+    /// A new key's reads waiting out the Settle, by key then kind, with their checks.
+    @ObservationIgnored private var waiting: [String: [String: Settle]] = [:]
+    @ObservationIgnored private var waitChecks: [String: Task<Void, Never>] = [:]
+    /// Keys whose column came in at the ceiling (`capColumn`): the measured unpushed place stands until a read comes.
+    private(set) var capped: Set<String> = []
+
+    /// #799: Back's shown middle for a key (with Back), or nil when nothing was shown for it this session.
+    func current(for key: String) -> CGFloat? { shown[key]?[Kind.back.rawValue]?.midY }
+    /// #789: Vory's own count when this key's Back was last shown; the count now when nothing was.
+    func ownAtRead(for key: String) -> Int { ownAtShown[key] ?? OwnActivityCount.shared.now }
+    /// #799: whether the closed column's place is known for a key: shown this session, Vory's own showing (the pushed
+    /// place), or the ceiling passed.
+    func known(for key: String) -> Bool { current(for: key) != nil || OwnActivityCount.shared.now > 0 || capped.contains(key) }
+
+    /// #799: a same-key place is followed at once with this spring (against 70's 0.25 s hold and 0.3 s slide). A spring
+    /// takes a new target mid-flight from its current velocity, so a read that turns back retargets without a jump.
+    static let followSpring = Animation.spring(duration: 0.15, bounce: 0)
+
+    /// #799: whether the shown place takes reads: in any state but the background (the return to the front reads on
+    /// its way in). The kept store keeps its front-only rule (`reads`).
+    nonisolated static func showsRead(_ state: UIScene.ActivationState?) -> Bool { state == .foregroundActive || state == .foregroundInactive }
+
+    /// #799: what a read does to the shown place.
+    enum Follow: Equatable {
+        /// Shown at once: a first read for a key with no shown place, or a read for the key shown last.
+        case show
+        /// A read for a key shown before, replacing another key's shown place mid-session (a turn or a fold): shown once
+        /// it has stood `Settle.delay`.
+        case wait
+        /// Nothing: out of a showing state, the keyboard up, or off the strip.
+        case ignore
+    }
+    nonisolated static func follow(state: UIScene.ActivationState?, keyboardUp: Bool, inStrip: Bool, key: String, lastShownKey: String?,
+                                   hasShown: Bool) -> Follow {
+        guard showsRead(state), !keyboardUp, inStrip else { return .ignore }
+        return !hasShown || key == lastShownKey ? .show : .wait
+    }
+
+    /// #799: the closed column's first place for Back's middle, with no guess. The shown place if there is one; else,
+    /// with Vory's own showing, the kept place if it's pushed, or the unpushed place one step down; else the unpushed
+    /// place, whatever is kept (a kept place is never a first frame on its own).
+    nonisolated static func firstPlace(current: CGFloat?, ownShowing: Bool, kept: CGFloat?, unpushed: CGFloat, step: CGFloat) -> CGFloat {
+        if let current { return current }
+        guard ownShowing else { return unpushed }
+        if let kept, kept >= unpushed + step / 2 { return kept }
+        return unpushed + step
+    }
+
+    /// #799: a reader's read of a marker (window space; nil off the strip), for the shown place. `source` is "root" or
+    /// "page", for the stamps. Kept nowhere: the kept store is fed by the page reader's settle only.
+    func noteRead(_ kind: Kind, _ frame: CGRect?, for key: String, state: UIScene.ActivationState?, keyboardUp: Bool, source: String) {
+        #if DEBUG
+        if kind == .back, let frame { lastBackRead[source] = frame.midY }
+        #endif
+        let hasShown = shown[key]?[kind.rawValue] != nil
+        switch Self.follow(state: state, keyboardUp: keyboardUp, inStrip: frame != nil, key: key, lastShownKey: lastShownKey, hasShown: hasShown) {
+        case .ignore: return
+        case .show:
+            waiting[key] = nil
+            show(kind, frame!, for: key, source: source)
+        case .wait:
+            var settle = waiting[key]?[kind.rawValue] ?? Settle()
+            guard settle.note(frame, at: ProcessInfo.processInfo.systemUptime) else { return }
+            waiting[key, default: [:]][kind.rawValue] = settle
+            waitChecks[key + " " + kind.rawValue]?.cancel()
+            waitChecks[key + " " + kind.rawValue] = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(Settle.delay))
+                guard !Task.isCancelled, let self, let f = self.waiting[key]?[kind.rawValue]?.due(at: ProcessInfo.processInfo.systemUptime) else { return }
+                self.waiting[key]?[kind.rawValue] = nil
+                self.show(kind, f, for: key, source: source)
+            }
+        }
+    }
+
+    /// A place shown: a first one at once (no motion: the column is held absent until it's known), a change with the
+    /// follow's spring, on the same main-actor turn as its read.
+    private func show(_ kind: Kind, _ frame: CGRect, for key: String, source: String) {
+        let first = shown[key]?[kind.rawValue] == nil
+        lastShownKey = key
+        if kind == .back { ownAtShown[key] = OwnActivityCount.shared.now }
+        guard shown[key]?[kind.rawValue] != frame else { return }
+        if first {
+            shown[key, default: [:]][kind.rawValue] = frame
+        } else {
+            Smooth.animate("ColumnFollow", for: 0.3)
+            withAnimation(Self.followSpring) { shown[key, default: [:]][kind.rawValue] = frame }
+        }
+        #if DEBUG
+        lastSource = "current"
+        if MorphFramesProbe.logs { MorphFramesProbe.note(String(format: "stripCurrent %.1f %@ %@", frame.midY, source, kind.rawValue), .zero) }
+        #endif
+    }
+
+    /// #799: the ceiling. At 1.0 s with nothing known for the key, the measured unpushed place comes in (a miss; the
+    /// first-frame tests require 0 of these).
+    nonisolated static let firstReadCeiling: TimeInterval = 1.0
+    func capColumn(for key: String) {
+        guard !known(for: key) else { return }
+        withAnimation(.easeOut(duration: 0.12)) { _ = capped.insert(key) }
+        #if DEBUG
+        lastSource = "cap"
+        if MorphFramesProbe.logs { MorphFramesProbe.note("columnCap", .zero) }
+        #endif
+    }
+
     @ObservationIgnored private let defaults: UserDefaults
     /// Readings kept from 1.5.1 (48): the ones before were read with a room on the closed Duo's Chats stack, which moved
     /// the system's items 63 pt down the strip (#591).
@@ -247,6 +433,18 @@ struct ColumnStandIn: Equatable {
             return CGPoint(x: line, y: kind == .more && withBack ? y + ColumnStandIn.systemPitch : y)
         }
         #endif
+        // #799: closed, the shown place, read this session; else the first place by rule (`firstPlace`), never
+        // the kept place alone. On its side, nothing changes.
+        if closed {
+            let line = shown[key]?[kind.rawValue]?.midX ?? frame(kind, for: key)?.midX
+                ?? (g.safeArea.trailing >= g.safeArea.leading ? g.bounds.width - VoryTabBar.stripCentreFromEdge : VoryTabBar.stripCentreFromEdge)
+            if let f = shown[key]?[kind.rawValue] { return CGPoint(x: line, y: f.midY) }
+            let tops = Self.fallbackTops(closed: true, withBack: true, xxxl: xxxl)
+            let back = Self.firstPlace(current: current(for: key), ownShowing: OwnActivityCount.shared.now > 0,
+                                       kept: frame(.back, for: key)?.midY, unpushed: tops[0] + 22, step: TopBarRoom.stripStep)
+            // More's marker the system's own pitch under Back's (the measured tops, 70 apart).
+            return CGPoint(x: line, y: kind == .more && withBack ? back + tops[1] - tops[0] : back)
+        }
         if let f = frame(kind, for: key) { return CGPoint(x: f.midX, y: f.midY) }
         let tops = Self.fallbackTops(closed: closed, withBack: withBack, xxxl: xxxl)
         let x = g.safeArea.trailing >= g.safeArea.leading ? g.bounds.width - VoryTabBar.stripCentreFromEdge : VoryTabBar.stripCentreFromEdge
@@ -447,6 +645,12 @@ struct StripMarkerReader: UIViewControllerRepresentable {
         weak var geometry: WindowGeometry?
         var back = true
         var onSide = false { didSet { if onSide != oldValue { tickIfDue() } } }
+        /// #799: the root reader, the root of a hidden navigation controller of our own on the closed strip
+        /// (`RootStripReader`). It reads its own items as the page reader does, by `frame(in:)`, and nothing else: no
+        /// Watchers in the system's views, no walk to hide views, nothing kept (it feeds the shown place only). Its reads
+        /// come from its own controller's layout, safe-area and margin passes, the trait change and the scene's
+        /// notifications.
+        var root = false
         /// The tick, while it runs (`runTick`).
         private(set) var tick: Task<Void, Never>?
         private let backItem = Reader.item("Back", "chevron.left"), moreItem = Reader.item("Chat options", "ellipsis")
@@ -492,7 +696,11 @@ struct StripMarkerReader: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            for host in [navigationController?.view, navigationController?.navigationBar, splitViewController?.view, view.window as UIView?] {
+            // The root reader puts nothing in the system's views; it reads again as the scene comes back to the front.
+            if root, let scene = view.window?.windowScene {
+                NotificationCenter.default.addObserver(self, selector: #selector(sceneEnteringForeground), name: UIScene.willEnterForegroundNotification, object: scene)
+            }
+            for host in root ? [] : [navigationController?.view, navigationController?.navigationBar, splitViewController?.view, view.window as UIView?] {
                 guard let host else { continue }
                 let w = Watcher(frame: host.bounds)
                 w.onEvent = { [weak self] in self?.read() }
@@ -503,6 +711,12 @@ struct StripMarkerReader: UIViewControllerRepresentable {
                 NotificationCenter.default.addObserver(self, selector: #selector(sceneActivated), name: UIScene.didActivateNotification, object: scene)
                 NotificationCenter.default.addObserver(self, selector: #selector(sceneDeactivating), name: UIScene.willDeactivateNotification, object: scene)
             }
+            #if DEBUG
+            // #799's scripted stand-in: a read at each step, as the bar's layout pass gives one on a device.
+            if !StripMarkers.shared.standIn.script.isEmpty {
+                NotificationCenter.default.addObserver(self, selector: #selector(standInStepped), name: StripMarkers.standInStep, object: nil)
+            }
+            #endif
             read()
             tickIfDue()
         }
@@ -513,6 +727,10 @@ struct StripMarkerReader: UIViewControllerRepresentable {
             watchers = []
             NotificationCenter.default.removeObserver(self, name: UIScene.didActivateNotification, object: nil)
             NotificationCenter.default.removeObserver(self, name: UIScene.willDeactivateNotification, object: nil)
+            NotificationCenter.default.removeObserver(self, name: UIScene.willEnterForegroundNotification, object: nil)
+            #if DEBUG
+            NotificationCenter.default.removeObserver(self, name: StripMarkers.standInStep, object: nil)
+            #endif
             runTick(false)
             letGo()
             again?.cancel()
@@ -525,7 +743,16 @@ struct StripMarkerReader: UIViewControllerRepresentable {
             }
         }
 
-        override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); read() }
+        override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); muteInRoot(); read() }
+
+        /// #799: the root reader's own view out of accessibility, through `RootStripReader.muteAccessibility`, once it
+        /// stands inside its navigation controller's view (UIKit puts it there as it lays the controller out). Nothing for
+        /// the page reader, or before then, or once done.
+        func muteInRoot() {
+            guard root, !rootMuted, let nav = navigationController?.viewIfLoaded, isViewLoaded, view.isDescendant(of: nav) else { return }
+            rootMuted = RootStripReader.muteAccessibility([view], under: nav)
+        }
+        private var rootMuted = false
         override func viewSafeAreaInsetsDidChange() { super.viewSafeAreaInsetsDidChange(); read() }
         override func viewLayoutMarginsDidChange() { super.viewLayoutMarginsDidChange(); read() }
 
@@ -547,14 +774,26 @@ struct StripMarkerReader: UIViewControllerRepresentable {
             if !back, MorphFramesProbe.isOn { MorphFramesProbe.marks["markerBack"] = nil }
             #endif
             if changed || flipped { readAgain() }
-            // Our items are put back whenever; their places are read only in front (`StripMarkers.reads`).
-            guard StripMarkers.reads(window.windowScene?.activationState), let key = key(back: back, in: window) else { return }
+            // #799: the shown place takes reads in any showing state (the return reads on its way in), keyboard down, in
+            // the strip, from both readers (`StripMarkers.noteRead`); a read out of front for another shape is refused by
+            // the key check.
+            let state = window.windowScene?.activationState
+            guard StripMarkers.showsRead(state), let key = key(back: back, in: window) else { return }
+            let kinds: [StripMarkers.Kind] = back ? [.back, .more] : [.more]
+            let places = kinds.map { place($0, in: window) }
+            let keyboardUp = (geometry?.keyboardOverlap ?? 0) > 0
+            for (kind, p) in zip(kinds, places) {
+                StripMarkers.shared.noteRead(kind, p, for: key, state: state, keyboardUp: keyboardUp, source: root ? "root" : "page")
+            }
+            // The kept store: the page reader's only, read only in front (`StripMarkers.reads`), as before. The root reader
+            // feeds the shown place alone (`feedsKept` false).
+            guard !root, StripMarkers.reads(state) else { return }
             if key != lastKey {
                 lastKey = key
                 letGo()
             }
-            for kind in [StripMarkers.Kind.back, .more] where kind == .more || back {
-                if settles[kind, default: .init()].note(place(kind, in: window), at: ProcessInfo.processInfo.systemUptime) { check(kind) }
+            for (kind, p) in zip(kinds, places) {
+                if settles[kind, default: .init()].note(p, at: ProcessInfo.processInfo.systemUptime) { check(kind) }
             }
         }
 
@@ -604,6 +843,14 @@ struct StripMarkerReader: UIViewControllerRepresentable {
             runTick(StripMarkers.ticks(.foregroundActive, onSide: onSide, shown: viewIfLoaded?.window != nil))
         }
 
+        /// #799: the root reader on the scene's way back to the front: read now, before the window's first live frame.
+        @objc private func sceneEnteringForeground() { read() }
+
+        #if DEBUG
+        /// #799's scripted stand-in moved to its next step: read now.
+        @objc private func standInStepped() { read() }
+        #endif
+
         /// The app leaving the front: the tick stops. A place read in front just before is still kept by its check
         /// (`StripMarkers.check`), and nothing is read until the app is back.
         @objc private func sceneDeactivating() {
@@ -619,7 +866,8 @@ struct StripMarkerReader: UIViewControllerRepresentable {
                     try? await Task.sleep(for: .seconds(wait))
                     guard !Task.isCancelled, let self else { return }
                     self.read()
-                    if let window = self.view.window { self.hideViews(in: window) }
+                    // The root reader walks nothing: its items are clear by construction in a view at alpha 0.
+                    if !self.root, let window = self.view.window { self.hideViews(in: window) }
                 }
             }
         }
@@ -651,7 +899,13 @@ struct StripMarkerReader: UIViewControllerRepresentable {
 
         /// A marker's window frame when it stands in the strip; nil otherwise.
         private func place(_ kind: StripMarkers.Kind, in window: UIWindow) -> CGRect? {
-            guard let g = geometry, let f = item(kind).frame(in: window) else { return nil }
+            guard let g = geometry, let raw = item(kind).frame(in: window) else { return nil }
+            #if DEBUG
+            // #799's scripted stand-in: the read as the script's step puts it (unchanged with no script).
+            let f = raw.width > 0 ? StripMarkers.shared.scripted(raw, kind) : raw
+            #else
+            let f = raw
+            #endif
             #if DEBUG
             // For the bar's checks: where the system laid the marker out (the frames readout's "markerBack", "markerMore").
             if MorphFramesProbe.isOn { MorphFramesProbe.marks[kind == .back ? "markerBack" : "markerMore"] = f.width > 0 ? f : nil }
@@ -704,6 +958,57 @@ struct StripMarkerReader: UIViewControllerRepresentable {
         override func layoutSubviews() { super.layoutSubviews(); onEvent?() }
         override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); onEvent?() }
         override func layoutMarginsDidChange() { super.layoutMarginsDidChange(); onEvent?() }
+    }
+}
+
+/// #799: the root reader. A plain `UINavigationController` of our own, the window's size, whose root is a
+/// `StripMarkerReader.Reader` in root mode carrying the chat page's two marker items (an icon and a title each, a group of
+/// their own, as `install` sets them). Mounted on the closed strip only, from the Duo's first frame, so the system's
+/// current place is read live before any chat opens. Documented calls only: never seen (alpha 0 here, opacity 0 in
+/// SwiftUI), never hit, and out of accessibility through one guard (`muteAccessibility`), on exactly two views of ours.
+struct RootStripReader: UIViewControllerRepresentable {
+    var geometry: WindowGeometry
+
+    func makeUIViewController(context: Context) -> UINavigationController { Self.makeController(geometry: geometry) }
+
+    func updateUIViewController(_ nav: UINavigationController, context: Context) {
+        guard let reader = nav.viewControllers.first as? StripMarkerReader.Reader else { return }
+        reader.geometry = geometry
+        reader.read()
+    }
+
+    /// The controller the representable mounts (and `RootStripMuteTests` checks): its view at alpha 0, out of the hit
+    /// test, and it and its root Reader's view muted for accessibility (`muteAccessibility`).
+    @MainActor static func makeController(geometry: WindowGeometry?) -> UINavigationController {
+        let reader = StripMarkerReader.Reader()
+        reader.root = true
+        reader.geometry = geometry
+        let nav = UINavigationController(rootViewController: reader)
+        nav.view.alpha = 0
+        nav.view.isUserInteractionEnabled = false
+        nav.view.accessibilityElementsHidden = true
+        // The system lays our items out in the strip outside our bar's frame but inside this controller's view, so
+        // only an empty element list on our own two views keeps them out of VoiceOver. The controller's view
+        // here; the Reader's as soon as UIKit has put it inside this one (`Reader.muteInRoot`, its first layout pass,
+        // before the first frame).
+        muteAccessibility([nav.view], under: nav.view)
+        reader.muteInRoot()
+        return nav
+    }
+
+    /// An empty `accessibilityElements` on each view, only when `root` is invisible (alpha 0 or hidden) and every view is
+    /// `root` or under it. Otherwise nothing is set, false comes back, and a DEBUG build stops here (`stopsInDebug`, which
+    /// only `RootStripMuteTests` turns off, to see the refusal).
+    @discardableResult @MainActor
+    static func muteAccessibility(_ views: [UIView], under root: UIView, stopsInDebug: Bool = true) -> Bool {
+        guard root.alpha == 0 || root.isHidden, views.allSatisfy({ $0 === root || $0.isDescendant(of: root) }) else {
+            #if DEBUG
+            if stopsInDebug { assertionFailure("muteAccessibility: the root isn't invisible, or a view isn't under it") }
+            #endif
+            return false
+        }
+        views.forEach { $0.accessibilityElements = [] }
+        return true
     }
 }
 
@@ -801,6 +1106,10 @@ struct SystemBarItemsHost: View {
             if duo || now {
                 SystemBarItemsSensor(geometry: g, size: g.bounds.size, safeArea: g.safeArea, active: scenePhase == .active, holding: g.holding)
                     .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            // #799: the root reader, while the window is the closed strip.
+            if TopBarRoom.closedStrip(barsVertical: model.tabBarVertical, size: g.bounds.size) {
+                RootStripReader(geometry: g).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
         .onChange(of: now, initial: true) { _, d in if d { duo = true } }

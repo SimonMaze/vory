@@ -303,12 +303,23 @@ import Testing
             // Closed (the strip on the right, its middle 48 from the edge, where the system's 38 pt items stood at 399).
             g.bounds = CGRect(x: 0, y: 0, width: 466, height: 678)
             g.safeArea = EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 84)
+            #if DEBUG
+            // Closed, the places hang on whether Vory's own activity shows (`StripMarkers.firstPlace`): none, pinned.
+            OwnActivityCount.shared.setStandIn(0)
+            defer { OwnActivityCount.shared.setStandIn(nil) }
+            #endif
             #expect(markers.centre(.back, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 199))
             #expect(markers.centre(.more, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 269))
             #expect(markers.centre(.more, in: g, withBack: true, closed: true, xxxl: true) == CGPoint(x: 418, y: 269))
-            // A settled place wins, for its own shape only.
+            // Closed, a settled More doesn't move More: it stands the system's pitch under Back's first place
+            // (`StripMarkers.firstPlace`), the unpushed place with none of Vory's own showing, one step down with one.
             markers.settled(.more, CGRect(x: 399, y: 388, width: 38, height: 48), for: StripMarkers.key(shape: closed, withBack: true))
-            #expect(markers.centre(.more, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 412))
+            #expect(markers.centre(.more, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 269))
+            #if DEBUG
+            OwnActivityCount.shared.setStandIn(1)
+            #expect(markers.centre(.more, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 349))
+            OwnActivityCount.shared.setStandIn(0)
+            #endif
             // On its side: Back over More with the list hidden, More alone in Back's place beside it.
             g.bounds = CGRect(x: 0, y: 0, width: 951, height: 669)
             #expect(markers.centre(.back, in: g, withBack: true, closed: false, xxxl: false) == CGPoint(x: 903, y: 149))
@@ -574,11 +585,21 @@ private final class CountingDefaults: UserDefaults {
         let name = "ColumnStandInTests-\(UUID().uuidString)", d = UserDefaults(suiteName: name)!
         let markers = StripMarkers(defaults: d), g = closedWindow()
         markers.standIn = ColumnStandIn()
-        // Off: the places are today's, the measured ones before any is read and a settled one after.
+        // Off: the places are today's, the measured ones before any is read and a settled one after. Closed, they hang on
+        // whether Vory's own activity shows (`StripMarkers.firstPlace`), so the count is pinned: none, then one for the
+        // settled place.
+        #if DEBUG
+        OwnActivityCount.shared.setStandIn(0)
+        defer { OwnActivityCount.shared.setStandIn(nil) }
+        #endif
         #expect(markers.centre(.back, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 199))
         #expect(markers.centre(.more, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 269))
         let key = StripMarkers.key(shape: SystemBarItems.shapeKey(size: g.bounds.size, safeTop: 0, safeTrailing: 84), withBack: true)
         markers.settled(.back, CGRect(x: 399, y: 255, width: 38, height: 48), for: key)
+        #if DEBUG
+        #expect(markers.centre(.back, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 199))
+        OwnActivityCount.shared.setStandIn(1)
+        #endif
         #expect(markers.centre(.back, in: g, withBack: true, closed: true, xxxl: false) == CGPoint(x: 418, y: 279))
         d.removePersistentDomain(forName: name)
     }

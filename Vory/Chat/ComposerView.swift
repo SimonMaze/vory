@@ -121,6 +121,8 @@ struct ComposerView: View {
     /// glass starts as a circle at the field's leading edge and opens to the stack's width.
     @State private var fieldFrame = CGRect(x: 10, y: 10, width: 300, height: 36)
     @State private var stackWidth: CGFloat = 360
+    /// #789: the field's frame and the keyboard's top as last reported, for the field's level (`noteFieldLevel`).
+    @State private var fieldReports = ColumnFieldLevel.Reports()
     /// The rows last shown, kept through the fold-away (the items empty the moment it starts).
     @State private var shownSlashItems: [SlashMenu.Item] = []
     #endif
@@ -691,6 +693,10 @@ struct ComposerView: View {
                     .disabled(newMessage?.enabled == false)
                     #if os(iOS)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("composerStack")) } action: { fieldFrame = $0 }
+                    // #789: the field's level with the keyboard up, for the closed column (`ColumnFieldLevel`): noted
+                    // from whichever of the two comes last, the field's frame or the keyboard's top.
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { noteFieldLevel(fieldReports.field($0)) }
+                    .onChange(of: fieldKeyboardTop, initial: true) { _, top in noteFieldLevel(fieldReports.keyboard(top: top)) }
                     #endif
             }
             HStack(alignment: .center, spacing: 8) {
@@ -842,6 +848,23 @@ struct ComposerView: View {
         .accessibilityHint(ReplyBarRules.holdHint)
         .accessibilityIdentifier("composer.holdBar")
         .transition(.opacity)
+    }
+
+    /// #789: the keyboard's top in window space for the field's level; nil with the keyboard down or the pill at rest.
+    private var fieldKeyboardTop: CGFloat? {
+        let g = windowGeometry
+        guard g.keyboardOverlap > 0, !collapsed else { return nil }
+        return g.bounds.height - g.safeArea.bottom - g.keyboardOverlap
+    }
+
+    /// #789: the card's field, in window space, with the keyboard up: its middle's distance above the
+    /// keyboard's top, kept for the window's shape and text size (`ColumnFieldLevel`). Nothing until both the field's
+    /// frame and the keyboard's top are known (`ColumnFieldLevel.Reports`).
+    private func noteFieldLevel(_ level: (fieldMid: CGFloat, keyboardTop: CGFloat)?) {
+        guard let level else { return }
+        let g = windowGeometry
+        let shape = SystemBarItems.shapeKey(size: g.bounds.size, safeTop: g.safeArea.top, safeTrailing: g.safeArea.trailing)
+        ColumnFieldLevel.shared.note(fieldMid: level.fieldMid, keyboardTop: level.keyboardTop, key: ColumnFieldLevel.key(shape: shape, typeSize: "\(dynamicTypeSize)"))
     }
 
     /// 59: the pill's placeholder: a tap focuses the field, a hold dictates (its own view: inside the pill's one expression

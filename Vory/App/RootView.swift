@@ -150,6 +150,10 @@ struct RootView: View {
             if ColumnStandIn.isOn(ProcessInfo.processInfo.arguments) {
                 ColumnStandInOverlay(g: windowGeometry).ignoresSafeArea().allowsHitTesting(false)
             }
+            // #789: the slowed window for the mid-morph stills (`-vory-test-slow-animations`); nothing without it.
+            if SlowAnimationsHook.factor != nil {
+                SlowAnimationsHook().frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true)
+            }
             #endif
         }
         #if os(iOS)
@@ -678,16 +682,27 @@ private struct ColumnStandInOverlay: View {
         if let pick = standIn.pick, let top {
             stands = ColumnStandIn.stand(pick: pick, back: back, keyboardTop: top, side: TopBarRoom.columnSide, pitch: TopBarRoom.stripPitch)
         }
+        // #799's scripted stand-in: the step in force (-1 before the clock starts) and its numbers.
+        let step = StandInClock.shared.current
+        // #789, #799: without a pick, the column as the bar itself laid it out (`ColumnReadout`: the steps, the field level,
+        // the source and each reader's read with it); with a pick, or before the bar has laid one out, #637's line as before.
+        let bar = ColumnReadout.shared.line
+        let column = standIn.pick == nil && !bar.isEmpty ? bar
+            : "stands back \(n(stands.back)) more \(n(stands.more)) side \(n(TopBarRoom.columnSide)) kbtop \(n(top)) fit \(fit)"
         return "standin marker \(n(standIn.markerDown)) kb \(n(standIn.markerUp)) status \(n(standIn.status)) pick \(standIn.pick?.rawValue ?? "none")"
             + "\nsettled back \(r(markers.frame(.back, for: key))) more \(r(markers.frame(.more, for: key)))"
-            + "\nstands back \(n(stands.back)) more \(n(stands.more)) side \(n(TopBarRoom.columnSide)) kbtop \(n(top)) fit \(fit)"
+            + "\n" + column
+            + "\nscript step \(StandInClock.shared.step) of \(standIn.script.count) back \(n(step?.back)) status \(n(step?.status)) own \(step?.own.map(String.init) ?? "none")"
+            + "\ncentre back \(n(back))"
     }
 
     var body: some View {
         let strip = max(g.safeArea.leading, g.safeArea.trailing), onRight = g.safeArea.trailing >= g.safeArea.leading
+        // #799's scripted stand-in: the step's status bottom, animated with the clock's step; else #637's fixed one.
+        let statusY = StandInClock.shared.current?.status ?? StripMarkers.shared.standIn.status
         ZStack {
             Color.clear
-            if let y = StripMarkers.shared.standIn.status, strip >= VoryTabBar.stripItemWidth {
+            if let y = statusY, strip >= VoryTabBar.stripItemWidth {
                 Rectangle().fill(.gray.opacity(0.35)).frame(width: strip, height: y)
                     .accessibilityElement().accessibilityIdentifier("standin.status")
                     .position(x: onRight ? g.bounds.width - strip / 2 : strip / 2, y: y / 2)
@@ -698,7 +713,33 @@ private struct ColumnStandInOverlay: View {
                     .position(x: min(g.bounds.width - 130, 160), y: 200)
             }
         }
+        // #799's scripted stand-in: its clock starts as the overlay first appears (once; no script, nothing).
+        .onAppear { StandInClock.shared.start() }
     }
+}
+
+/// DEBUG only, never in a release build (#789, `-vory-test-slow-animations <factor>`): the window's layer speed, for the
+/// mid-morph stills only. It slows the app's own animations, not the keyboard, which is drawn outside the app.
+/// Mounted only with the argument; a factor from 0.05 to 1.
+struct SlowAnimationsHook: UIViewRepresentable {
+    static let factor: Float? = {
+        let a = ProcessInfo.processInfo.arguments
+        guard let i = a.firstIndex(of: "-vory-test-slow-animations"), i + 1 < a.count, let f = Float(a[i + 1]), f >= 0.05, f <= 1 else { return nil }
+        return f
+    }()
+    final class HookView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let f = SlowAnimationsHook.factor { window?.layer.speed = f }
+        }
+    }
+    func makeUIView(context: Context) -> HookView {
+        let v = HookView()
+        v.isUserInteractionEnabled = false
+        v.isAccessibilityElement = false
+        return v
+    }
+    func updateUIView(_ v: HookView, context: Context) {}
 }
 
 /// DEBUG, `-vory-geometry-probe`: the window's reserved regions as the system reports them (stage 2 of the Duo work):

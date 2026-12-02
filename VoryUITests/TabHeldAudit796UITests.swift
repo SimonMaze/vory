@@ -26,7 +26,7 @@ final class TabHeldAudit796UITests: XCTestCase {
 
     private func audit(_ name: String) throws -> [String] {
         let bar = barFrames, tabFrames = tabs.allElementsBoundByIndex.map(\.frame)
-        // The held bar's frames against the mic circle's under it: the expanded capsule must stay clear of it.
+        // The held bar's frames against the circles: down a strip they lift with the capsule, which meets neither circle.
         print("HELD796 \(name) bar controls \(bar.count); tabs \(tabFrames); voice \(any("chats.voice").frame); new \(any("chats.new").frame)")
         var flagged: [String] = []
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "held796-\(name)"; shot.lifetime = .keepAlways; add(shot)

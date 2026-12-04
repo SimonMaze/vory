@@ -87,6 +87,7 @@ struct PullRefresh: ViewModifier {
                 if ownWheel, !state.hosted {
                     ToolbarItem(placement: .topBarLeading) { PullRefreshWheel(hosting: false).environment(state) }
                         .sharedBackgroundVisibility(.hidden)
+                        .duoAxisHorizontalOnly(true)
                 }
             }
             .environment(state)
@@ -181,6 +182,7 @@ struct PageHeading: ViewModifier {
                         }
                     }
                     .sharedBackgroundVisibility(.hidden)
+                    .duoAxisHorizontalOnly(true)
                 }
         } else {
             content

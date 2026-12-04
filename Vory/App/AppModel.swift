@@ -318,12 +318,12 @@ final class AppModel {
     /// Of those, group chats: they keep their own header, and the morph bar steps aside.
     var roomsOnScreen = 0
     /// Whether the pages make room for the bar along their edge right now.
-    var tabBarReserved: Bool { !tabBarHidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0) }
+    var tabBarReserved: Bool { !isDuo && !tabBarHidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0) }
     /// `tabBarReserved` with no keyboard up: the room the bar takes at rest. A chat's message bar rests above it and rides
     /// the keyboard from there (#777), so its rest place doesn't switch as the keyboard comes and goes.
     var tabBarReservedAtRest: Bool {
         let hidden = (selectedTab == .chats && chatsPathOpen && !wideLayout) || (tabBarHiders[selectedTab] ?? 0) > 0
-        return !hidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0)
+        return !isDuo && !hidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0)
     }
 
     init() {

@@ -33,22 +33,10 @@ struct ChatRoute: Hashable, Codable {
 struct ChatListView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
-    /// The status stands in a top corner: the top bar's row gets its room there, and the search keeps the bar (`TopBarRoom`).
-    @Environment(\.statusInCorner) private var statusInCorner
-    /// The top bar up in the status band (the open Duo upright): the bar kept while searching there too (#516).
-    @Environment(\.barLift) private var barLift
     #if os(iOS)
-    /// The closed Duo (#591, 2026-11-02): no search drawer, the system's search button in the side column instead,
-    /// and the row's room kept by the list, never by the stack. The stack's room moved the chat's Back and More down the
-    /// strip (#590, #586), and as a pop brought the list in it came late (the field dropped from under the row) or
-    /// collapsed the drawer.
+    /// The closed Duo (#693, #697): single-surface list background and flat Scheduled break while the vertical
+    /// side strip sits beside the list.
     private var closedStrip: Bool { TopBarRoom.closedStrip(barsVertical: model.tabBarVertical, size: windowGeometry.bounds.size) }
-    /// The row's room under the top bar (#340), worked out as the stack's always was. On the closed Duo the list keeps it
-    /// itself, over its first row.
-    private var rowRoom: CGFloat {
-        TopBarRoom.inset(barsVertical: model.tabBarVertical, statusInCorner: statusInCorner, barOn: MorphTopBar.active(model),
-                         rowBottom: MorphState.shared.rootRowBottom, paneSafeTop: windowGeometry.paneSafeTop)
-    }
     /// The closed Duo's list has no sections (#697): the Scheduled row, its chats, each project's header and the chats
     /// are rows of one section. There the page is one surface (#693), and the gap the list keeps between two sections
     /// stood as an empty band between its groups. As rows the list draws no gap, and its own line between every two.
@@ -101,6 +89,7 @@ struct ChatListView: View {
     /// Chats the user deleted here, so a pinned row is not kept alive from memory afterwards.
     @State private var droppedIDs: Set<String> = []
     @State private var searchText = ""
+    @State private var searchPresented = false
     #if os(macOS)
     @FocusState private var searchFocused: Bool
     #endif
@@ -222,7 +211,7 @@ struct ChatListView: View {
             NavigationStack(path: path) {
                 content
                     .navigationDestination(for: ChatRoute.self) { route in ConversationView(route: route).countsChatOnScreen() }
-                    .navigationDestination(for: RoomRoute.self) { r in RoomView(room: r.room, initialText: r.initialText).countsChatOnScreen(room: true).closedChatsRoom() }
+                    .navigationDestination(for: RoomRoute.self) { r in RoomView(room: r.room, initialText: r.initialText).countsChatOnScreen(room: true) }
             }
         }
     }
@@ -243,21 +232,20 @@ struct ChatListView: View {
             // pull-to-refresh (Bots does both), so the pinned custom field it replaced, from
             // before this iOS, is gone; the field no longer rides in and out with the bar on the
             // way back from a chat.
-            // On the closed Duo, behind the system's search button instead (`closedStrip`).
+            // On the closed Duo, Search sits at the top of the vertical side strip and presents
+            // this native search drawer (`searchPresented`), leaving top-right free for Filter.
             // In two columns, where the list is the split view's column (`detailPath`), the field is always shown (#537).
             // Left to the system there (`.automatic`), it was shown or tucked away afresh each time the column was laid
             // out again (a launch with a short list, a way back from another app, the column hidden and shown, the Duo
             // closed and opened), and tucked, the rows moved up into its place. Always shown, it no longer scrolls away
             // under the title.
             .searchable(text: $searchText,
-                        placement: closedStrip ? .toolbar : .navigationBarDrawer(displayMode: detailPath != nil ? .always : .automatic),
+                        isPresented: $searchPresented,
+                        placement: .navigationBarDrawer(displayMode: detailPath != nil ? .always : .automatic),
                         prompt: "Search chats")
-            .searchToolbarBehavior(closedStrip ? .minimize : .automatic)
-            // Its toolbar integration kept right at the navigation item as the window enters or leaves the closed strip
-            // (`ChatsSearchPlacement`).
-            // The bar kept while searching under a status in a top corner, with the bar up in the band (#516), and wherever
-            // the floating bar stands over the system's band (a standard iPhone too, #648), as on the other pages.
-            .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(statusInCorner: statusInCorner, barUp: barLift > 0,
+            // Wherever the floating bar stands over the system's band (non-Duo iPhones, #648), keep the bar while
+            // searching so the field and its Close button never ride up under the trailing capsule.
+            .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(
                 floatingBar: TopBarRoom.floatingBarOverBand(barOn: MorphTopBar.active(model), barsVertical: model.tabBarVertical,
                                                             size: windowGeometry.bounds.size)) ? .avoidHidingContent : .automatic)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -283,10 +271,13 @@ struct ChatListView: View {
             // An empty bar collapses (the Duo's search drawer rode up under the capsules): an
             // invisible item keeps it at its height under the prototype.
             .toolbar { if MorphTopBar.active(model) { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
-            // Where the search drawer rode up under the bar's capsules (#340), the stack starts under its row; on the closed
-            // Duo, with no drawer, the list keeps that room itself (`closedStrip`) and the stack has none.
-            .background(TopBarRoomProbe(tab: .chats, room: closedStrip ? 0 : rowRoom).frame(width: 0, height: 0))
-            .background(ChatsSearchPlacement(closedStrip: closedStrip).frame(width: 0, height: 0))
+            // Registers the Chats stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
+            .background(TopBarRoomProbe(tab: .chats, room: 0).frame(width: 0, height: 0))
+            .onChange(of: model.focusSearchRequest, initial: true) { _, r in
+                guard r != nil else { return }
+                model.focusSearchRequest = nil
+                searchPresented = true
+            }
             #endif
             .background(InteractivePopEnabler())
             // The stack's path is watched by whoever owns it (ChatsSplitPage for the model's
@@ -326,25 +317,56 @@ struct ChatListView: View {
                 ToolbarItem(placement: .primaryAction) { composeMenu }
                 }
                 #else
-                ToolbarItem(placement: .topBarLeading) { if !MorphTopBar.active(model) { profileMenu } }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !MorphTopBar.active(model) {
-                    if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
-                    // One View menu (sort + filters) wherever the list is a split view's column
-                    // or shares a strip with the system's items: three buttons beside the title
-                    // truncated "Chats" in a 380 pt column, and worse in the open Duo's portrait.
-                    if model.tabBarVertical || model.wideLayout {
-                        // The system lays these items down the same strip Vory's tab bar stands in
-                        // (the closed Duo), or beside a narrow column on the open one: sort and
-                        // filters share one View menu there, so the strip and the title keep room.
-                        Menu { viewSortRow; viewFilterRow } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
-                            .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
-                            .accessibilityLabel("View")
-                            .accessibilityIdentifier("chats.view")
-                    } else {
-                        sortMenu
-                        filterMenu
+                if model.isDuo {
+                    // iPhone Duo (CODE-STOCKTABS):
+                    // - Vertical strip (top to bottom): Search (pinnedTrailing), Bot (leading), Compose (trailing, verticalPreferred),
+                    //   then Apple's stock TabView at the foot.
+                    // - Chats horizontal top right: Filter (trailing, horizontalOnly), where Search was in the probe.
+                    if #available(iOS 27.1, *), model.tabBarVertical, detailPath == nil {
+                        ToolbarItem(placement: .topBarPinnedTrailing) {
+                            Button { searchPresented = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                                .accessibilityLabel("Search")
+                                .accessibilityIdentifier("chats.search")
+                        }
+                        .axisBehavior(.verticalPreferred)
                     }
+                    ToolbarItem(placement: .topBarLeading) {
+                        DuoProfileMenuButton()
+                    }
+                    .duoAxisVerticalPreferred(model.tabBarVertical && detailPath == nil)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu { viewSortRow; viewFilterRow } label: {
+                            Label(filtering ? "Filters (on)" : "Filter",
+                                  systemImage: filtering || prefs.sortKey != "recent"
+                                      ? "line.3.horizontal.decrease.circle.fill"
+                                      : "line.3.horizontal.decrease.circle")
+                        }
+                        .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                        .accessibilityLabel(filtering ? "Filters (on)" : "Filter")
+                        .accessibilityIdentifier("chats.view")
+                    }
+                    .duoAxisHorizontalOnly(true)
+                    if detailPath == nil {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            DuoComposeToolbarButton()
+                        }
+                        .duoAxisVerticalPreferred(model.tabBarVertical)
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarLeading) { if !MorphTopBar.active(model) { profileMenu } }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if !MorphTopBar.active(model) {
+                        if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
+                        if model.wideLayout {
+                            Menu { viewSortRow; viewFilterRow } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                                .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                                .accessibilityLabel("View")
+                                .accessibilityIdentifier("chats.view")
+                        } else {
+                            sortMenu
+                            filterMenu
+                        }
+                        }
                     }
                 }
                 #endif
@@ -513,6 +535,7 @@ struct ChatListView: View {
             BarFaceCircle(profile: model.listChipProfile ?? "?", size: 26, scheme: colorScheme)
                 .accessibilityLabel("Profile: \(model.listChipProfile ?? "none")")
         }
+        .accessibilityIdentifier("chats.profile")
         .id("\(prefs.botColorsRaw)|\(prefs.botAvatarsRaw)|\(prefs.glassAll)|\(colorScheme == .light)")
     }
 
@@ -788,15 +811,8 @@ struct ChatListView: View {
         // root's drops to 0 while a chat is up, and a list scrolled to its end had its offset
         // clamped to the shorter content then, so after Back it sat that much lower, 59 pt, its
         // last row under the bar (feedback on 1.5 (11): the list "drops" after a swipe back).
-        .contentMargins(.bottom, model.tabBarVertical ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
-        // The closed Duo's room under the top bar's row, the list's own (#591): laid out with the list, so it's in place as a
-        // pop brings the list in, on a stack SwiftUI built anew at a fold too. The row's room alone, so the first row stands
-        // under the bar's row as a group chat's header and every other page do (#616: the search drawer's height, kept
-        // there once search moved into the side column, left an empty band over the rows). The list keeps clear of the
-        // page's own bar there as the chat does (its 24 pt band, and the 58 pt one an animated pop lays out over the coming
-        // page, which carried the list down for the pop and back up after it), so its top is that room alone.
-        .contentMargins(.top, closedStrip ? rowRoom : 0, for: .scrollContent)
-        .ignoresSafeArea(.container, edges: closedStrip ? .top : [])
+        // On the Duo, Apple's stock TabView insets scroll content natively.
+        .contentMargins(.bottom, model.tabBarVertical || model.isDuo ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
         #endif
         #if os(macOS)
         // The list runs a little way under the column's edge, which cut the scroll bar in half
@@ -1887,7 +1903,7 @@ private struct SummaryStripAboveBar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
     var body: some View {
-        SummaryProgressStrip().padding(.bottom, model.tabBarHidden || model.tabBarVertical ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 6)
+        SummaryProgressStrip().padding(.bottom, model.tabBarHidden || model.tabBarVertical || model.isDuo ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 6)
     }
 }
 #endif
@@ -2038,36 +2054,3 @@ private struct ChatsSelectPublisher: ViewModifier {
             .onDisappear { model.chatsSelect = nil }
     }
 }
-
-#if os(iOS)
-/// The Chats list's search placement at the root's navigation item (#591). Off the closed strip, the drawer's (.stacked) with
-/// toolbar integration off: SwiftUI put .stacked back when the Duo opened from closed but left the flag on, and UIKit kept
-/// an iOS search bar at the screen's foot with no drawer until the flag changed. On the closed strip, the flag back on, as
-/// SwiftUI set it for the system's search button in the side column; the placement there is SwiftUI's own.
-struct ChatsSearchPlacement: UIViewControllerRepresentable {
-    var closedStrip: Bool
-    func makeUIViewController(context: Context) -> Setter { Setter() }
-    func updateUIViewController(_ setter: Setter, context: Context) {
-        setter.closedStrip = closedStrip
-        // After SwiftUI's own update of the item.
-        DispatchQueue.main.async { setter.apply() }
-    }
-
-    final class Setter: UIViewController {
-        var closedStrip = false
-        override func loadView() { let v = UIView(); v.isUserInteractionEnabled = false; v.backgroundColor = .clear; view = v }
-        override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); apply() }
-
-        func apply() {
-            guard let item = navigationController?.viewControllers.first?.navigationItem else { return }
-            // Only on a change, so an update that changes nothing sets nothing.
-            if closedStrip {
-                if !item.searchBarPlacementAllowsToolbarIntegration { item.searchBarPlacementAllowsToolbarIntegration = true }
-            } else {
-                if item.preferredSearchBarPlacement != .stacked { item.preferredSearchBarPlacement = .stacked }
-                if item.searchBarPlacementAllowsToolbarIntegration { item.searchBarPlacementAllowsToolbarIntegration = false }
-            }
-        }
-    }
-}
-#endif

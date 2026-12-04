@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="3300" height="2200" viewBox="0 0 3300 2200">
+  <g id="Notes">
+    <rect id="artboard" x="0" y="0" width="3300" height="2200" fill="#FFFFFF"/>
+    <text id="template-version" transform="matrix(1 0 0 1 263.672 1933)" style="font-family:'SFPro-Regular', 'SF Pro', sans-serif;font-size:13px;">Template v.3.0</text>
+  </g>
+  <g id="Guides">
+    <g id="H-reference" style="fill:#27AAE1;stroke:none;">
+      <path d="M 339.994 696 L 348.554 696 L 348.554 663.52 L 385.44 663.52 L 385.44 696 L 394 696 L 394 625.541 L 385.44 625.541 L 385.44 656.08 L 348.554 656.08 L 348.554 625.541 L 339.994 625.541 Z"/>
+    </g>
+    <line id="Baseline-S" x1="263" y1="696" x2="3036" y2="696" style="fill:none;stroke:#27AAE1;stroke-width:0.5;"/>
+    <line id="Capline-S" x1="263" y1="625.541" x2="3036" y2="625.541" style="fill:none;stroke:#27AAE1;stroke-width:0.5;"/>
+    <line id="Baseline-M" x1="263" y1="1126" x2="3036" y2="1126" style="fill:none;stroke:#27AAE1;stroke-width:0.5;"/>
+    <line id="Capline-M" x1="263" y1="1055.541" x2="3036" y2="1055.541" style="fill:none;stroke:#27AAE1;stroke-width:0.5;"/>
+    <line id="Baseline-L" x1="263" y1="1556" x2="3036" y2="1556" style="fill:none;stroke:#27AAE1;stroke-width:0.5;"/>
+    <line id="Capline-L" x1="263" y1="1485.541" x2="3036" y2="1485.541" style="fill:none;stroke:#27AAE1;stroke-width:0.5;"/>
+    <line id="left-margin-Regular-M" x1="1380.2" y1="1030.79" x2="1380.2" y2="1150.12" style="fill:none;stroke:#00AEEF;stroke-width:0.5;"/>
+    <line id="right-margin-Regular-M" x1="1515.8" y1="1030.79" x2="1515.8" y2="1150.12" style="fill:none;stroke:#00AEEF;stroke-width:0.5;"/>
+  </g>
+  <g id="Symbols">
+    <g id="Regular-M">
+      <path id="cloud-outline" fill="#000000" d="M 1448.00 1047.97 C 1465.75 1047.97 1481.22 1060.20 1485.43 1077.49 C 1497.24 1081.11 1505.80 1092.30 1505.80 1105.17 C 1505.80 1121.10 1493.37 1133.57 1476.80 1133.57 L 1419.20 1133.57 C 1402.63 1133.57 1390.20 1121.10 1390.20 1105.17 C 1390.20 1092.30 1398.76 1081.11 1410.57 1077.49 C 1414.78 1060.20 1430.25 1047.97 1448.00 1047.97 Z M 1419.20 1125.97 L 1476.80 1125.97 C 1489.03 1125.97 1498.20 1116.84 1498.20 1105.17 C 1498.20 1094.91 1491.17 1086.34 1481.42 1084.29 C 1479.90 1083.97 1478.73 1082.76 1478.46 1081.24 C 1475.77 1066.20 1463.04 1055.57 1448.00 1055.57 C 1432.96 1055.57 1420.23 1066.20 1417.54 1081.24 C 1417.27 1082.76 1416.10 1083.97 1414.58 1084.29 C 1404.83 1086.34 1397.80 1094.91 1397.80 1105.17 C 1397.80 1116.84 1406.97 1125.97 1419.20 1125.97 Z"/>
+      <path id="left-eye" fill="#000000" d="M 1433.60 1092.87 C 1437.41 1092.87 1440.50 1095.96 1440.50 1099.77 C 1440.50 1103.58 1437.41 1106.67 1433.60 1106.67 C 1429.79 1106.67 1426.70 1103.58 1426.70 1099.77 C 1426.70 1095.96 1429.79 1092.87 1433.60 1092.87 Z"/>
+      <path id="right-eye" fill="#000000" d="M 1462.40 1092.87 C 1466.21 1092.87 1469.30 1095.96 1469.30 1099.77 C 1469.30 1103.58 1466.21 1106.67 1462.40 1106.67 C 1458.59 1106.67 1455.50 1103.58 1455.50 1099.77 C 1455.50 1095.96 1458.59 1092.87 1462.40 1092.87 Z"/>
+    </g>
+  </g>
+</svg>

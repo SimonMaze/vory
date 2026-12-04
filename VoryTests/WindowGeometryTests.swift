@@ -119,52 +119,26 @@ import Testing
     }
     #endif
 
-    /// #340: the floating top bar's row gets stage 1's room (the row's bottom, in the bar's space, plus the bar's top
-    /// padding and a gap) where the bars stand vertical (the closed Duo) or the status stands in a top corner (the open
-    /// Duo upright), with the bar up; nowhere else.
-    @Test func theTopBarsRowGetsRoomBesideAStripOrUnderACornerStatus() {
-        // Beside the strip (the closed Duo) the row stands 7 pt lower than it did, its face 11 pt from the top as it is
-        // 11 pt above the band's bottom (#558, the even margins closed): the room under it with it, 56 then, 63 now.
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: true, barOn: true, rowBottom: 44) == 63)
-        #expect(TopBarRoom.inset(barsVertical: false, statusInCorner: true, barOn: true, rowBottom: 44) == TopBarRoom.cornerRoom)
-        #expect(TopBarRoom.cornerRoom == 1)
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: true, rowBottom: 41.3) == 60)
-        // A phone and an iPad: neither, so nothing, unchanged.
-        #expect(TopBarRoom.inset(barsVertical: false, statusInCorner: false, barOn: true, rowBottom: 44) == 0)
-        // No bar (a wide window: the iPad, the open Duo on its side), or the row not measured yet.
-        #expect(TopBarRoom.inset(barsVertical: false, statusInCorner: true, barOn: false, rowBottom: 44) == 0)
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: true, barOn: true, rowBottom: 0) == 0)
-    }
-
-    /// The poses the stage 2 probe read, end to end (the rule and the regions together): the closed Duo, the open Duo
-    /// upright and like a laptop get the room; on its side (flat or like a book) the window is wide and the bar is off; a
-    /// phone with an Island in the middle and an iPad with nothing at the top get none.
-    @Test func theRoomInEachPoseTheProbeRead() {
-        func room(_ occlusions: [CGRect], width: CGFloat, vertical: Bool, barOn: Bool) -> CGFloat {
-            TopBarRoom.inset(barsVertical: vertical, statusInCorner: ReservedRegions(occlusions: occlusions).statusInCorner(width: width), barOn: barOn, rowBottom: 44)
-        }
-        let closed = [CGRect(x: 400, y: 29, width: 37, height: 37), CGRect(x: 382, y: 0, width: 84, height: 170)]
-        let upright = [CGRect(x: 611, y: 677, width: 37, height: 58), CGRect(x: 535, y: 0, width: 134, height: 82)]
-        let side = [CGRect(x: 216, y: 611, width: 58, height: 37), CGRect(x: 867, y: 0, width: 84, height: 120)]
-        // Closed, the row sits 7 pt lower by the even margins (#558): the design's 63 now, not the 56 the probe read.
-        #expect(room(closed, width: 466, vertical: true, barOn: true) == 63)
-        #expect(room(upright, width: 669, vertical: false, barOn: true) == 1)   // flat upright, and the laptop pose
-        #expect(room(side, width: 951, vertical: true, barOn: false) == 0)      // flat on its side, and the book pose
-        #expect(room([CGRect(x: 138, y: 11, width: 126, height: 37)], width: 402, vertical: false, barOn: true) == 0)
-        #expect(room([], width: 820, vertical: false, barOn: true) == 0)
-    }
-
-    /// #516: a search keeps the navigation bar while it's presented under a status in a top corner only (the open Duo
-    /// upright), so the field stays under the row with the corner room; everywhere else the system's own behaviour.
-    @Test func aSearchKeepsTheBarOnlyUnderACornerStatus() {
-        #expect(TopBarRoom.keepsBarWhileSearching(statusInCorner: true))
-        #expect(!TopBarRoom.keepsBarWhileSearching(statusInCorner: false))
-        let upright = ReservedRegions(occlusions: [CGRect(x: 611, y: 677, width: 37, height: 58), CGRect(x: 535, y: 0, width: 134, height: 82)])
-        #expect(TopBarRoom.keepsBarWhileSearching(statusInCorner: upright.statusInCorner(width: 669)))
-        let phone = ReservedRegions(occlusions: [CGRect(x: 0, y: 0, width: 402, height: 54)])
-        #expect(!TopBarRoom.keepsBarWhileSearching(statusInCorner: phone.statusInCorner(width: 402)))
-        let closed = ReservedRegions(occlusions: [CGRect(x: 382, y: 0, width: 84, height: 170)])
-        #expect(!TopBarRoom.keepsBarWhileSearching(statusInCorner: closed.statusInCorner(width: 466)))
+    /// #648: a search keeps the navigation bar while it's presented wherever the floating top bar stands over the
+    /// system's band (non-Duo iPhones); everywhere else (iPad, Mac, and the Duo's stock bars) the system's own behaviour.
+    @Test func aSearchKeepsTheBarOnlyOverTheFloatingTopBar() {
+        #expect(TopBarRoom.keepsBarWhileSearching(floatingBar: true))
+        #expect(!TopBarRoom.keepsBarWhileSearching(floatingBar: false))
+        #expect(!TopBarRoom.keepsBarWhileSearching())
+        let phone = TopBarRoom.floatingBarOverBand(barOn: true, barsVertical: false, size: CGSize(width: 402, height: 874))
+        #expect(TopBarRoom.keepsBarWhileSearching(floatingBar: phone))
+        let se = TopBarRoom.floatingBarOverBand(barOn: true, barsVertical: false, size: CGSize(width: 375, height: 667))
+        #expect(TopBarRoom.keepsBarWhileSearching(floatingBar: se))
+        let ipad = TopBarRoom.floatingBarOverBand(barOn: false, barsVertical: false, size: CGSize(width: 820, height: 1180))
+        #expect(!TopBarRoom.keepsBarWhileSearching(floatingBar: ipad))
+        let mac = TopBarRoom.floatingBarOverBand(barOn: false, barsVertical: false, size: .zero)
+        #expect(!TopBarRoom.keepsBarWhileSearching(floatingBar: mac))
+        let upright = TopBarRoom.floatingBarOverBand(barOn: false, barsVertical: false, size: CGSize(width: 669, height: 951))
+        #expect(!TopBarRoom.keepsBarWhileSearching(floatingBar: upright))
+        let closed = TopBarRoom.floatingBarOverBand(barOn: false, barsVertical: true, size: CGSize(width: 466, height: 678))
+        #expect(!TopBarRoom.keepsBarWhileSearching(floatingBar: closed))
+        let closedEvenIfBarOn = TopBarRoom.floatingBarOverBand(barOn: true, barsVertical: true, size: CGSize(width: 466, height: 678))
+        #expect(!TopBarRoom.keepsBarWhileSearching(floatingBar: closedEvenIfBarOn))
     }
 
     /// The occlusions the stage 2 probe read, in window space: a corner status counts, a camera under the top edge and a

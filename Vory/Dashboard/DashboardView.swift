@@ -126,7 +126,7 @@ struct DashboardView: View {
     private var barReserve: CGFloat { model.tabBarReserved && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
     /// The window's shape, for the fold Home keeps from one launch to the next (`HomeLaunchFold`).
     private var shape: String {
-        SystemBarItems.shapeKey(size: windowGeometry.bounds.size, safeTop: windowGeometry.safeArea.top, safeTrailing: windowGeometry.safeArea.trailing)
+        DuoPoseRules.shapeKey(size: windowGeometry.bounds.size, safeTop: windowGeometry.safeArea.top, safeTrailing: windowGeometry.safeArea.trailing)
     }
     /// The regions Home's tiles lay out in: the live ones, or through a launch's first second the fold last seen for this
     /// window's shape (`HomeLaunchFold`, #720). The desk reads the live fold across, as before.

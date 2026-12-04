@@ -3,23 +3,21 @@ import Testing
 @testable import Vory
 
 /// #612: the top bar's root row bottom, from its slots' measured frames (the lead circle, the title, the trailing
-/// capsule), in the bar's space. The frames are the ones read on the closed Duo.
+/// capsule), in the bar's space.
 @Suite struct RootRowBottomTests {
     private let rest = [CGRect(x: 0, y: 0, width: 44, height: 44), CGRect(x: 54, y: 3, width: 70.7, height: 38),
                         CGRect(x: 232, y: 0, width: 130, height: 44)]
 
     @Test func theRowAtRestIsItsTallestSlot() {
         #expect(TopBarRoom.rowBottom(of: rest) == 44)
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: true, rowBottom: TopBarRoom.rowBottom(of: rest)) == 63)
     }
 
     /// After an accessibility audit's text sizes, the title was back but the lead's last place was still where the
-    /// taller row had centred it: its bottom read 75.5, and the closed Duo's pages stood 32 pt lower (room 95).
+    /// taller row had centred it: its bottom read 75.5, while its height stayed 44.
     @Test func aSlotLeftLowAfterATextSizeChangeDoesNotDeepenTheRow() {
         let after = [CGRect(x: 0, y: 31.5, width: 44, height: 44), CGRect(x: 54, y: 3, width: 70.7, height: 38),
                      CGRect(x: 232, y: 0, width: 130, height: 44)]
         #expect(TopBarRoom.rowBottom(of: after) == 44)
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: true, rowBottom: TopBarRoom.rowBottom(of: after)) == 63)
     }
 
     /// At a larger text size the title is the tallest slot, and the row is as tall as it.
@@ -31,7 +29,6 @@ import Testing
 
     @Test func noSlotsNoRow() {
         #expect(TopBarRoom.rowBottom(of: []) == 0)
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: true, rowBottom: TopBarRoom.rowBottom(of: [])) == 0)
     }
 }
 

@@ -27,7 +27,11 @@ struct ConversationView: View {
     /// The tab bar's height under the chat, when it is there at rest and runs along the bottom. At rest, not as it is now:
     /// the bar steps aside for the keyboard, and a reserve that went with it moved the dock ahead of the keyboard (#777).
     /// The dock rides the keyboard's inset up from this rest place instead (`ReplyBarRules.dockDistance`).
-    private var barReserve: CGFloat { model.tabBarReservedAtRest && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    /// On the Duo, Apple's stock TabView handles its own bottom inset, so custom reserve is 0.
+    private var barReserve: CGFloat { model.tabBarReservedAtRest && !model.tabBarVertical && !model.isDuo ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
+    /// and More, and hides the stock bottom tab bar.
+    private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }
     /// The fold of a partly open Duo across the window (a laptop pose): the dock moves up above
     /// it, with Apple's margin, when the keyboard has pushed it onto the fold, and while an open
     /// list (+, "/", "@") would reach across it from under the fold (Duo stage 2;
@@ -41,20 +45,18 @@ struct ConversationView: View {
     @State private var listReach: CGFloat = 0
     /// The dock went up for an open list: it stays up until the list closes.
     @State private var liftHeldForList = false
-    /// The header's bottom in the window: the morph bar's chat row (its space starts the bar's padding under the safe
-    /// area's top, less its lift into the status band) on a narrow window, this view's own header on a wide one; 0 until
-    /// measured. Up in the band the chat's row stands in it with the list's, so the thread starts under it there.
+    /// The header's bottom in the window: the stock horizontal bar on open Duo upright, the morph bar's chat row on
+    /// a non-Duo narrow iPhone, or this view's own header elsewhere; 0 until measured.
     private var chatHeaderBottom: CGFloat {
+        if duoUpright {
+            return windowGeometry.safeArea.top
+        }
         if MorphTopBar.active(model) {
             let row = MorphState.shared.chatRowBottom
-            // The closed Duo's row stands lower (#558: `TopBarRoom.barPadding`), as MorphTopBar's `stripClosed` reads it.
-            let closed = model.tabBarVertical && VoryTabBar.statusStrip(windowGeometry.safeArea) != nil && barLift == 0
-            return row > 0 ? windowGeometry.safeArea.top + TopBarRoom.barPadding(closed: closed, paneSafeTop: windowGeometry.paneSafeTop) - barLift + row : 0
+            return row > 0 ? windowGeometry.safeArea.top + TopBarRoom.barPadding(paneSafeTop: windowGeometry.paneSafeTop) + row : 0
         }
         return headerBottom
     }
-    /// How far the top bar stands up in the status band (the open Duo upright); 0 elsewhere.
-    @Environment(\.barLift) private var barLift
     /// The lift off the fold for the dock where it stands unlifted with the keyboard `keyboard` points above the window's
     /// bottom edge (`dockPlace`).
     private func foldLift(keyboard: CGFloat) -> CGFloat {
@@ -149,20 +151,29 @@ struct ConversationView: View {
                     #endif
                     .handsOff(chat)
                     #if os(iOS)
-                    // On the Duo when the system's bars are vertical (`model.tabBarVertical`, closed and on its side/book):
-                    // real stock navigation bar items (icon + title, no customView) carry Back and More (with the chat's
-                    // full menu) in the side strip, letting UIKit handle status, Live Activities, keyboard and overflow.
-                    // Everywhere else (standard iPhones, open Duo upright, iPad) the bar stays hidden as before.
-                    .navigationTitle(model.tabBarVertical ? "" : (pageShown ? chat.title : model.selectedTab.title))
-                    .navigationBarBackButtonHidden(model.tabBarVertical)
-                    .toolbar(model.tabBarVertical ? .visible : .hidden, for: .navigationBar)
+                    // On the iPhone Duo in every pose (`model.isDuo`):
+                    // - Closed and open on its side/book (`model.tabBarVertical`): stock vertical bar items carry Back
+                    //   (per `VerticalChatBar.showsBack`) and More in UIKit's side strip while `ChatHeader.messagesSide`
+                    //   draws the bot face + name at top-left.
+                    // - Open upright (`duoUpright`): stock horizontal navigation bar carries Back, compact `DuoChatPrincipalHeader`
+                    //   in `.principal`, and More, while hiding the stock bottom tab bar.
+                    // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before.
+                    .navigationTitle(model.isDuo ? "" : (pageShown ? chat.title : model.selectedTab.title))
+                    .navigationBarBackButtonHidden(model.isDuo)
+                    .toolbar(model.isDuo ? .visible : .hidden, for: .navigationBar)
+                    .toolbar(model.isDuo && !wide ? .hidden : .visible, for: .tabBar)
                     .toolbar {
-                        if model.tabBarVertical {
-                            if VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
+                        if model.isDuo {
+                            if duoUpright || VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
                                 ToolbarItem(placement: .topBarLeading) {
                                     Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
                                         .accessibilityLabel("Back")
                                         .accessibilityIdentifier("chat.back")
+                                }
+                            }
+                            if duoUpright {
+                                ToolbarItem(placement: .principal) {
+                                    DuoChatPrincipalHeader(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
                                 }
                             }
                             ToolbarItem(placement: .topBarTrailing) {
@@ -364,9 +375,10 @@ struct ConversationView: View {
             // bar's inset on this iOS (see MainTabView), and the dock sat under the bar.
             dockPlace(chat)
         }
-            // On a one-column layout the morph bar (MorphTopBar) draws the chat's controls; on a
-            // wide window this header does, over the detail column.
-            .overlay(alignment: .top) { if !MorphTopBar.active(model) { header(chat) } }
+            // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright
+            // the stock horizontal navigation bar carries them; elsewhere (iPad, closed Duo, Duo side/book)
+            // this header draws over the thread.
+            .overlay(alignment: .top) { if !MorphTopBar.active(model) && !duoUpright { header(chat) } }
             // Voice mode runs out of sight under its pill, and in front on its own screen.
             .overlay(alignment: .top) {
                 if HandsFreeSession.shared.isActive(for: chat), HandsFreeSession.shared.minimized {
@@ -464,13 +476,20 @@ struct ConversationView: View {
     private func thread(_ chat: ChatSession) -> some View {
         #if os(macOS)
         // The dock is a bottom inset on the Mac: the thread needs no margins of its own.
-        let (dockTopArg, fallback, top, fade): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        let (dockTopArg, fallback, top, fade, hdrBottom): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0)
         #else
-        // Until the header has been measured, its default height plus the status bar's usual share.
-        let (dockTopArg, fallback, top, fade) = (dockTop, dockHeight + windowGeometry.keyboardOverlap, headerHeight + windowGeometry.safeArea.top, ChatStyle.bandFade)
+        // On open Duo upright the stock horizontal navigation bar insets the thread natively.
+        // Everywhere else, reserve space for the floating header until measured.
+        let (dockTopArg, fallback, top, fade, hdrBottom) = (
+            dockTop,
+            dockHeight + windowGeometry.keyboardOverlap,
+            duoUpright ? 0 : headerHeight + windowGeometry.safeArea.top,
+            duoUpright ? 0 : ChatStyle.bandFade,
+            duoUpright ? 0 : headerBottom
+        )
         #endif
         return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) }, onReply: reply,
-                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, headerBottom: headerBottom, bandFade: fade)
+                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, headerBottom: hdrBottom, bandFade: fade)
             #if os(iOS)
             // The thread's margins (header above, dock and keyboard below) add up to a minimum
             // height. On a small phone with the keyboard up, or any phone with a tall card in
@@ -938,18 +957,18 @@ struct ChatHeader: View {
     }
 
     #if os(iOS)
+    @Environment(AppModel.self) private var model
     @Environment(\.wideLayout) private var wide
     @Environment(\.windowGeometry) private var windowGeometry
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// The header's frame in the window, on the Duo's side: the band and More are placed in window points from it.
+    /// The header's frame in the window, on the Duo's side: the band is placed in window points from it.
     @State private var sideFrame: CGRect = .zero
     /// The chat list stands beside the chat (2026-10-28, #542: no Back then): the pane starts past the window's
-    /// leading safe edge, the split's list column at its side. With that column hidden the pane runs from the edge. Read
-    /// from the pane's own place: the split's visibility binding didn't say so on the Duo (Back stood beside the list).
-    private var listBeside: Bool { sideFrame.minX > windowGeometry.safeArea.leading + 1 }
-    /// The open Duo on its side or half open like a book (#542): the split's chat pane, the status in a column at the
-    /// window's side (`VoryTabBar.statusStrip`: not an iPhone held sideways).
-    private var duoSide: Bool { wide && VoryTabBar.statusStrip(windowGeometry.safeArea) != nil }
+    /// leading safe edge, the split's list column at its side. With that column hidden the pane runs from the edge.
+    private var listBeside: Bool { wide && sideFrame.minX > windowGeometry.safeArea.leading + 1 }
+    /// Closed Duo and open Duo on its side or as a book: UIKit's vertical side strip carries stock Back and More,
+    /// while `messagesSide` draws only the bot face, name/status and `ChatBand` at top-left.
+    private var duoSide: Bool { model.tabBarVertical && VoryTabBar.statusStrip(windowGeometry.safeArea) != nil }
     #else
     private var duoSide: Bool { false }
     #endif
@@ -968,8 +987,7 @@ struct ChatHeader: View {
     /// row (`ChatBand`). Back (when the list is hidden) and More are real stock bar items in UIKit's vertical side strip
     /// (`ConversationView`), leaving status, Live Activities, keyboard placement and VoiceOver order to the system.
     private var messagesSide: some View {
-        let g = windowGeometry
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             sideChatInfo
             Spacer(minLength: 0)
         }
@@ -983,7 +1001,7 @@ struct ChatHeader: View {
             // From the window's top, out to its trailing edge and a quarter of the face under the row (the header's own
             // bottom, less the band's soft foot); not down the strip, where the stock bar items stand on their own glass.
             if sideFrame.width > 0 {
-                ChatBand(width: g.bounds.width - sideFrame.minX, bottom: sideFrame.maxY - ChatBand.foot)
+                ChatBand(width: sideFrame.width, bottom: sideFrame.maxY - ChatBand.foot)
                     .offset(y: -sideFrame.minY)
             }
         }

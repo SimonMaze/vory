@@ -224,9 +224,9 @@ final class DuoStockCodeUITests: XCTestCase {
     }
 
     private func assertClosedStripOnceEach(stage: String, strip: (minX: CGFloat, maxX: CGFloat), windowWidth: CGFloat) {
-        let rawUIKit = byID("debug.stripitems").exists ? ((byID("debug.stripitems").value as? String) ?? "none") : "missing"
+        let rawUIKit = byID("debug.stripitems").exists ? ((byID("debug.stripitems").value as? String) ?? "none: nil value") : "missing"
         print("DUOSTOCK_CODE UIKIT \(stage) | \(rawUIKit.replacingOccurrences(of: "\n", with: " / "))")
-        let uikitLines = rawUIKit == "none" || rawUIKit == "missing" ? [] : rawUIKit.split(separator: "\n").map(String.init)
+        let uikitLines = (rawUIKit.hasPrefix("none") || rawUIKit == "missing") ? [] : rawUIKit.split(separator: "\n").map(String.init)
         XCTAssertEqual(uikitLines.filter { $0.contains("|chat.back|") || $0.hasPrefix("Back|") }.count, 1, "\(stage): expected 1 UIKit Back item in strip, got \(rawUIKit)")
         XCTAssertEqual(uikitLines.filter { $0.contains("|chat.more|") || $0.hasPrefix("Chat options|") }.count, 1, "\(stage): expected 1 UIKit More item in strip, got \(rawUIKit)")
 
@@ -352,11 +352,11 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertTrue(pill.waitForExistence(timeout: 10), "MorphTopBar chat.titlePill missing")
         pause(1.0)
 
-        let rawUIKit = byID("debug.stripitems").exists ? ((byID("debug.stripitems").value as? String) ?? "none") : "missing"
+        let rawUIKit = byID("debug.stripitems").exists ? ((byID("debug.stripitems").value as? String) ?? "none: nil value") : "missing"
         print("DUOSTOCK_CODE PHONE | back=\(formatRect(back.frame)) more=\(formatRect(more.frame)) pill=\(formatRect(pill.frame)) uikit=\(rawUIKit)")
         attachStill("duostock-code-17pro-\(look)")
 
-        XCTAssertEqual(rawUIKit, "none", "Standard iPhone must have no vertical strip items")
+        XCTAssertTrue(rawUIKit.hasPrefix("none: no strip"), "Standard iPhone must have no vertical strip items, got '\(rawUIKit)'")
         XCTAssertEqual(back.label, "Back")
         XCTAssertEqual(more.label, "Chat options")
         XCTAssertLessThan(back.frame.minY, 150, "MorphTopBar Back must remain in top horizontal row")
@@ -399,7 +399,7 @@ final class DuoStockCodeUITests: XCTestCase {
         pause(1.5)
 
         let winFrame = app.windows.firstMatch.frame
-        let uikitItems = readUIKitStripItems(stage: "audit-\(look)")
+        let uikitItems = readUIKitStripItems(stage: "audit-\(look)").items
         let deviceTag = uikitItems.isEmpty ? "17pro" : "duo"
         print("DUOSTOCK_CODE AUDIT-POSE \(deviceTag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitItems.count) geometryProbe=off")
         attachStill("duostock-code-audit-\(deviceTag)-\(look)")
@@ -494,11 +494,11 @@ final class DuoStockCodeUITests: XCTestCase {
         abs(a.width - b.width) <= tol && abs(a.height - b.height) <= tol
     }
 
-    private func readUIKitStripItems(stage: String) -> [(label: String, id: String, frame: CGRect)] {
+    private func readUIKitStripItems(stage: String) -> (items: [(label: String, id: String, frame: CGRect)], raw: String) {
         let el = byID("debug.stripitems")
-        let raw = el.exists ? ((el.value as? String) ?? "none") : "missing"
+        let raw = el.exists ? ((el.value as? String) ?? "none: nil value") : "missing"
         print("DUOSTOCK_CODE UIKIT \(stage) | \(raw.replacingOccurrences(of: "\n", with: " / "))")
-        guard raw != "none", raw != "missing" else { return [] }
+        guard !raw.hasPrefix("none"), raw != "missing" else { return ([], raw) }
         var out: [(label: String, id: String, frame: CGRect)] = []
         for line in raw.split(separator: "\n") {
             let parts = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
@@ -511,7 +511,7 @@ final class DuoStockCodeUITests: XCTestCase {
                 frame: CGRect(x: nums[0], y: nums[1], width: nums[2], height: nums[3])
             ))
         }
-        return out
+        return (out, raw)
     }
 
     /// Closed Duo with a real demo Live Activity running (slow demo turn) and the keyboard up:
@@ -602,7 +602,9 @@ final class DuoStockCodeUITests: XCTestCase {
         let stage = "closed-la-kbup-\(look)"
         print("DUOSTOCK_CODE LA-KBUP \(stage) | own=\(ownAtUp)")
 
-        let uikitItems = readUIKitStripItems(stage: stage)
+        let uikitRead = readUIKitStripItems(stage: stage)
+        let uikitItems = uikitRead.items
+        let uikitRaw = uikitRead.raw
         let buttons = stripButtons(stripRange: strip, windowWidth: winFrame.width)
         let uikitBacks = uikitItems.filter { isBack(id: $0.id, label: $0.label) }
         let uikitNonBacks = uikitItems.filter { !isBack(id: $0.id, label: $0.label) }
@@ -613,9 +615,9 @@ final class DuoStockCodeUITests: XCTestCase {
         print("DUOSTOCK_CODE LA-BTN \(stage) | uikitBacks=\(uikitBacks.count) uikitNonBacks=\(uikitNonBacks.count) snapBacks=\(snapBacks.count) snapMores=\(snapMores.count) totalMores=\(totalMores)")
         attachStill("duostock-code-\(stage)")
 
-        XCTAssertEqual(uikitBacks.count, 1, "\(stage): expected 1 UIKit Back item in strip, got \(uikitBacks)")
+        XCTAssertEqual(uikitBacks.count, 1, "\(stage): expected 1 UIKit Back item in strip, got \(uikitBacks) (raw: \(uikitRaw))")
         XCTAssertEqual(snapBacks.count, 1, "\(stage): expected 1 Back button in strip, got \(snapBacks)")
-        XCTAssertEqual(uikitNonBacks.count, 1, "\(stage): expected 1 More/overflow UIKit item in strip (no duplicate More), got \(uikitNonBacks)")
+        XCTAssertEqual(uikitNonBacks.count, 1, "\(stage): expected 1 More/overflow UIKit item in strip (no duplicate More), got \(uikitNonBacks) (raw: \(uikitRaw))")
         XCTAssertEqual(totalMores, 1, "\(stage): expected exactly 1 More/overflow button in strip (no duplicate More), got \(totalMores) (snapMores=\(snapMores), uikitExtra=\(uikitExtraMores))")
 
         // Prove both Back and More/overflow are reachable once each in the VoiceOver order (Back before More/overflow).

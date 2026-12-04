@@ -11,6 +11,7 @@ struct BotsView: View {
     @State private var error: String?
     @State private var showNewBot = false
     @State private var searchText = ""
+    @State private var searchPresented = false
     /// A bot being edited in the same sheet that creates one.
     @State private var editing: ProfileInfo?
     /// A bot whose folder is being renamed, and one about to be deleted, from its menu (#139).
@@ -43,7 +44,7 @@ struct BotsView: View {
             }
             .onScrollPhaseChange { _, phase in BotAmbient.shared.scrolling = phase != .idle }
             .navigationTitle("Bots")
-            .pageSearchable(text: $searchText, prompt: "Search bots")
+            .pageSearchable(text: $searchText, isPresented: $searchPresented, prompt: "Search bots")
             .tabRoot(.bots)
             .background(InteractivePopEnabler())
             .overlay {
@@ -57,8 +58,13 @@ struct BotsView: View {
             .pageToolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     // No New bot in the demo (#494): its look editor wrote the person's own bot's look.
-                    if !MorphTopBar.active(model), !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
+                    if !MorphTopBar.active(model), !model.isInDemo {
+                        Button { showNewBot = true } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("New bot")
+                            .accessibilityIdentifier("bots.newBot")
+                    }
                 }
+                .duoAxisHorizontalOnly(model.isDuo)
             }
             .sheet(isPresented: $showNewBot) { if let rt = model.runtime { NewBotSheet(runtime: rt).sheetFrame().withAppModel() } }
             .sheet(item: $editing) { p in if let rt = model.runtime { NewBotSheet(runtime: rt, editing: p).sheetFrame().withAppModel() } }
@@ -76,6 +82,11 @@ struct BotsView: View {
             .onChange(of: model.pageRequest) { _, r in
                 guard let r, r.kind == .botsNewBot else { return }
                 model.pageRequest = nil; showNewBot = !model.isInDemo
+            }
+            .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, _ in
+                guard DuoState.shared.tabSearchRequest?.tab == .bots else { return }
+                DuoState.shared.tabSearchRequest = nil
+                searchPresented = true
             }
         }
     }

@@ -46,6 +46,46 @@ import UIKit
         #expect(order[2] == "chats.new")
     }
 
+    @Test func initialLaunchTabResolvesBeforeFirstLayout() throws {
+        let suite = "dev.vory.tests.launchtab." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Default when unset: Chats.
+        #expect(AppModel.initialLaunchTab(defaults: defaults) == .chats)
+
+        // Fresh install with launchTab=dashboard resolves Home even before homeFirstApplied is written.
+        defaults.set(AppModel.AppTab.dashboard.rawValue, forKey: "launchTab")
+        #expect(AppModel.initialLaunchTab(defaults: defaults) == .dashboard)
+
+        // Configured bar with Home, Chats, Bots, Settings resolves each chosen launch tab cleanly.
+        defaults.set(true, forKey: TabLayout.homeFirstAppliedKey)
+        defaults.set("dashboard,chats,bots,settings", forKey: TabLayout.storageKey)
+        for tab in [AppModel.AppTab.dashboard, .chats, .bots, .settings] {
+            defaults.set(tab.rawValue, forKey: "launchTab")
+            #expect(AppModel.initialLaunchTab(defaults: defaults) == tab)
+        }
+
+        // A hidden launch tab (Board without plugin) falls back to Chats until revealed.
+        defaults.set("dashboard,chats,kanban,settings", forKey: TabLayout.storageKey)
+        defaults.set(AppModel.AppTab.kanban.rawValue, forKey: "launchTab")
+        #expect(AppModel.initialLaunchTab(defaults: defaults, hiddenTabs: [.kanban]) == .chats)
+        #expect(AppModel.initialLaunchTab(defaults: defaults, hiddenTabs: []) == .kanban)
+    }
+
+    @Test func duoStripItemIdentifiersMatchAcrossRootAndChatTransitions() {
+        #expect(!DuoStripItemID.search.isEmpty)
+        #expect(!DuoStripItemID.leading.isEmpty)
+        #expect(!DuoStripItemID.trailing.isEmpty)
+        #expect(!DuoStripItemID.chatsFilter.isEmpty)
+        #expect(Set([
+            DuoStripItemID.search,
+            DuoStripItemID.leading,
+            DuoStripItemID.trailing,
+            DuoStripItemID.chatsFilter,
+        ]).count == 4)
+    }
+
     // MARK: - ComposeAction & DuoComposeMenuModel
 
     @Test func nonDuoTapChoicesRemainQuickAndSheetOnly() {
@@ -242,7 +282,8 @@ import UIKit
         )
         #expect(defaultLoaded.isSymbolImage, "UIImage(named: \"vory.bot\").isSymbolImage must be true")
 
-        // Verify UIKit natively scales the compiled symbol across symbol configurations.
+        // Verify UIKit natively scales the compiled symbol across symbol configurations and matches
+        // peer tab symbol optical proportions (shape B cloud is wider than tall and fills cap height).
         let smallCfg = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular, scale: .medium)
         let largeCfg = UIImage.SymbolConfiguration(pointSize: 32, weight: .regular, scale: .medium)
         let smallImg = try #require(UIImage(named: "vory.bot", in: .main, with: smallCfg))
@@ -251,17 +292,248 @@ import UIKit
         #expect(largeImg.isSymbolImage)
         #expect(largeImg.size.width > smallImg.size.width)
         #expect(largeImg.size.height > smallImg.size.height)
+        #expect(largeImg.size.width > largeImg.size.height)
+
+        let peerHouse = try #require(UIImage(systemName: "house.fill", withConfiguration: largeCfg))
+        #expect(largeImg.size.height >= peerHouse.size.height * 0.85,
+                "vory.bot height (\(largeImg.size.height)) should match peer house.fill (\(peerHouse.size.height))")
+        #expect(largeImg.size.width >= peerHouse.size.width * 0.85,
+                "vory.bot width (\(largeImg.size.width)) should match peer house.fill (\(peerHouse.size.width))")
+    }
+
+    @MainActor
+    @Test func duoAllTwelveTabIconsRenderEqualInkSizeInLightAndDark() throws {
+        let allTabs = AppModel.AppTab.allCases
+        try #require(allTabs.count == 12)
+        // Negative control: nonexistent SF Symbol must return nil rather than a placeholder.
+        #expect(UIImage(systemName: "vory.nonexistent.symbol.check") == nil)
+
+        struct InkMeasurement {
+            let tab: AppModel.AppTab
+            let symbolName: String
+            let pointSize: CGFloat
+            let inkWidthPx: Int
+            let inkHeightPx: Int
+            let inkWidthPt: Double
+            let inkHeightPt: Double
+            let meanPt: Double
+            let inkPixels: Int
+            let alphaMask: [UInt8]
+            let meanOpaqueLuminance: Double
+        }
+
+        let scale: CGFloat = 3.0
+        let padPt: CGFloat = 10.0
+
+        func measureAlphaInk(
+            of image: UIImage,
+            traits: UITraitCollection,
+            canvasSize: CGSize
+        ) throws -> (wPx: Int, hPx: Int, inkPx: Int, alphaMask: [UInt8], meanLum: Double) {
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = scale
+            format.opaque = false
+            format.preferredRange = .standard
+            let tint = UIColor.label.resolvedColor(with: traits)
+            let tinted = image.withTintColor(tint, renderingMode: .alwaysOriginal)
+            let origin = CGPoint(
+                x: (canvasSize.width - image.size.width) / 2.0,
+                y: (canvasSize.height - image.size.height) / 2.0
+            )
+            let rendered = UIGraphicsImageRenderer(size: canvasSize, format: format).image { _ in
+                traits.performAsCurrent {
+                    tinted.draw(at: origin)
+                }
+            }
+            let cg = try #require(rendered.cgImage)
+            let pxW = cg.width
+            let pxH = cg.height
+            try #require(pxW > 0 && pxH > 0)
+
+            var rgba = [UInt8](repeating: 0, count: pxW * pxH * 4)
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let drew = rgba.withUnsafeMutableBytes { buf -> Bool in
+                guard let base = buf.baseAddress,
+                      let ctx = CGContext(
+                          data: base,
+                          width: pxW,
+                          height: pxH,
+                          bitsPerComponent: 8,
+                          bytesPerRow: pxW * 4,
+                          space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: bitmapInfo
+                      ) else {
+                    return false
+                }
+                ctx.clear(CGRect(x: 0, y: 0, width: pxW, height: pxH))
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: pxW, height: pxH))
+                return true
+            }
+            try #require(drew)
+
+            var minX = pxW
+            var maxX = -1
+            var minY = pxH
+            var maxY = -1
+            var inkPx = 0
+            var opaqueCount = 0
+            var lumSum = 0.0
+            var alphaMask = [UInt8](repeating: 0, count: pxW * pxH)
+
+            for y in 0..<pxH {
+                let rowStart = y * pxW
+                for x in 0..<pxW {
+                    let idx = (rowStart + x) * 4
+                    let a = rgba[idx + 3]
+                    alphaMask[rowStart + x] = a
+                    if a >= 8 {
+                        inkPx += 1
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                    if a >= 200 {
+                        let aNorm = Double(a) / 255.0
+                        let r = min(1.0, (Double(rgba[idx]) / 255.0) / aNorm)
+                        let g = min(1.0, (Double(rgba[idx + 1]) / 255.0) / aNorm)
+                        let b = min(1.0, (Double(rgba[idx + 2]) / 255.0) / aNorm)
+                        lumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        opaqueCount += 1
+                    }
+                }
+            }
+
+            let wPx = maxX >= minX ? (maxX - minX + 1) : 0
+            let hPx = maxY >= minY ? (maxY - minY + 1) : 0
+            let meanLum = opaqueCount > 0 ? lumSum / Double(opaqueCount) : -1.0
+            return (wPx, hPx, inkPx, alphaMask, meanLum)
+        }
+
+        let styles: [(name: String, style: UIUserInterfaceStyle)] = [
+            ("light", .light),
+            ("dark", .dark),
+        ]
+
+        for (lookName, style) in styles {
+            let traits = UITraitCollection(traitsFrom: [
+                UITraitCollection(userInterfaceStyle: style),
+                UITraitCollection(displayScale: scale),
+            ])
+            let placeholderCfg = UIImage.SymbolConfiguration(pointSize: 22, weight: .regular, scale: .medium)
+                .withTraitCollection(traits)
+            let placeholderImage = try #require(
+                UIImage(systemName: "questionmark.square.dashed", withConfiguration: placeholderCfg)
+            )
+            let fixedCanvas = CGSize(width: 64, height: 64)
+            let placeholderInk = try measureAlphaInk(of: placeholderImage, traits: traits, canvasSize: fixedCanvas)
+
+            var measurements: [InkMeasurement] = []
+            for tab in allTabs {
+                let symbolName = DuoTabLabel.tabBarSymbolName(for: tab)
+                let pt = DuoTabLabel.pointSize(for: tab)
+                let cfg = DuoTabLabel.symbolConfiguration(for: tab)
+
+                if tab == .bots {
+                    #expect(DuoTabLabel.iconSource(for: tab) == .customSymbol("vory.bot"))
+                    #expect(symbolName == "vory.bot")
+                    #expect(UIImage(systemName: "vory.bot") == nil)
+                } else {
+                    #expect(DuoTabLabel.iconSource(for: tab) == .systemSymbol(tab.symbol))
+                    let expectedName: String
+                    if !tab.symbol.hasSuffix(".fill"), UIImage(systemName: "\(tab.symbol).fill") != nil {
+                        expectedName = "\(tab.symbol).fill"
+                    } else {
+                        expectedName = tab.symbol
+                    }
+                    #expect(symbolName == expectedName,
+                            "Tab '\(tab.rawValue)' must use stock tab-bar variant '\(expectedName)', got '\(symbolName)'")
+                    #expect(UIImage(systemName: expectedName, withConfiguration: cfg) != nil,
+                            "SF Symbol '\(expectedName)' must resolve directly without fallback")
+                }
+
+                let image = try #require(
+                    DuoTabLabel.tabImage(for: tab, compatibleWith: traits),
+                    "\(lookName) Duo tab image missing for '\(tab.rawValue)' (\(symbolName))"
+                )
+                #expect(image.isSymbolImage, "\(lookName) tab '\(tab.rawValue)' must remain a stock symbol image")
+                #expect(image.renderingMode == .alwaysTemplate,
+                        "\(lookName) tab '\(tab.rawValue)' must keep template rendering mode for stock tab tinting")
+                #expect(image.size.width > 0 && image.size.height > 0)
+
+                let canvas = CGSize(
+                    width: max(fixedCanvas.width, ceil(image.size.width) + padPt * 2),
+                    height: max(fixedCanvas.height, ceil(image.size.height) + padPt * 2)
+                )
+                let measured = try measureAlphaInk(of: image, traits: traits, canvasSize: canvas)
+                #expect(measured.inkPx > 0, "\(lookName) tab '\(tab.rawValue)' (\(symbolName)) rendered blank")
+                #expect(measured.wPx > 12 && measured.hPx > 12,
+                        "\(lookName) tab '\(tab.rawValue)' (\(symbolName)) ink bounds unexpectedly tiny: \(measured.wPx)x\(measured.hPx)px")
+
+                if canvas == fixedCanvas {
+                    #expect(measured.alphaMask != placeholderInk.alphaMask,
+                            "\(lookName) tab '\(tab.rawValue)' (\(symbolName)) matched placeholder glyph")
+                }
+                if style == .light {
+                    #expect(measured.meanLum >= 0 && measured.meanLum < 0.2,
+                            "Light mode ink for '\(tab.rawValue)' must resolve dark, got lum=\(measured.meanLum)")
+                } else {
+                    #expect(measured.meanLum > 0.8,
+                            "Dark mode ink for '\(tab.rawValue)' must resolve light, got lum=\(measured.meanLum)")
+                }
+
+                let wPt = Double(measured.wPx) / Double(scale)
+                let hPt = Double(measured.hPx) / Double(scale)
+                let meanPt = (wPt + hPt) / 2.0
+                measurements.append(InkMeasurement(
+                    tab: tab,
+                    symbolName: symbolName,
+                    pointSize: pt,
+                    inkWidthPx: measured.wPx,
+                    inkHeightPx: measured.hPx,
+                    inkWidthPt: wPt,
+                    inkHeightPt: hPt,
+                    meanPt: meanPt,
+                    inkPixels: measured.inkPx,
+                    alphaMask: measured.alphaMask,
+                    meanOpaqueLuminance: measured.meanLum
+                ))
+            }
+
+            let sortedMeans = measurements.map(\.meanPt).sorted()
+            try #require(sortedMeans.count == 12)
+            let median = (sortedMeans[5] + sortedMeans[6]) / 2.0
+            #expect(median > 18.0 && median < 32.0, "\(lookName) 12-tab median \(median)pt out of expected tab-bar range")
+
+            for m in measurements {
+                let deltaFrac = (m.meanPt - median) / median
+                let deltaPct = deltaFrac * 100.0
+                print(String(
+                    format: "DUO_TAB_ICON_SIZE %@ %@ symbol=%@ pt=%.1f ink=%.2fx%.2fpt (%dx%dpx@3x) mean=%.2fpt median=%.2fpt delta=%+.2f%% inkPx=%d",
+                    lookName, m.tab.rawValue, m.symbolName, Double(m.pointSize),
+                    m.inkWidthPt, m.inkHeightPt, m.inkWidthPx, m.inkHeightPx,
+                    m.meanPt, median, deltaPct, m.inkPixels
+                ))
+                #expect(
+                    abs(deltaFrac) <= 0.03,
+                    "\(lookName) tab '\(m.tab.rawValue)' (\(m.symbolName), \(m.pointSize)pt) mean=\(String(format: "%.2f", m.meanPt))pt is \(String(format: "%+.2f%%", deltaPct)) from 12-tab median \(String(format: "%.2f", median))pt (must be within ±3.0%)"
+                )
+            }
+        }
     }
 
     @MainActor
     @Test func duoStripBotPickerShowsAvatarImageNotSystemSymbolAndKeepsBotLabel() throws {
-        // Accessibility label stays "Bot: <name>".
+        // Accessibility label / stock Menu title stays "Bot: <name>".
         #expect(DuoProfileMenuButton.accessibilityLabel(for: "Hermes") == "Bot: Hermes")
         #expect(DuoProfileMenuButton.accessibilityLabel(for: "Sprout") == "Bot: Sprout")
         #expect(DuoProfileMenuButton.avatarSize == 26)
 
-        // Picker avatar keeps the bot's own rendered original image (colors & glass), NOT a system symbol.
+        // Stock Menu label is statically a Label<Text, Image> (not a custom SwiftUI view like BarFaceCircle),
+        // with the bot's own rendered original UIImage (colors & glass), NOT a system symbol.
         for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let label: Label<Text, Image> = DuoProfileMenuButton.menuLabel(profile: "default", botName: "Hermes", scheme: scheme)
+            _ = label
             let avatar = DuoProfileMenuButton.avatarImage(profile: "default", scheme: scheme)
             #expect(!avatar.isSymbolImage, "Bot picker must show the bot avatar image, not a system symbol")
             #expect(avatar.renderingMode == .alwaysOriginal, "Bot picker avatar must preserve original colors and glass")
@@ -284,11 +556,15 @@ import UIKit
         symbolBtn.layoutIfNeeded()
         #expect(DuoStripImageProbe.classify(in: symbolBtn).kind == "symbol")
 
-        // Host the real BarFaceCircle inside a visible scene window and verify it renders a non-symbol avatar.
+        // Host the stock Label<Text, Image> menu label inside a visible scene window and verify it renders
+        // an original avatar image (never a system symbol).
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 120, height: 120)
-        let host = UIHostingController(rootView: BarFaceCircle(profile: "default", size: DuoProfileMenuButton.avatarSize, scheme: .light))
+        let host = UIHostingController(
+            rootView: DuoProfileMenuButton.menuLabel(profile: "default", botName: "Hermes", scheme: .light)
+                .labelStyle(.iconOnly)
+        )
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }
@@ -299,10 +575,246 @@ import UIKit
         host.view.layoutIfNeeded()
 
         let hostedKind = DuoStripImageProbe.classify(in: host.view).kind
-        #expect(hostedKind != "symbol", "Hosted BarFaceCircle must never render as a system symbol")
+        #expect(hostedKind != "symbol", "Hosted stock bot menu label must never render as a system symbol")
         #expect(hostedKind == "avatar" || hostedKind == "avatar-layer" || hostedKind == "avatar-hosted" || hostedKind == "bitmap",
-                "Hosted BarFaceCircle must render an avatar image, got '\(hostedKind)'")
+                "Hosted stock bot menu label must render an avatar image, got '\(hostedKind)'")
         #endif
+    }
+
+    @MainActor
+    @Test func duoStripSearchComposeAndMoreUsePrimaryTintWhileBackAndFilterKeepStockLook() throws {
+        // Search, Compose, and Chat options (`chat.more`) use `.primary` (black in light mode,
+        // white in dark mode), never accent blue.
+        #expect(DuoStripStyle.actionTint == .primary)
+        #expect(DuoSearchToolbarButton(action: {}).tint == .primary)
+        #expect(DuoComposeToolbarButton().tint == .primary)
+        #expect(DuoMoreToolbarButton(menuContent: { EmptyView() }).tint == .primary)
+
+        #expect(DuoStripStyle.usesPrimaryTint(for: "chats.search"))
+        #expect(DuoStripStyle.usesPrimaryTint(for: "chats.new"))
+        #expect(DuoStripStyle.usesPrimaryTint(for: "chat.more"))
+        #expect(!DuoStripStyle.usesPrimaryTint(for: "chat.back"))
+        #expect(!DuoStripStyle.usesPrimaryTint(for: "chats.view"))
+
+        let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+        let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+        let resolvedLight = UIColor(DuoStripStyle.actionTint).resolvedColor(with: lightTraits)
+        let resolvedDark = UIColor(DuoStripStyle.actionTint).resolvedColor(with: darkTraits)
+
+        var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 0
+        try #require(resolvedLight.getRed(&lr, green: &lg, blue: &lb, alpha: &la))
+        #expect(lr < 0.05 && lg < 0.05 && lb < 0.05 && la > 0.95,
+                "Light mode strip Search/Compose/More tint must resolve to black, got (\(lr), \(lg), \(lb), \(la))")
+
+        var dr: CGFloat = 0, dg: CGFloat = 0, db: CGFloat = 0, da: CGFloat = 0
+        try #require(resolvedDark.getRed(&dr, green: &dg, blue: &db, alpha: &da))
+        #expect(dr > 0.95 && dg > 0.95 && db > 0.95 && da > 0.95,
+                "Dark mode strip Search/Compose/More tint must resolve to white, got (\(dr), \(dg), \(db), \(da))")
+
+        // Host Search, Compose, and More in NavigationStacks under an app-wide blue tint in a visible
+        // scene window and verify every UIKit bar button tintColor resolves to primary (never accent blue).
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let model = AppModel()
+        func verifyNeutralBarTint<V: View>(_ content: V, style: UIUserInterfaceStyle, label: String) {
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 400, height: 600)
+            window.overrideUserInterfaceStyle = style
+            let host = UIHostingController(
+                rootView: content
+                    .environment(model)
+                    .tint(AppTheme.accent("blue").color)
+            )
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            host.view.frame = window.bounds
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            host.view.layoutIfNeeded()
+
+            var queue: [UIViewController] = [host]
+            var nav: UINavigationController?
+            while !queue.isEmpty {
+                let vc = queue.removeFirst()
+                if let found = vc as? UINavigationController { nav = found; break }
+                queue.append(contentsOf: vc.children)
+            }
+            if let item = nav?.topViewController?.navigationItem {
+                let groups = item.leadingItemGroups + item.trailingItemGroups + (item.pinnedTrailingGroup.map { [$0] } ?? [])
+                let items = groups.flatMap(\.barButtonItems) + (item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? [])
+                var seen = Set<ObjectIdentifier>()
+                for barItem in items where seen.insert(ObjectIdentifier(barItem)).inserted {
+                    if let tint = barItem.tintColor {
+                        let resolved = tint.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+                        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                            #expect(abs(r - b) < 0.1,
+                                    "\(label) bar button tint must be neutral primary, not blue (\(r), \(g), \(b))")
+                        }
+                    }
+                }
+            }
+        }
+
+        for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
+            let rootStrip = NavigationStack {
+                Color.clear.toolbar {
+                    ToolbarItem(id: DuoStripItemID.search, placement: .topBarLeading) {
+                        DuoSearchToolbarButton {}
+                    }
+                    ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                        DuoComposeToolbarButton()
+                    }
+                }
+            }
+            verifyNeutralBarTint(rootStrip, style: style, label: "Strip Search/Compose")
+
+            let chatStrip = NavigationStack {
+                Color.clear.toolbar {
+                    ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                        DuoMoreToolbarButton {
+                            Button("Rename chat") {}
+                        }
+                    }
+                }
+            }
+            verifyNeutralBarTint(chatStrip, style: style, label: "Strip Chat options (chat.more)")
+        }
+    }
+
+    @MainActor
+    @Test func interactivePopEnablerLeavesStockNavUntouchedOnDuoAndInstallsOnNonDuo() throws {
+        let previous = DuoState.shared.isDuo
+        defer { DuoState.shared.isDuo = previous }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let rootVC = UIViewController()
+        let chatVC = UIViewController()
+        let nav = UINavigationController(rootViewController: rootVC)
+        window.rootViewController = nav
+        window.isHidden = false
+        defer { window.isHidden = true }
+        nav.loadViewIfNeeded()
+        nav.pushViewController(chatVC, animated: false)
+        nav.view.layoutIfNeeded()
+
+        // On Duo: InteractivePopEnabler leaves UIKit's own interactivePopGestureRecognizer delegate untouched
+        // and does not install a competing vory.fullScreenPop pan.
+        DuoState.shared.isDuo = true
+        InteractivePopEnabler.apply(to: nav)
+        let duoDelegateIsFullScreenPop = nav.interactivePopGestureRecognizer?.delegate is FullScreenPop
+        let duoHasPan = nav.view.gestureRecognizers?.contains { $0.name == "vory.fullScreenPop" } == true
+        #expect(!duoDelegateIsFullScreenPop)
+        #expect(!duoHasPan)
+
+        // Also stays untouched whenever hosted inside a UITabBarController (Duo cold launch before DuoState latches).
+        DuoState.shared.isDuo = false
+        let tbc = UITabBarController()
+        let tabNav = UINavigationController(rootViewController: UIViewController())
+        tbc.setViewControllers([tabNav], animated: false)
+        tabNav.loadViewIfNeeded()
+        InteractivePopEnabler.apply(to: tabNav)
+        let tabDelegateIsFullScreenPop = tabNav.interactivePopGestureRecognizer?.delegate is FullScreenPop
+        #expect(!tabDelegateIsFullScreenPop)
+
+        #if DEBUG
+        // DEBUG PopProbe reports all required navigation-controller fields and ObjectIdentifier match.
+        PopProbe.recordEnablerNav(nav, force: true)
+        defer { PopProbe.recordEnablerNav(nil, force: true) }
+        let report = PopProbe.readout(in: window)
+        #expect(report.contains("vcCount=2"))
+        #expect(report.contains("hidesBack=false"))
+        #expect(report.contains("edgeEnabled="))
+        #expect(report.contains("edgeDelegate="))
+        #expect(report.contains("isFullScreenPop=false"))
+        #expect(report.contains("contentPop=exists:"))
+        #expect(report.contains("hasFullScreenPan=false"))
+        #expect(report.contains("sameNav=true"))
+        #endif
+
+        // On non-Duo iPhones (not in a UITabBarController): FullScreenPop still installs as before.
+        DuoState.shared.isDuo = false
+        InteractivePopEnabler.apply(to: nav)
+        let nonDuoDelegateIsFullScreenPop = nav.interactivePopGestureRecognizer?.delegate is FullScreenPop
+        let nonDuoEdgeEnabled = nav.interactivePopGestureRecognizer?.isEnabled == true
+        #expect(nonDuoDelegateIsFullScreenPop)
+        #expect(nonDuoEdgeEnabled)
+    }
+
+    @MainActor
+    @Test func duoStockBackButtonExposesVoiceOverLabel() throws {
+        let previous = DuoState.shared.isDuo
+        defer { DuoState.shared.isDuo = previous }
+
+        // 1. Duo root with navigation title ("Chats") -> stock backBarButtonItem carries "Chats",
+        //    minimal display mode, stock "BackButton" identifier, no customView, and keeps hidesBackButton false.
+        DuoState.shared.isDuo = true
+        let chatsRoot = UIViewController()
+        chatsRoot.navigationItem.title = "Chats"
+        let chatVC = UIViewController()
+        let duoNav = UINavigationController(rootViewController: chatsRoot)
+        duoNav.loadViewIfNeeded()
+        InteractivePopEnabler.apply(to: duoNav)
+        duoNav.pushViewController(chatVC, animated: false)
+        InteractivePopEnabler.apply(to: duoNav)
+
+        let chatsBack = try #require(chatsRoot.navigationItem.backBarButtonItem)
+        let isPlainBarItem = type(of: chatsBack) == UIBarButtonItem.self
+        #expect(isPlainBarItem)
+        #expect(chatsBack.customView == nil)
+        #expect(chatsBack.title == "Chats")
+        #expect(chatsBack.accessibilityLabel == "Chats")
+        #expect(chatsBack.accessibilityIdentifier == "BackButton")
+        #expect(chatsRoot.navigationItem.backButtonTitle == "Chats")
+        #expect(chatsRoot.navigationItem.backButtonDisplayMode == .minimal)
+        #expect(!chatVC.navigationItem.hidesBackButton)
+
+        // 2. Duo root with empty/nil title (e.g. after .toolbar(removing: .title)) -> falls back to "Back",
+        //    and updates live if the root title later becomes "Chats".
+        let untitledRoot = UIViewController()
+        untitledRoot.navigationItem.title = nil
+        let untitledNav = UINavigationController(rootViewController: untitledRoot)
+        untitledNav.loadViewIfNeeded()
+        InteractivePopEnabler.apply(to: untitledNav)
+
+        let fallbackBack = try #require(untitledRoot.navigationItem.backBarButtonItem)
+        #expect(fallbackBack.title == "Back")
+        #expect(fallbackBack.accessibilityLabel == "Back")
+        #expect(fallbackBack.accessibilityIdentifier == "BackButton")
+        #expect(untitledRoot.navigationItem.backButtonTitle == "Back")
+
+        untitledRoot.navigationItem.title = "Chats"
+        InteractivePopEnabler.apply(to: untitledNav)
+        let updatedBack = try #require(untitledRoot.navigationItem.backBarButtonItem)
+        #expect(ObjectIdentifier(updatedBack) == ObjectIdentifier(fallbackBack))
+        #expect(updatedBack.title == "Chats")
+        #expect(updatedBack.accessibilityLabel == "Chats")
+        #expect(untitledRoot.navigationItem.backButtonTitle == "Chats")
+
+        // 3. Pre-existing custom backBarButtonItem is never overwritten.
+        let customRoot = UIViewController()
+        let customBack = UIBarButtonItem(title: "Custom", style: .plain, target: nil, action: nil)
+        customRoot.navigationItem.backBarButtonItem = customBack
+        let customNav = UINavigationController(rootViewController: customRoot)
+        customNav.loadViewIfNeeded()
+        InteractivePopEnabler.apply(to: customNav)
+        let keptBack = try #require(customRoot.navigationItem.backBarButtonItem)
+        #expect(ObjectIdentifier(keptBack) == ObjectIdentifier(customBack))
+        #expect(keptBack.title == "Custom")
+
+        // 4. Non-Duo iPhone (not inside a UITabBarController): backBarButtonItem stays untouched (nil).
+        DuoState.shared.isDuo = false
+        let phoneRoot = UIViewController()
+        phoneRoot.navigationItem.title = "Chats"
+        let phoneNav = UINavigationController(rootViewController: phoneRoot)
+        phoneNav.loadViewIfNeeded()
+        InteractivePopEnabler.apply(to: phoneNav)
+        #expect(phoneRoot.navigationItem.backBarButtonItem == nil)
+        #expect(phoneRoot.navigationItem.backButtonTitle == nil)
+        #expect(phoneRoot.navigationItem.backButtonDisplayMode == .default)
     }
     #endif
 }

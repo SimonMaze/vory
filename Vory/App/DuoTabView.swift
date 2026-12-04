@@ -38,6 +38,28 @@ enum DuoPoseRules {
     ]
 }
 
+/// Shared stock styling rules for the Duo's vertical strip toolbar items.
+/// Search, Compose, and Chat options (`chat.more`) use `.primary` (black in light mode, white in
+/// dark mode) instead of the app accent tint; stock Back uses UIKit's label color and Filter keeps
+/// its stock look.
+enum DuoStripStyle {
+    nonisolated static let actionTint: Color = .primary
+
+    nonisolated static func usesPrimaryTint(for id: String) -> Bool {
+        id == "chats.search" || id == "chats.new" || id == "chat.more"
+    }
+}
+
+/// Stable `ToolbarItem(id:)` identifiers shared across Duo root pages and open chats so UIKit's
+/// `UIBarButtonItem.identifier` transition matcher morphs items symmetrically on both push and pop
+/// (including interactive swipe back).
+enum DuoStripItemID {
+    nonisolated static let search = "duo.strip.search"
+    nonisolated static let leading = "duo.strip.leading"
+    nonisolated static let trailing = "duo.strip.trailing"
+    nonisolated static let chatsFilter = "duo.chats.filter"
+}
+
 /// Pure presentation model for the Duo's stock Compose toolbar button and its Tap Default setting.
 enum DuoComposeMenuModel {
     struct State: Equatable, Sendable {
@@ -91,9 +113,16 @@ enum DuoComposeMenuModel {
 /// Observable Duo-only state shared across root views without adding iOS-only stored fields to `AppModel`.
 @MainActor @Observable final class DuoState {
     static let shared = DuoState()
-    /// True once this device is recognized as an iPhone Duo (latched across all poses so stock `TabView`
-    /// stays mounted across folds and rotations). Always false on non-Duo iPhones, iPads and macOS.
-    var isDuo = false
+    /// True once this device is recognized as an iPhone Duo (seeded from `DuoDeviceMemory` on cold launch
+    /// and latched across all poses so stock `TabView` and its vertical strip mount from frame 0 without
+    /// flipping after first layout). Always false on non-Duo iPhones, iPads and macOS.
+    var isDuo: Bool = {
+        #if os(iOS)
+        DuoDeviceMemory.shared.isRemembered
+        #else
+        false
+        #endif
+    }()
     /// Raised when the user taps Search in the Duo vertical strip on a tab with its own search bar (Bots, Settings).
     struct TabSearchRequest: Equatable {
         let tab: AppModel.AppTab
@@ -229,12 +258,14 @@ extension ToolbarContent {
 }
 
 /// Stock tab label used by `DuoTabView`: uses the custom asset-catalog symbol `"vory.bot"`
-/// (`Vory/Resources/Assets.xcassets/vory.bot.symbolset`) for Bots so UIKit sizes, weights, and tints
-/// it like the other stock tab symbols in every pose and text size, and standard SF Symbols for
-/// every other tab.
+/// (`Vory/Resources/Assets.xcassets/vory.bot.symbolset`) for Bots and standard SF Symbols for
+/// every other tab, applying per-tab `UIImage.SymbolConfiguration` point sizes on the Duo so all
+/// 12 tabs render with equal ink size (mean of ink width and height within 3% of the 12-tab median).
+///
+/// Why per-tab sizes are needed: the tab icons should look the same size, and SF Symbols are balanced by Apple, not equal.
 ///
 /// Duo only: non-Duo iPhones (`VoryTabBar`), macOS (`MacRootView`), and Settings (`GatewayTile`)
-/// keep `VoryOutlineIcon` untouched.
+/// keep `VoryOutlineIcon` and unadjusted `AppTab.symbol` untouched.
 struct DuoTabLabel: View {
     nonisolated static let botsSymbolName = "vory.bot"
 
@@ -245,8 +276,76 @@ struct DuoTabLabel: View {
 
     let tab: AppModel.AppTab
 
-    static func iconSource(for tab: AppModel.AppTab) -> IconSource {
+    nonisolated static func iconSource(for tab: AppModel.AppTab) -> IconSource {
         tab == .bots ? .customSymbol(botsSymbolName) : .systemSymbol(tab.symbol)
+    }
+
+    /// Stock tab bar symbol name, applying `.fill` where SF Symbols defines a `.fill` variant
+    /// (matching Apple's stock iOS tab bar `.symbolVariant(.fill)` resolution).
+    nonisolated static func tabBarSymbolName(for tab: AppModel.AppTab) -> String {
+        switch tab {
+        case .chats: return "bubble.left.and.bubble.right.fill"
+        case .dashboard: return "house.fill"
+        case .bots: return botsSymbolName
+        case .files: return "folder.fill"
+        case .sessions: return "list.bullet.rectangle.fill"
+        case .cron: return "calendar.badge.clock"
+        case .kanban: return "rectangle.split.3x1.fill"
+        case .approvals: return "checkmark.shield.fill"
+        case .system: return "server.rack"
+        case .projects: return "folder.fill"
+        case .status: return "waveform.path.ecg"
+        case .settings: return "gear"
+        }
+    }
+
+    /// Per-tab point size (`weight: .regular, scale: .medium`) targeting a uniform 25.0 pt
+    /// mean(ink width, ink height) across all 12 tabs on the Duo without redrawing any icon.
+    nonisolated static func pointSize(for tab: AppModel.AppTab) -> CGFloat {
+        switch tab {
+        case .chats: return 19.3
+        case .dashboard: return 22.7
+        case .bots: return 18.2
+        case .files: return 24.6
+        case .sessions: return 24.0
+        case .cron: return 22.4
+        case .kanban: return 24.0
+        case .approvals: return 27.9
+        case .system: return 24.0
+        case .projects: return 24.6
+        case .status: return 24.7
+        case .settings: return 22.1
+        }
+    }
+
+    nonisolated static func symbolConfiguration(for tab: AppModel.AppTab) -> UIImage.SymbolConfiguration {
+        UIImage.SymbolConfiguration(pointSize: pointSize(for: tab), weight: .regular, scale: .medium)
+    }
+
+    /// Returns the exact stock symbol `UIImage` the Duo tab bar receives for `tab`.
+    @MainActor static func tabImage(for tab: AppModel.AppTab, compatibleWith traits: UITraitCollection? = nil) -> UIImage? {
+        let baseConfig = symbolConfiguration(for: tab)
+        let config: UIImage.Configuration = traits.map { baseConfig.withTraitCollection($0) } ?? baseConfig
+        let raw: UIImage?
+        switch iconSource(for: tab) {
+        case .customSymbol(let name):
+            raw = UIImage(named: name, in: .main, with: config)
+        case .systemSymbol:
+            raw = UIImage(systemName: tabBarSymbolName(for: tab), withConfiguration: config)
+        }
+        return raw?.withRenderingMode(.alwaysTemplate)
+    }
+
+    @MainActor static func tabSwiftUIImage(for tab: AppModel.AppTab) -> Image {
+        if let image = tabImage(for: tab) {
+            return Image(uiImage: image).renderingMode(.template)
+        }
+        switch iconSource(for: tab) {
+        case .customSymbol(let name):
+            return Image(name)
+        case .systemSymbol(let name):
+            return Image(systemName: name)
+        }
     }
 
     var iconSource: IconSource {
@@ -254,11 +353,10 @@ struct DuoTabLabel: View {
     }
 
     var body: some View {
-        switch iconSource {
-        case .customSymbol(let name):
-            Label(tab.title, image: name)
-        case .systemSymbol(let name):
-            Label(tab.title, systemImage: name)
+        Label {
+            Text(tab.title)
+        } icon: {
+            Self.tabSwiftUIImage(for: tab)
         }
     }
 }
@@ -276,7 +374,7 @@ struct DuoTabView<Content: View>: View {
         Binding(
             get: { model.selectedTab },
             set: { newTab in
-                model.composeReturnTab = nil
+                if model.composeReturnTab != nil { model.composeReturnTab = nil }
                 if newTab == model.selectedTab {
                     if model.tabAtRoot[newTab] == false {
                         model.popToRoot[newTab, default: 0] += 1
@@ -331,9 +429,11 @@ struct DuoTabView<Content: View>: View {
 }
 
 /// Stock bot-picker menu button for the Duo strip (and Duo Chats bar).
-/// Draws the current bot's own picture exactly as build 72 draws it (`BarFaceCircle`, 26 pt,
-/// keeping the bot's colors and glass finish) with the same `ChatListProfileItems` menu, while
-/// announcing `"Bot: <name>"` to VoiceOver.
+/// Uses a stock `Label<Text, Image>` whose icon is the current bot's rendered `.alwaysOriginal`
+/// `UIImage` (26 pt, preserving the bot's own picture, colors, and glass finish) and whose title
+/// is `"Bot: <name>"`, so UIKit creates a native `UIBarButtonItem(title:image:menu:)` (never a
+/// hosted `customView`) that opens `ChatListProfileItems()` on one tap and morphs cleanly across
+/// navigation transitions.
 struct DuoProfileMenuButton: View {
     static let avatarSize: CGFloat = 26
 
@@ -358,6 +458,18 @@ struct DuoProfileMenuButton: View {
 
     @MainActor static func avatarImage(profile: String, scheme: ColorScheme) -> UIImage {
         BotAvatarImage.cached(profile: profile, size: avatarSize, scheme: scheme)
+            .withRenderingMode(.alwaysOriginal)
+    }
+
+    /// Stock `Label<Text, Image>` for the `Menu` label so SwiftUI lowers it directly to a stock
+    /// image-and-title `UIBarButtonItem` (zero `customView`).
+    @MainActor static func menuLabel(profile: String, botName: String, scheme: ColorScheme) -> Label<Text, Image> {
+        Label {
+            Text(accessibilityLabel(for: botName))
+        } icon: {
+            Image(uiImage: avatarImage(profile: profile, scheme: scheme))
+                .renderingMode(.original)
+        }
     }
 
     var body: some View {
@@ -365,12 +477,50 @@ struct DuoProfileMenuButton: View {
         Menu {
             ChatListProfileItems()
         } label: {
-            BarFaceCircle(profile: currentProfile, size: Self.avatarSize, scheme: colorScheme)
-                .accessibilityLabel(spoken)
+            Self.menuLabel(profile: currentProfile, botName: currentBotLabel, scheme: colorScheme)
         }
         .accessibilityLabel(spoken)
         .accessibilityIdentifier("chats.profile")
-        .id("\(prefs.botColorsRaw)|\(prefs.botAvatarsRaw)|\(prefs.glassAll)|\(colorScheme == .light)|\(currentProfile)|\(currentBotLabel)")
+        .id("\(prefs.botColorsRaw)|\(prefs.botAvatarsRaw)|\(prefs.glassAll)|\(colorScheme == .light)")
+    }
+}
+
+/// Stock Search toolbar button for the Duo vertical strip, tinted `.primary` (black in light mode,
+/// white in dark mode) instead of the app accent blue.
+struct DuoSearchToolbarButton: View {
+    var tint: Color = DuoStripStyle.actionTint
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Search", systemImage: "magnifyingglass")
+                .foregroundStyle(tint)
+        }
+        .tint(tint)
+        .accessibilityLabel("Search")
+        .accessibilityIdentifier("chats.search")
+    }
+}
+
+/// Stock Chat options (`chat.more`) toolbar menu for the Duo, tinted `.primary` (black in light
+/// mode, white in dark mode) via the same mechanism as `DuoSearchToolbarButton` and
+/// `DuoComposeToolbarButton`.
+struct DuoMoreToolbarButton<MenuContent: View>: View {
+    var tint: Color = DuoStripStyle.actionTint
+    var disabled: Bool = false
+    @ViewBuilder var menuContent: () -> MenuContent
+
+    var body: some View {
+        Menu {
+            menuContent()
+        } label: {
+            Label("Chat options", systemImage: "ellipsis")
+                .foregroundStyle(tint)
+        }
+        .tint(tint)
+        .disabled(disabled)
+        .accessibilityLabel("Chat options")
+        .accessibilityIdentifier("chat.more")
     }
 }
 
@@ -378,7 +528,9 @@ struct DuoProfileMenuButton: View {
 /// - Tap runs Tap Default (`New chat with <bot>`, `Voice mode`, or `New chat with options…`).
 /// - Long-press opens the stock menu (`New chat with <bot>`, `Voice mode`, `New chat with options…`, `Tap Default`).
 /// - When `Skip menu (tap only)` is chosen, renders a plain stock button running Tap Default.
+/// - Tinted `.primary` (black in light mode, white in dark mode) instead of the app accent blue.
 struct DuoComposeToolbarButton: View {
+    var tint: Color = DuoStripStyle.actionTint
     @Environment(AppModel.self) private var model
     @AppStorage(ComposeAction.tapKey) private var tapRaw = ComposeAction.tapDefault.rawValue
     @AppStorage(ComposeAction.duoSkipMenuKey) private var skipMenu = false
@@ -406,6 +558,7 @@ struct DuoComposeToolbarButton: View {
                     run(state.tapAction)
                 } label: {
                     Label("New Chat", systemImage: state.symbol)
+                        .foregroundStyle(tint)
                 }
             } else {
                 Menu {
@@ -452,11 +605,13 @@ struct DuoComposeToolbarButton: View {
                     }
                 } label: {
                     Label("New Chat", systemImage: state.symbol)
+                        .foregroundStyle(tint)
                 } primaryAction: {
                     run(state.tapAction)
                 }
             }
         }
+        .tint(tint)
         .disabled(model.runtime == nil)
         .accessibilityLabel(state.accessibilityLabel)
         .accessibilityHint(state.accessibilityHint)
@@ -477,24 +632,20 @@ struct DuoRootToolbar: ViewModifier {
         content.toolbar {
             if model.isDuo {
                 if #available(iOS 27.1, *), model.tabBarVertical {
-                    ToolbarItem(placement: .topBarPinnedTrailing) {
-                        Button {
+                    ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
+                        DuoSearchToolbarButton {
                             model.duoTriggerSearch(from: tab)
-                        } label: {
-                            Label("Search", systemImage: "magnifyingglass")
                         }
-                        .accessibilityLabel("Search")
-                        .accessibilityIdentifier("chats.search")
                     }
                     .axisBehavior(.verticalPreferred)
                 }
                 if model.tabBarVertical, includeLeadingBot {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
                         DuoProfileMenuButton()
                     }
                     .duoAxisVerticalPreferred(true)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
                     DuoComposeToolbarButton()
                 }
                 .duoAxisVerticalPreferred(model.tabBarVertical)

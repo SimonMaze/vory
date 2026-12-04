@@ -106,6 +106,8 @@ struct RootView: View {
             if StripItemsFinder.isOn { StripItemsFinder.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
             // `-vory-live-activity-count`: Vory's own active Live Activity count on demand, for UI tests.
             if LiveActivityCountProbe.isOn { LiveActivityCountProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
+            // `-vory-pop-probe`: interactive-pop state of the navigation controller holding the open chat, for UI tests.
+            if PopProbe.isOn { PopProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
         }
         #endif
         #if DEBUG
@@ -184,9 +186,11 @@ struct RootView: View {
             }
             // The chosen first screen (Settings › Home), when it is still on the bar.
             // A page the gateway cannot show (the Board without its plugin) is not opened on: it drew blank.
+            // `AppModel.init()` already resolves `launchTab` before the first `TabView` mounts so
+            // `UITabBarController` lands on the right tab from frame 0 with no post-layout flip.
             if let tab = AppModel.AppTab(rawValue: launchTab), TabLayout.parse(rootLayoutRaw).visible().contains(tab) {
                 if !model.hiddenTabs.contains(tab) {
-                    model.selectedTab = tab
+                    if model.selectedTab != tab { model.selectedTab = tab }
                 } else {
                     launchTabPending = tab
                     Task { @MainActor in
@@ -294,8 +298,6 @@ struct MainTabView: View {
 
     var body: some View {
         let tabs = TabLayout.parse(layoutRaw).visible(hiding: model.hiddenTabs)
-        let barHeight = VoryTabBar.reservedHeight(in: windowGeometry)
-        let hiddenFraction: CGFloat = model.tabBarHidden ? max(0, 1 - model.popProgress) : 0
         VerticalBarEdge { edge in
             let vertical = edge != nil
             let isDuoLive = DuoPoseRules.isDuo(
@@ -310,65 +312,23 @@ struct MainTabView: View {
                 if useStockDuo {
                     // iPhone Duo in every pose (CODE-STOCKTABS): Apple's stock TabView (vertical at the foot of
                     // the side strip when closed or on its side/book; bottom tab bar when open upright) and stock
-                    // navigation bars. Never swapped back across pose transitions.
+                    // navigation bars. Never swapped back across pose transitions, and isolated from non-Duo
+                    // `tabBarHidden` / `popProgress` state so push and pop animations run uninterrupted.
                     DuoTabView(tabs: tabs, content: content(for:))
                 } else {
                     // Every non-Duo iPhone and iPad: Vory's own bottom tab bar and MorphTopBar, unchanged.
-                    let pages = ZStack {
-                        // Every page stays alive (its navigation stack, scroll position, drafts); only the
-                        // selected one is visible and touchable, which is what the system TabView does too.
-                        ForEach(tabs, id: \.self) { tab in
-                            content(for: tab)
-                                .opacity(model.selectedTab == tab ? 1 : 0)
-                                // The morph prototype's "cut" variant: the page swap is not animated. Only
-                                // the swap: unscoped, this took the animation out of every change inside
-                                // every page, and a page's own moves (a pinned chat going up, #372) jumped.
-                                .transaction(value: model.selectedTab) { if MorphTopBar.cutsPages { $0.animation = nil } }
-                                .allowsHitTesting(model.selectedTab == tab)
-                                .accessibilityHidden(model.selectedTab != tab)
-                                // A hidden page's faces hold still: at opacity 0 they kept their
-                                // timelines running (the Bots grid's fourteen behind the Chats list).
-                                .environment(\.botsLive, model.selectedTab == tab)
-                        }
-                    }
-                    #if os(iOS)
-                    // A hidden page's navigation and split controllers stay mounted at opacity 0, and the hiding above stops at
-                    // their edge: their bars, search fields, banners and pushed pages stayed in the accessibility tree (#792).
-                    .background {
-                        TabPageAccessibility.Host(selected: model.selectedTab, tabs: tabs, wide: model.wideLayout)
-                            .frame(width: 0, height: 0)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                    #endif
-                    // The morph prototype's top controls, over every page and outside the stacks.
-                    .overlay(alignment: .top) { if MorphTopBar.active(model) { MorphBarHost() } }
-                    // Reserves the bar's height so lists end before it; the bar itself is hidden (slid off the
-                    // bottom edge) inside a chat and the setup wizard, and the pages then use the full height.
-                    let bar = VoryTabBar(tabs: tabs, compose: { compose() }, composeFull: { composeFull() }, voice: { voiceChat($0) })
-                        // Hidden for an open chat, the bar comes back by the back swipe's progress (the
-                        // finger scrubs it, a cancelled swipe sends it out again); the button Back and
-                        // the push keep the snappy slide below.
-                        .offset(y: 140 * hiddenFraction)
-                        .opacity(1 - hiddenFraction)
-                        // The slide and fade animate; the reserved size below does not. Animating the
-                        // safe-area inset while a chat opened made its thread bounce up and down. The
-                        // size comes back only after a popped chat has gone (`tabBarReserved`).
-                        .animation(.snappy(duration: 0.3), value: model.tabBarHidden)
-                        .frame(height: model.tabBarReserved ? barHeight : 0, alignment: .bottom)
-                        // Not tappable while it slides away: a tap then switched tabs under an open chat.
-                        .allowsHitTesting(!model.tabBarHidden)
-                        .accessibilityHidden(model.tabBarHidden)
-                    pages
-                        .safeAreaInset(edge: .bottom, spacing: 0) { bar }
-                        // Lists on every page (roots and the pages pushed over them) do not pick up the bar's
-                        // inset on this iOS (their last rows ended under the bar), so their scroll content gets
-                        // the bar's height plus a breath of room. Inside a chat the bar is hidden and this is 0;
-                        // the thread measures its own margin against the composer.
-                        .contentMargins(.bottom, model.tabBarReserved ? barHeight + 16 : 0, for: .scrollContent)
+                    NonDuoTabHost(
+                        tabs: tabs,
+                        compose: { compose() },
+                        composeFull: { composeFull() },
+                        voice: { voiceChat($0) },
+                        content: content(for:)
+                    )
                 }
             }
-            .onChange(of: vertical, initial: true) { _, v in model.tabBarVertical = v }
+            .onChange(of: vertical, initial: true) { _, v in
+                if model.tabBarVertical != v { model.tabBarVertical = v }
+            }
             .onChange(of: isDuoLive, initial: true) { _, now in
                 if now {
                     if !DuoState.shared.isDuo { DuoState.shared.isDuo = true }
@@ -392,8 +352,11 @@ struct MainTabView: View {
         .task { VoiceCoordinator.shared.observeReplies() }
         // The back swipe's progress reaches the bar through FullScreenPop; the finish animates
         // over what is left of the transition, the scrub itself does not animate.
+        // On the Duo, UIKit's stock TabView and vertical navigation bar own the pop transition,
+        // so we skip mutating `model.popProgress` inside a `disablesAnimations` transaction.
         .onAppear {
             FullScreenPop.onProgress = { fraction, ended, duration in
+                guard !model.isDuo else { return }
                 if ended {
                     Perf.stamp("pop: progress ended fraction=\(fraction) over \(duration)")
                     withAnimation(.easeOut(duration: duration)) { model.popProgress = fraction }
@@ -410,7 +373,6 @@ struct MainTabView: View {
                 }
             }
         }
-        .onChange(of: model.tabBarHidden) { _, h in Perf.stamp("pop: tabBarHidden=\(h)") }
         .onChange(of: tabs) { _, now in
             // The selected tab was removed from the layout: fall back to Chats instead of a blank pane.
             if !now.contains(model.selectedTab) { model.selectedTab = .chats }
@@ -441,6 +403,77 @@ struct MainTabView: View {
         case .projects: NavigationStack { ProjectsView().tabRoot(.projects) }
         case .status: NavigationStack { StatusView().tabRoot(.status) }
         }
+    }
+}
+
+/// Non-Duo iPhone and iPad tab host: keeps `VoryTabBar`, `MorphBarHost`, and `TabPageAccessibility`
+/// unchanged while isolating `model.tabBarHidden` / `model.popProgress` / `model.tabBarReserved`
+/// observations from `MainTabView` and `DuoTabView`.
+private struct NonDuoTabHost<Content: View>: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.windowGeometry) private var windowGeometry
+    var tabs: [AppModel.AppTab]
+    var compose: () -> Void
+    var composeFull: () -> Void
+    var voice: (String?) -> Void
+    @ViewBuilder var content: (AppModel.AppTab) -> Content
+
+    var body: some View {
+        let barHeight = VoryTabBar.reservedHeight(in: windowGeometry)
+        let hiddenFraction: CGFloat = model.tabBarHidden ? max(0, 1 - model.popProgress) : 0
+        let pages = ZStack {
+            // Every page stays alive (its navigation stack, scroll position, drafts); only the
+            // selected one is visible and touchable, which is what the system TabView does too.
+            ForEach(tabs, id: \.self) { tab in
+                content(tab)
+                    .opacity(model.selectedTab == tab ? 1 : 0)
+                    // The morph prototype's "cut" variant: the page swap is not animated. Only
+                    // the swap: unscoped, this took the animation out of every change inside
+                    // every page, and a page's own moves (a pinned chat going up, #372) jumped.
+                    .transaction(value: model.selectedTab) { if MorphTopBar.cutsPages { $0.animation = nil } }
+                    .allowsHitTesting(model.selectedTab == tab)
+                    .accessibilityHidden(model.selectedTab != tab)
+                    // A hidden page's faces hold still: at opacity 0 they kept their
+                    // timelines running (the Bots grid's fourteen behind the Chats list).
+                    .environment(\.botsLive, model.selectedTab == tab)
+            }
+        }
+        #if os(iOS)
+        // A hidden page's navigation and split controllers stay mounted at opacity 0, and the hiding above stops at
+        // their edge: their bars, search fields, banners and pushed pages stayed in the accessibility tree (#792).
+        .background {
+            TabPageAccessibility.Host(selected: model.selectedTab, tabs: tabs, wide: model.wideLayout)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        #endif
+        // The morph prototype's top controls, over every page and outside the stacks.
+        .overlay(alignment: .top) { if MorphTopBar.active(model) { MorphBarHost() } }
+        // Reserves the bar's height so lists end before it; the bar itself is hidden (slid off the
+        // bottom edge) inside a chat and the setup wizard, and the pages then use the full height.
+        let bar = VoryTabBar(tabs: tabs, compose: compose, composeFull: composeFull, voice: voice)
+            // Hidden for an open chat, the bar comes back by the back swipe's progress (the
+            // finger scrubs it, a cancelled swipe sends it out again); the button Back and
+            // the push keep the snappy slide below.
+            .offset(y: 140 * hiddenFraction)
+            .opacity(1 - hiddenFraction)
+            // The slide and fade animate; the reserved size below does not. Animating the
+            // safe-area inset while a chat opened made its thread bounce up and down. The
+            // size comes back only after a popped chat has gone (`tabBarReserved`).
+            .animation(.snappy(duration: 0.3), value: model.tabBarHidden)
+            .frame(height: model.tabBarReserved ? barHeight : 0, alignment: .bottom)
+            // Not tappable while it slides away: a tap then switched tabs under an open chat.
+            .allowsHitTesting(!model.tabBarHidden)
+            .accessibilityHidden(model.tabBarHidden)
+        pages
+            .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+            // Lists on every page (roots and the pages pushed over them) do not pick up the bar's
+            // inset on this iOS (their last rows ended under the bar), so their scroll content gets
+            // the bar's height plus a breath of room. Inside a chat the bar is hidden and this is 0;
+            // the thread measures its own margin against the composer.
+            .contentMargins(.bottom, model.tabBarReserved ? barHeight + 16 : 0, for: .scrollContent)
+            .onChange(of: model.tabBarHidden) { _, h in Perf.stamp("pop: tabBarHidden=\(h)") }
     }
 }
 
@@ -1367,6 +1400,7 @@ enum StripItemsFinder {
                   !StripItemsFinder.isMuted(view),
                   !(view is StripItemsReadoutView),
                   !(view is DuoStripImageProbe.ReadoutView),
+                  !(view is PopProbe.ReadoutView),
                   visitedObjects.insert(oid).inserted else { return 0 }
 
             viewsWalked += 1
@@ -1463,6 +1497,105 @@ enum StripItemsFinder {
     struct Readout: UIViewRepresentable {
         func makeUIView(context: Context) -> StripItemsReadoutView { StripItemsReadoutView() }
         func updateUIView(_ uiView: StripItemsReadoutView, context: Context) {}
+    }
+}
+
+/// DEBUG-only readout (`-vory-pop-probe`) reporting the interactive-pop state of the `UINavigationController`
+/// holding the open chat through an invisible 1 pt element (`debug.popprobe`) whose `accessibilityLabel` computes
+/// the snapshot on demand. Excluded from Release builds (`relgrep` verifies zero hits).
+@MainActor enum PopProbe {
+    nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-pop-probe")
+    private static weak var lastEnablerNav: UINavigationController?
+
+    static func recordEnablerNav(_ nav: UINavigationController?, force: Bool = false) {
+        guard isOn || force else { return }
+        lastEnablerNav = nav
+    }
+
+    static func readout(in window: UIWindow) -> String {
+        guard let nav = findChatNav(in: window) else {
+            let enablerID = lastEnablerNav.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+            return "nav=none enablerID=\(enablerID)"
+        }
+        let vcCount = nav.viewControllers.count
+        let top = nav.topViewController
+        let hidesBack = top.map { $0.navigationItem.hidesBackButton ? "true" : "false" } ?? "nil"
+        let barHidden = nav.isNavigationBarHidden ? "true" : "false"
+        let edge = nav.interactivePopGestureRecognizer
+        let edgeEnabled = edge.map { $0.isEnabled ? "true" : "false" } ?? "nil"
+        let edgeDelegateType: String
+        let isFullScreenPop: Bool
+        if let del = edge?.delegate {
+            edgeDelegateType = String(describing: type(of: del))
+            isFullScreenPop = del is FullScreenPop
+        } else {
+            edgeDelegateType = "nil"
+            isFullScreenPop = false
+        }
+        let contentExists: Bool
+        let contentEnabled: String
+        if #available(iOS 26.0, *), let content = nav.interactiveContentPopGestureRecognizer {
+            contentExists = true
+            contentEnabled = content.isEnabled ? "true" : "false"
+        } else {
+            contentExists = false
+            contentEnabled = "nil"
+        }
+        let hasFullScreenPan = nav.view.gestureRecognizers?.contains { $0.name == "vory.fullScreenPop" } == true
+        let navOID = ObjectIdentifier(nav)
+        let enablerOID = lastEnablerNav.map(ObjectIdentifier.init)
+        let sameNav = enablerOID == navOID
+        return "vcCount=\(vcCount) hidesBack=\(hidesBack) barHidden=\(barHidden) edgeEnabled=\(edgeEnabled) edgeDelegate=\(edgeDelegateType) isFullScreenPop=\(isFullScreenPop) contentPop=exists:\(contentExists),enabled:\(contentEnabled) hasFullScreenPan=\(hasFullScreenPan) sameNav=\(sameNav) navID=\(navOID) enablerID=\(enablerOID.map(String.init(describing:)) ?? "nil")"
+    }
+
+    private static func findChatNav(in window: UIWindow) -> UINavigationController? {
+        guard let root = window.rootViewController else { return MorphState.shared.chatsNav }
+        var candidates: [UINavigationController] = []
+        func collect(_ vc: UIViewController, depth: Int) {
+            guard depth < 32 else { return }
+            if let nav = vc as? UINavigationController {
+                if nav.viewIfLoaded?.window === window,
+                   nav.view.isHidden == false,
+                   nav.view.alpha > 0.01 {
+                    candidates.append(nav)
+                }
+            }
+            if let tbc = vc as? UITabBarController, let selected = tbc.selectedViewController {
+                collect(selected, depth: depth + 1)
+                return
+            }
+            for child in vc.children {
+                collect(child, depth: depth + 1)
+            }
+        }
+        collect(root, depth: 0)
+        if let pushed = candidates.last(where: { $0.viewControllers.count > 1 }) {
+            return pushed
+        }
+        if let chatsNav = MorphState.shared.chatsNav, candidates.contains(where: { $0 === chatsNav }) {
+            return chatsNav
+        }
+        return candidates.last ?? MorphState.shared.chatsNav
+    }
+
+    final class ReadoutView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.popprobe" } set {} }
+        override var accessibilityLabel: String? {
+            get { window.map { PopProbe.readout(in: $0) } ?? "nav=no-window" }
+            set {}
+        }
+    }
+
+    struct Readout: UIViewRepresentable {
+        func makeUIView(context: Context) -> ReadoutView { ReadoutView() }
+        func updateUIView(_ uiView: ReadoutView, context: Context) {}
     }
 }
 #endif

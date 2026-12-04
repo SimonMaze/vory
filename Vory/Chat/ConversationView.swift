@@ -150,46 +150,7 @@ struct ConversationView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { paneMinX = $0; paneMeasured = true }
                     #endif
                     .handsOff(chat)
-                    #if os(iOS)
-                    // On the iPhone Duo in every pose (`model.isDuo`):
-                    // - Closed and open on its side/book (`model.tabBarVertical`): stock vertical bar items carry Back
-                    //   (per `VerticalChatBar.showsBack`) and More in UIKit's side strip while `ChatHeader.messagesSide`
-                    //   draws the bot face + name at top-left.
-                    // - Open upright (`duoUpright`): stock horizontal navigation bar carries Back, compact `DuoChatPrincipalHeader`
-                    //   in `.principal`, and More, while hiding the stock bottom tab bar.
-                    // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before.
-                    .navigationTitle(model.isDuo ? "" : (pageShown ? chat.title : model.selectedTab.title))
-                    .navigationBarBackButtonHidden(model.isDuo)
-                    .toolbar(model.isDuo ? .visible : .hidden, for: .navigationBar)
-                    .toolbar(model.isDuo && !wide ? .hidden : .visible, for: .tabBar)
-                    .toolbar {
-                        if model.isDuo {
-                            if duoUpright || VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
-                                ToolbarItem(placement: .topBarLeading) {
-                                    Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
-                                        .accessibilityLabel("Back")
-                                        .accessibilityIdentifier("chat.back")
-                                }
-                            }
-                            if duoUpright {
-                                ToolbarItem(placement: .principal) {
-                                    DuoChatPrincipalHeader(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
-                                }
-                            }
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Menu {
-                                    ChatMenuItems(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true },
-                                                  onContext: { showContext = true }, onNewChat: { Task { await newChat() } },
-                                                  onClose: { model.runtime?.closeChat(chat); dismiss() })
-                                } label: {
-                                    Label("Chat options", systemImage: "ellipsis")
-                                }
-                                .accessibilityLabel("Chat options")
-                                .accessibilityIdentifier("chat.more")
-                            }
-                        }
-                    }
-                    #else
+                    #if !os(iOS)
                     .navigationTitle(pageShown ? chat.title : model.selectedTab.title)
                     .toolbar(.hidden, for: .navigationBar)
                     #endif
@@ -280,6 +241,47 @@ struct ConversationView: View {
                 ProgressView("Opening…")
             }
         }
+        #if os(iOS)
+        // On the iPhone Duo in every pose (`model.isDuo`), declare the navigation bar, tab bar visibility,
+        // and stock toolbar items on the outer destination view (outside `if let chat`) with matching
+        // `DuoStripItemID` identifiers and `.duoAxisVerticalPreferred(model.tabBarVertical)`.
+        // On single-column Duo poses (`!wide`: closed Duo and open Duo upright), keep UIKit's own system
+        // back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
+        // owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
+        // On wide Duo (`wide`, inside `ChatDetailStack` which hides the system back button beside the list),
+        // only provide a `.topBarLeading` Back item when the sidebar is hidden (`VerticalChatBar.showsBack`).
+        // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before.
+        .navigationTitle(model.isDuo ? "" : (pageShown ? (chat?.title ?? route.title ?? "") : model.selectedTab.title))
+        .toolbar(model.isDuo ? .visible : .hidden, for: .navigationBar)
+        .toolbar(model.isDuo && !wide ? .hidden : .visible, for: .tabBar)
+        .toolbar {
+            if model.isDuo {
+                if wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
+                    ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
+                        Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
+                            .accessibilityLabel("Back")
+                            .accessibilityIdentifier("chat.back")
+                    }
+                    .duoAxisVerticalPreferred(model.tabBarVertical)
+                }
+                if duoUpright, let chat {
+                    ToolbarItem(placement: .principal) {
+                        DuoChatPrincipalHeader(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
+                    }
+                }
+                ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                    DuoMoreToolbarButton(disabled: chat == nil) {
+                        if let chat {
+                            ChatMenuItems(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true },
+                                          onContext: { showContext = true }, onNewChat: { Task { await newChat() } },
+                                          onClose: { model.runtime?.closeChat(chat); dismiss() })
+                        }
+                    }
+                }
+                .duoAxisVerticalPreferred(model.tabBarVertical)
+            }
+        }
+        #endif
         // Like Messages: inside a conversation the composer owns the bottom edge.
         .hidesTabBar()
         // The navigation bar is hidden, which switches off UIKit's edge-swipe back; put it back.
@@ -1330,12 +1332,71 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ c: Controller, context: Context) { c.enable() }
 
+    private static var duoStockBackKey: UInt8 = 0
+
+    static func apply(to nav: UINavigationController) {
+        // On the Duo (stock TabView + stock visible navigation bar), UIKit owns its own system back button,
+        // interactivePopGestureRecognizer (edge swipe), and interactiveContentPopGestureRecognizer (iOS 26+
+        // content swipe) natively. Leaving edge.delegate and nav.view untouched preserves stock interactive
+        // pop and bar morphing. Ensure each stack item carries a stock back button label so VoiceOver and
+        // XCUITest announce "Chats" / "Back" instead of "" on the icon-only strip button.
+        // Non-Duo iPhones and iPad keep FullScreenPop unchanged.
+        if DuoState.shared.isDuo || nav.tabBarController != nil {
+            ensureStockBackLabel(on: nav)
+            return
+        }
+        FullScreenPop.install(on: nav)
+    }
+
+    /// Gives UIKit's stock Back button on Duo navigation stacks a non-empty spoken label without custom
+    /// drawing or replacing the system back button.
+    ///
+    /// On the closed Duo's vertical side strip, root pages use `.pageHeading` (`.toolbar(removing: .title)`)
+    /// and UIKit renders the stock back button as a 38x38 chevron-only circle whose own `accessibilityLabel`
+    /// is empty (`""`) in both `VoiceOverOracle` and XCUITest's `XCUIElementSnapshot`. Configuring each stack
+    /// controller's stock `navigationItem.backBarButtonItem` (with `title`, `accessibilityLabel`, and UIKit's
+    /// stock `"BackButton"` identifier) plus `backButtonTitle` and `.minimal` display mode keeps the stock
+    /// chevron-only rendering, bar morphing, and interactive swipe-back intact while exposing the spoken label.
+    static func ensureStockBackLabel(on nav: UINavigationController) {
+        for vc in nav.viewControllers {
+            let item = vc.navigationItem
+            if let existing = item.backBarButtonItem,
+               objc_getAssociatedObject(existing, &duoStockBackKey) == nil {
+                continue
+            }
+            let rawTitle = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = rawTitle.isEmpty ? "Back" : rawTitle
+            if item.backButtonTitle != label {
+                item.backButtonTitle = label
+            }
+            if item.backButtonDisplayMode != .minimal {
+                item.backButtonDisplayMode = .minimal
+            }
+            if let existing = item.backBarButtonItem {
+                if existing.title != label { existing.title = label }
+                if existing.accessibilityLabel != label { existing.accessibilityLabel = label }
+                if existing.accessibilityIdentifier != "BackButton" { existing.accessibilityIdentifier = "BackButton" }
+            } else {
+                let back = UIBarButtonItem(title: label, style: .plain, target: nil, action: nil)
+                back.accessibilityLabel = label
+                back.accessibilityIdentifier = "BackButton"
+                objc_setAssociatedObject(back, &duoStockBackKey, NSNumber(value: true), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                item.backBarButtonItem = back
+            }
+        }
+    }
+
     final class Controller: UIViewController {
         override func didMove(toParent parent: UIViewController?) { super.didMove(toParent: parent); enable() }
+        override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); enable() }
         override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); enable() }
         func enable() {
-            guard let nav = navigationController ?? parent?.navigationController else { return }
-            FullScreenPop.install(on: nav)
+            let nav = navigationController ?? parent?.navigationController
+            #if DEBUG
+            if parent != nil || nav != nil { PopProbe.recordEnablerNav(nav) }
+            #endif
+            guard let nav else { return }
+            InteractivePopEnabler.apply(to: nav)
         }
     }
 }

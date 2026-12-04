@@ -285,7 +285,7 @@ struct ChatListView: View {
             // path here made every path change re-run the whole list.
             .onChange(of: model.chatsPathOpen, initial: true) { was, open in
                 // Collapsed to one column, the list is back in front with nothing open beside it.
-                if !open { selectedID = nil }
+                if !open, selectedID != nil { selectedID = nil }
                 // A chat composed from another tab closes back onto that tab, not onto this list.
                 if was, !open { returnFromCompose() }
             }
@@ -323,18 +323,16 @@ struct ChatListView: View {
                     //   then Apple's stock TabView at the foot.
                     // - Chats horizontal top right: Filter (trailing, horizontalOnly), where Search was in the probe.
                     if #available(iOS 27.1, *), model.tabBarVertical, detailPath == nil {
-                        ToolbarItem(placement: .topBarPinnedTrailing) {
-                            Button { searchPresented = true } label: { Label("Search", systemImage: "magnifyingglass") }
-                                .accessibilityLabel("Search")
-                                .accessibilityIdentifier("chats.search")
+                        ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
+                            DuoSearchToolbarButton { searchPresented = true }
                         }
                         .axisBehavior(.verticalPreferred)
                     }
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
                         DuoProfileMenuButton()
                     }
                     .duoAxisVerticalPreferred(model.tabBarVertical && detailPath == nil)
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(id: DuoStripItemID.chatsFilter, placement: .topBarTrailing) {
                         Menu { viewSortRow; viewFilterRow } label: {
                             Label(filtering ? "Filters (on)" : "Filter",
                                   systemImage: filtering || prefs.sortKey != "recent"
@@ -347,7 +345,7 @@ struct ChatListView: View {
                     }
                     .duoAxisHorizontalOnly(true)
                     if detailPath == nil {
-                        ToolbarItem(placement: .topBarTrailing) {
+                        ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
                             DuoComposeToolbarButton()
                         }
                         .duoAxisVerticalPreferred(model.tabBarVertical)

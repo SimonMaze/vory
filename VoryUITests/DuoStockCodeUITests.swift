@@ -35,6 +35,17 @@ final class DuoStockCodeUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    /// Stock UIKit Back button on the Duo (`accessibilityIdentifier == "BackButton"`).
+    private var stockChatBack: XCUIElement {
+        app.buttons.matching(identifier: "BackButton").firstMatch
+    }
+
+    /// Valid VoiceOver / accessibility label for UIKit's stock Back button pushed over Chats.
+    private func isStockBackLabel(_ label: String) -> Bool {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed == "Back" || trimmed == "Chats"
+    }
+
     private func elementText(_ id: String) -> String? {
         let el = byID(id)
         guard el.exists else { return nil }
@@ -207,17 +218,35 @@ final class DuoStockCodeUITests: XCTestCase {
         return "text=(\(tvDesc)) pill=(\(pillDesc)) kb=\(app.keyboards.count) ov=\(keyboardOverlap() ?? -1)"
     }
 
-    private func assertBarVoiceOverOrder(stage: String) throws {
+    private func assertBarVoiceOverOrder(stage: String, strip: (minX: CGFloat, maxX: CGFloat)? = nil, backFrame: CGRect? = nil) throws {
         let stops = try XCTUnwrap(voiceOverStops(), "no VoiceOver oracle (-vory-ax-oracle)")
-        let backIndices = stops.indices.filter { stops[$0].label == "Back" }
+        let backIndices: [Int]
+        if let strip {
+            let inStrip: (CGRect) -> Bool = { $0.midX >= strip.minX - 2 && $0.midX <= strip.maxX + 2 }
+            backIndices = stops.indices.filter { idx in
+                let stop = stops[idx]
+                return inStrip(stop.frame) && (isStockBackLabel(stop.label) || (backFrame.map { nearFrame(stop.frame, $0) } ?? false))
+            }
+        } else {
+            backIndices = stops.indices.filter { stops[$0].label == "Back" }
+        }
         let infoIndices = stops.indices.filter { stops[$0].label.hasPrefix("Chat info:") }
         let moreIndices = stops.indices.filter { stops[$0].label == "Chat options" }
-        print("DUOSTOCK_CODE AX \(stage) | total=\(stops.count) backs=\(backIndices) infos=\(infoIndices) mores=\(moreIndices)")
+        print("DUOSTOCK_CODE AX \(stage) | total=\(stops.count) backs=\(backIndices) infos=\(infoIndices) mores=\(moreIndices) backLabel='\(backIndices.first.map { stops[$0].label } ?? "")'")
         XCTAssertEqual(backIndices.count, 1, "\(stage): expected Back reachable exactly once in VoiceOver order, got \(backIndices)")
         XCTAssertEqual(moreIndices.count, 1, "\(stage): expected Chat options reachable exactly once in VoiceOver order, got \(moreIndices)")
         let b = try XCTUnwrap(backIndices.first, "\(stage): Back missing from VoiceOver stops")
         let m = try XCTUnwrap(moreIndices.first, "\(stage): Chat options missing from VoiceOver stops")
-        XCTAssertEqual(stops[b].label, "Back", "\(stage): VoiceOver label for Back")
+        if strip != nil {
+            XCTAssertTrue(isStockBackLabel(stops[b].label), "\(stage): VoiceOver label for stock Back must be 'Back' or 'Chats', got '\(stops[b].label)'")
+            let xcBackLabel = stockChatBack.label
+            XCTAssertFalse(xcBackLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           "\(stage): XCUITest BackButton.label must be non-empty")
+            XCTAssertTrue(isStockBackLabel(xcBackLabel),
+                          "\(stage): XCUITest BackButton.label must be 'Back' or 'Chats', got '\(xcBackLabel)'")
+        } else {
+            XCTAssertEqual(stops[b].label, "Back", "\(stage): VoiceOver label for Back")
+        }
         XCTAssertEqual(stops[m].label, "Chat options", "\(stage): VoiceOver label for More")
         XCTAssertLessThan(b, m, "\(stage): VoiceOver must read Back (\(b)) before Chat options (\(m))")
         XCTAssertGreaterThanOrEqual(infoIndices.count, 1, "\(stage): Chat info missing from VoiceOver stops")
@@ -227,17 +256,28 @@ final class DuoStockCodeUITests: XCTestCase {
         let rawUIKit = byID("debug.stripitems").exists ? ((byID("debug.stripitems").value as? String) ?? "none: nil value") : "missing"
         print("DUOSTOCK_CODE UIKIT \(stage) | \(rawUIKit.replacingOccurrences(of: "\n", with: " / "))")
         let uikitLines = (rawUIKit.hasPrefix("none") || rawUIKit == "missing") ? [] : rawUIKit.split(separator: "\n").map(String.init)
-        XCTAssertEqual(uikitLines.filter { $0.contains("|chat.back|") || $0.hasPrefix("Back|") }.count, 1, "\(stage): expected 1 UIKit Back item in strip, got \(rawUIKit)")
+        XCTAssertEqual(
+            uikitLines.filter { $0.contains("|BackButton|") || $0.hasPrefix("Back|") || $0.hasPrefix("Chats|") }.count,
+            1,
+            "\(stage): expected 1 UIKit stock BackButton item in strip, got \(rawUIKit)"
+        )
+        XCTAssertEqual(uikitLines.filter { $0.contains("|chat.back|") }.count, 0, "\(stage): custom chat.back must be absent on closed Duo, got \(rawUIKit)")
         XCTAssertEqual(uikitLines.filter { $0.contains("|chat.more|") || $0.hasPrefix("Chat options|") }.count, 1, "\(stage): expected 1 UIKit More item in strip, got \(rawUIKit)")
 
         let buttons = stripButtons(stripRange: strip, windowWidth: windowWidth)
-        let backs = buttons.filter { $0.id == "chat.back" || $0.label == "Back" }
+        let backs = buttons.filter { $0.id == "BackButton" }
+        let customBacks = buttons.filter { $0.id == "chat.back" }
         let mores = buttons.filter { $0.id == "chat.more" || $0.label == "Chat options" }
         print("DUOSTOCK_CODE BTN \(stage) | backs=\(backs.count) mores=\(mores.count) total=\(buttons.count)")
-        XCTAssertEqual(backs.count, 1, "\(stage): expected exactly 1 Back button in strip, got \(backs)")
+        XCTAssertEqual(backs.count, 1, "\(stage): expected exactly 1 stock BackButton in strip, got \(backs)")
+        XCTAssertTrue(customBacks.isEmpty, "\(stage): custom chat.back must be absent in strip, got \(customBacks)")
         XCTAssertEqual(mores.count, 1, "\(stage): expected exactly 1 More button in strip, got \(mores)")
         if let b = backs.first, let m = mores.first {
-            XCTAssertEqual(b.label, "Back", "\(stage): VoiceOver label for Back")
+            XCTAssertFalse(b.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(stage): XCUITest snapshot BackButton.label must be non-empty")
+            XCTAssertTrue(isStockBackLabel(b.label), "\(stage): VoiceOver label for stock Back must be 'Back' or 'Chats', got '\(b.label)'")
+            let xcBackLabel = stockChatBack.label
+            XCTAssertFalse(xcBackLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(stage): XCUITest BackButton.label must be non-empty")
+            XCTAssertTrue(isStockBackLabel(xcBackLabel), "\(stage): XCUITest BackButton.label must be 'Back' or 'Chats', got '\(xcBackLabel)'")
             XCTAssertEqual(m.label, "Chat options", "\(stage): VoiceOver label for More")
             XCTAssertLessThanOrEqual(b.frame.maxY, m.frame.minY, "\(stage): Back \(formatRect(b.frame)) must stand above More \(formatRect(m.frame))")
         }
@@ -262,21 +302,23 @@ final class DuoStockCodeUITests: XCTestCase {
             try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
         }
 
-        // Before opening a chat: neither chat.back nor chat.more should exist.
+        // Before opening a chat: neither BackButton, chat.back nor chat.more should exist.
+        XCTAssertFalse(stockChatBack.exists, "stock BackButton must be absent on Chats list")
         XCTAssertFalse(byID("chat.back").exists, "chat.back must be absent on Chats list")
         XCTAssertFalse(byID("chat.more").exists, "chat.more must be absent on Chats list")
 
         row.tap()
         let pill = byID("chat.titlePill")
         XCTAssertTrue(pill.waitForExistence(timeout: 20), "Custom top chat header missing")
-        XCTAssertTrue(byID("chat.back").waitForExistence(timeout: 10), "Stock chat.back missing")
+        XCTAssertTrue(stockChatBack.waitForExistence(timeout: 10), "Stock UIKit BackButton missing")
+        XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use UIKit's stock BackButton, not custom chat.back")
         XCTAssertTrue(byID("chat.more").waitForExistence(timeout: 10), "Stock chat.more missing")
         pause(1.5)
 
         // State 1: keyboard down.
         XCTAssertLessThanOrEqual(pill.frame.maxX, strip.minX + 1, "Custom chat.titlePill must stay clear of the strip")
         assertClosedStripOnceEach(stage: "closed-kbdown-\(look)", strip: strip, windowWidth: winFrame.width)
-        try assertBarVoiceOverOrder(stage: "closed-kbdown-\(look)")
+        try assertBarVoiceOverOrder(stage: "closed-kbdown-\(look)", strip: strip, backFrame: stockChatBack.frame)
         attachStill("duostock-code-closed-kbdown-\(look)")
 
         // State 2: keyboard up.
@@ -317,12 +359,14 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertTrue(renameField.waitForNonExistence(timeout: 5), "Rename chat sheet did not dismiss")
         pause(0.8)
 
-        // Exercise stock Back button -> returns to Chats list, chat items gone.
-        let back = byID("chat.back")
-        XCTAssertTrue(back.isHittable, "chat.back must be hittable")
+        // Exercise stock UIKit BackButton -> returns to Chats list, chat items gone.
+        let back = stockChatBack
+        XCTAssertTrue(back.isHittable, "stock BackButton must be hittable")
         back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 10), "Stock BackButton did not dismiss chat")
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Stock Back did not pop to Chats list")
         pause(0.8)
+        XCTAssertFalse(stockChatBack.exists, "stock BackButton must be absent after popping to list")
         XCTAssertFalse(byID("chat.back").exists, "chat.back must be absent after popping to list")
         XCTAssertFalse(byID("chat.more").exists, "chat.more must be absent after popping to list")
     }
@@ -389,9 +433,8 @@ final class DuoStockCodeUITests: XCTestCase {
         XCTAssertFalse(byID("geometry.regions").exists, "DEBUG geometry.regions readout must be absent during audit")
 
         row.tap()
-        let back = byID("chat.back"), more = byID("chat.more"), pill = byID("chat.titlePill")
+        let more = byID("chat.more"), pill = byID("chat.titlePill")
         XCTAssertTrue(pill.waitForExistence(timeout: 20), "chat.titlePill missing")
-        XCTAssertTrue(back.waitForExistence(timeout: 10), "chat.back missing")
         XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing")
         guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
             try voidAndSkip("no debug.stripitems readout (-vory-strip-finder)")
@@ -401,6 +444,11 @@ final class DuoStockCodeUITests: XCTestCase {
         let winFrame = app.windows.firstMatch.frame
         let uikitItems = readUIKitStripItems(stage: "audit-\(look)").items
         let deviceTag = uikitItems.isEmpty ? "17pro" : "duo"
+        let back = deviceTag == "duo" ? stockChatBack : byID("chat.back")
+        XCTAssertTrue(back.waitForExistence(timeout: 10), deviceTag == "duo" ? "stock BackButton missing" : "chat.back missing")
+        if deviceTag == "duo" {
+            XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use stock BackButton, not custom chat.back")
+        }
         print("DUOSTOCK_CODE AUDIT-POSE \(deviceTag)-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) uikitItems=\(uikitItems.count) geometryProbe=off")
         attachStill("duostock-code-audit-\(deviceTag)-\(look)")
 
@@ -419,7 +467,7 @@ final class DuoStockCodeUITests: XCTestCase {
                 return (winFrame.minX, maxX)
             }
         }()
-        let addedIDs: Set<String> = ["chat.back", "chat.more", "debug.liveactivity.count"]
+        let addedIDs: Set<String> = ["BackButton", "chat.back", "chat.more", "debug.liveactivity.count"]
         let buttonTypes: Set<XCUIElement.ElementType> = [.button, .menuButton, .popUpButton]
 
         func isTouchedElement(id: String, label: String, frame: CGRect?, type: XCUIElement.ElementType?) -> Bool {
@@ -467,10 +515,10 @@ final class DuoStockCodeUITests: XCTestCase {
     }
 
     private func isBack(id: String, label: String) -> Bool {
-        if id == "chat.back" { return true }
+        if id == "chat.back" || id == "BackButton" { return true }
         let lowLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let lowID = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lowLabel == "back" || lowID == "backbutton"
+        return lowLabel == "back" || lowLabel == "chats" || lowID == "backbutton"
     }
 
     private func isMoreOrOverflow(id: String, label: String) -> Bool {
@@ -623,19 +671,34 @@ final class DuoStockCodeUITests: XCTestCase {
         // Prove both Back and More/overflow are reachable once each in the VoiceOver order (Back before More/overflow).
         let stops = try XCTUnwrap(voiceOverStops(), "no VoiceOver oracle (-vory-ax-oracle)")
         let inStrip: (CGRect) -> Bool = { $0.midX >= strip.minX - 2 && $0.midX <= strip.maxX + 2 }
+        let backFrame = snapBacks.first?.frame ?? uikitBacks.first?.frame
         let moreFrame = snapMores.first?.frame ?? uikitNonBacks.first?.frame
-        let backIndices = stops.indices.filter { stops[$0].label == "Back" }
+        let backIndices = stops.indices.filter { idx in
+            let stop = stops[idx]
+            return inStrip(stop.frame) && (isStockBackLabel(stop.label) || (backFrame.map { nearFrame(stop.frame, $0) } ?? false))
+        }
         let infoIndices = stops.indices.filter { stops[$0].label.hasPrefix("Chat info:") }
         let moreIndices = stops.indices.filter { idx in
             let stop = stops[idx]
             return inStrip(stop.frame) && (isMoreOrOverflow(id: "", label: stop.label) || (moreFrame.map { nearFrame(stop.frame, $0) } ?? false))
         }
-        print("DUOSTOCK_CODE LA-AX \(stage) | total=\(stops.count) backs=\(backIndices) infos=\(infoIndices) mores=\(moreIndices) moreLabel='\(moreIndices.first.map { stops[$0].label } ?? "")'")
+        print("DUOSTOCK_CODE LA-AX \(stage) | total=\(stops.count) backs=\(backIndices) infos=\(infoIndices) mores=\(moreIndices) backLabel='\(backIndices.first.map { stops[$0].label } ?? "")' moreLabel='\(moreIndices.first.map { stops[$0].label } ?? "")'")
         XCTAssertEqual(backIndices.count, 1, "\(stage): expected Back reachable exactly once in VoiceOver order with Live Activity and keyboard up, got \(backIndices)")
         XCTAssertEqual(moreIndices.count, 1, "\(stage): expected More/overflow reachable exactly once in VoiceOver order with Live Activity and keyboard up, got \(moreIndices)")
         let b = try XCTUnwrap(backIndices.first, "\(stage): Back missing from VoiceOver order with Live Activity and keyboard up")
         let m = try XCTUnwrap(moreIndices.first, "\(stage): More/overflow missing from VoiceOver order with Live Activity and keyboard up")
-        XCTAssertEqual(stops[b].label, "Back", "\(stage): VoiceOver label for Back")
+        XCTAssertTrue(isStockBackLabel(stops[b].label), "\(stage): VoiceOver label for stock Back must be 'Back' or 'Chats', got '\(stops[b].label)'")
+        let xcBackLabel = stockChatBack.label
+        XCTAssertFalse(xcBackLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       "\(stage): XCUITest BackButton.label must be non-empty")
+        XCTAssertTrue(isStockBackLabel(xcBackLabel),
+                      "\(stage): XCUITest BackButton.label must be 'Back' or 'Chats', got '\(xcBackLabel)'")
+        if let snapBack = snapBacks.first {
+            XCTAssertFalse(snapBack.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           "\(stage): XCUITest snapshot BackButton.label must be non-empty")
+            XCTAssertTrue(isStockBackLabel(snapBack.label),
+                          "\(stage): XCUITest snapshot BackButton.label must be 'Back' or 'Chats', got '\(snapBack.label)'")
+        }
         XCTAssertLessThan(b, m, "\(stage): VoiceOver must reach Back (\(b)) before More/overflow (\(m))")
         XCTAssertGreaterThanOrEqual(infoIndices.count, 1, "\(stage): Chat info missing from VoiceOver order with Live Activity and keyboard up")
         if stops[m].label == "Chat options" {

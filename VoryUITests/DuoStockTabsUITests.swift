@@ -56,6 +56,18 @@ final class DuoStockTabsUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    /// Stock UIKit Back button on the Duo (`accessibilityIdentifier == "BackButton"`).
+    private var stockChatBack: XCUIElement {
+        app.buttons.matching(identifier: "BackButton").firstMatch
+    }
+
+    private func assertStockBackXCUIElementLabel(_ back: XCUIElement, stage: String) {
+        let label = back.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(label.isEmpty, "\(stage): XCUITest BackButton.label must be non-empty")
+        XCTAssertTrue(label == "Back" || label == "Chats",
+                      "\(stage): XCUITest BackButton.label must be 'Back' or 'Chats', got '\(label)'")
+    }
+
     private func elementText(_ id: String) -> String? {
         let el = byID(id)
         guard el.exists else { return nil }
@@ -108,22 +120,55 @@ final class DuoStockTabsUITests: XCTestCase {
         add(fallback)
     }
 
+    private func attachTabBarCropStill(_ name: String, strip: (minX: CGFloat, maxX: CGFloat), tabFrames: [CGRect], windowFrame: CGRect) {
+        let full = XCUIScreen.main.screenshot()
+        let img = full.image
+        let validFrames = tabFrames.filter { !$0.isEmpty }
+        if let cg = img.cgImage, let first = validFrames.first {
+            let union = validFrames.dropFirst().reduce(first) { $0.union($1) }
+            let scale = img.scale > 0 ? img.scale : 1
+            let xPad: CGFloat = 12
+            let yPad: CGFloat = 14
+            let xPt = max(0, strip.minX - xPad)
+            let maxXPt = min(windowFrame.maxX, strip.maxX + xPad)
+            let yPt = max(0, union.minY - yPad)
+            let maxYPt = min(windowFrame.maxY, union.maxY + yPad)
+            let xPx = max(0, min(CGFloat(cg.width), (xPt * scale).rounded(.down)))
+            let yPx = max(0, min(CGFloat(cg.height), (yPt * scale).rounded(.down)))
+            let wPx = min(CGFloat(cg.width) - xPx, ((maxXPt - xPt) * scale).rounded(.up))
+            let hPx = min(CGFloat(cg.height) - yPx, ((maxYPt - yPt) * scale).rounded(.up))
+            let cropRect = CGRect(x: xPx, y: yPx, width: wPx, height: hPx)
+            if cropRect.width >= 20, cropRect.height >= 20, let cropped = cg.cropping(to: cropRect) {
+                let croppedImage = UIImage(cgImage: cropped, scale: scale, orientation: img.imageOrientation)
+                let shot = XCTAttachment(image: croppedImage)
+                shot.name = name
+                shot.lifetime = .keepAlways
+                add(shot)
+                return
+            }
+        }
+        let fallback = XCTAttachment(screenshot: full)
+        fallback.name = name
+        fallback.lifetime = .keepAlways
+        add(fallback)
+    }
+
     private func voidAndSkip(_ reason: String) throws -> Never {
         print("STOCKTABS_CODE VOID: \(reason)")
         throw XCTSkip("VOID: \(reason)")
     }
 
-    private func launchDemo(look: String, geometryProbe: Bool = true, stripImageProbe: Bool = false) {
+    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String = "dashboard,chats,bots,settings", geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false) {
         let env = ProcessInfo.processInfo.environment
         let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
         var args = [
             "-vory-demo",
             "-companionPromptShown", "YES",
-            "-launchTab", "chats",
+            "-launchTab", launchTab,
             "-restore.openChat", "none",
             "-colorSchemePreference", look,
-            "-tabLayout", "dashboard,chats,bots,settings",
+            "-tabLayout", tabLayout,
             "-tabLayout.homeFirstApplied", "YES",
             "-vory-strip-finder",
             "-vory-ax-oracle",
@@ -134,8 +179,51 @@ final class DuoStockTabsUITests: XCTestCase {
         if stripImageProbe {
             args.append("-vory-strip-image-probe")
         }
+        if popProbe {
+            args.append("-vory-pop-probe")
+        }
         app.launchArguments = args
         app.launch()
+    }
+
+    private func selectedStockTabTitles() -> [String] {
+        tabTitles.compactMap { entry in
+            let tab = stockTabButton(entry.title)
+            return (tab.exists && tab.isSelected) ? entry.title : nil
+        }
+    }
+
+    private func assertRootStripItemsOnceEach(stage: String, strip: (minX: CGFloat, maxX: CGFloat), windowWidth: CGFloat) {
+        let uikitItems = readUIKitStripItems(stage: stage)
+        let snapButtons = stripButtons(stripRange: strip, windowWidth: windowWidth)
+
+        let directSearch = dedupFrames(
+            snapButtons.filter { $0.id == "chats.search" || $0.label == "Search" },
+            frame: \.frame
+        )
+        let directBot = dedupFrames(
+            snapButtons.filter { $0.id == "chats.profile" || $0.label.hasPrefix("Bot:") },
+            frame: \.frame
+        )
+        let directCompose = dedupFrames(
+            snapButtons.filter { $0.id == "chats.new" || $0.label == "New Chat" },
+            frame: \.frame
+        )
+        let uikitSearch = uikitItems.filter { $0.id == "chats.search" || $0.label == "Search" }
+        let uikitBot = uikitItems.filter { $0.id == "chats.profile" || $0.label.hasPrefix("Bot:") }
+        let uikitCompose = uikitItems.filter { $0.id == "chats.new" || $0.label == "New Chat" }
+
+        print("STOCKTABS_CODE POLISH-STRIP \(stage) | snap=(search:\(directSearch.count) bot:\(directBot.count) compose:\(directCompose.count)) uikit=(search:\(uikitSearch.count) bot:\(uikitBot.count) compose:\(uikitCompose.count))")
+
+        XCTAssertEqual(directSearch.count, 1, "\(stage): Search must be present once in strip, got \(directSearch)")
+        XCTAssertEqual(directBot.count, 1, "\(stage): Bot must be present once in strip, got \(directBot)")
+        XCTAssertEqual(directCompose.count, 1, "\(stage): Compose must be present once in strip, got \(directCompose)")
+        XCTAssertEqual(uikitSearch.count, 1, "\(stage): UIKit strip Search must be present once, got \(uikitSearch)")
+        XCTAssertEqual(uikitBot.count, 1, "\(stage): UIKit strip Bot must be present once, got \(uikitBot)")
+        XCTAssertEqual(uikitCompose.count, 1, "\(stage): UIKit strip Compose must be present once, got \(uikitCompose)")
+        XCTAssertFalse(stockChatBack.exists, "\(stage): stock BackButton must be absent after returning to Chats")
+        XCTAssertFalse(byID("chat.back").exists, "\(stage): chat.back must be absent after returning to Chats")
+        XCTAssertFalse(byID("chat.more").exists, "\(stage): chat.more must be absent after returning to Chats")
     }
 
     private func parseStripRange(geometry: String, windowFrame: CGRect) -> (minX: CGFloat, maxX: CGFloat)? {
@@ -431,6 +519,15 @@ final class DuoStockTabsUITests: XCTestCase {
             XCTAssertGreaterThanOrEqual(tabEl.frame.midX, strip.minX - 2, "Stock tab '\(name)' \(formatRect(tabEl.frame)) must stand in the strip")
         }
 
+        // Dedicated light & dark tab-bar crop with Chats selected so icon sizes can be checked by eye.
+        attachTabBarCropStill(
+            "duo-stocktabs-tabbar-crop-\(look)",
+            strip: strip,
+            tabFrames: [homeTab.frame, chatsTab.frame, botsTab.frame, settingsTab.frame],
+            windowFrame: winFrame
+        )
+        print("STOCKTABS_CODE TABSET \(look) dashboard,chats,bots,settings")
+
         print("STOCKTABS_CODE CHATS-\(look) | search=\(formatRect(search.frame)) bot=\(formatRect(bot.frame))('\(bot.label)') compose=\(formatRect(compose.frame)) filter=\(formatRect(filter.frame)) tabs=\(formatRect(homeTab.frame))..\(formatRect(settingsTab.frame))")
 
         // Strip x-containment & top-to-bottom order: Search < Bot < Compose < Home tab < Chats < Bots < Settings.
@@ -464,6 +561,12 @@ final class DuoStockTabsUITests: XCTestCase {
         )
         if let searchImageEntry = stripImages.first(where: { $0.id == "chats.search" || $0.label == "Search" }) {
             XCTAssertEqual(searchImageEntry.kind, "symbol", "Strip Search control check: expected system symbol, got '\(searchImageEntry.kind)'")
+        }
+        for entry in tabTitles {
+            if let tabImage = stripImages.first(where: { $0.label == entry.title || $0.id == entry.id || $0.id == "tab.\(entry.id)" }),
+               tabImage.width > 0 || tabImage.height > 0 {
+                print(String(format: "STOCKTABS_CODE TABIMG %@ %@|%.1f,%.1f", look, entry.id, tabImage.width, tabImage.height))
+            }
         }
 
         // Filter sits at Chats page's top right (horizontal top bar, clear of strip).
@@ -558,29 +661,227 @@ final class DuoStockTabsUITests: XCTestCase {
         }
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Could not return to Chats tab")
 
-        // Open a demo chat: stock Back & More stay in strip, stock tab bar hides on push, keyboard up works, Back returns.
+        // Open a demo chat: stock UIKit BackButton & More stay in strip, stock tab bar hides on push, keyboard up works, Back returns.
         row.tap()
-        let back = byID("chat.back"), more = byID("chat.more"), pill = byID("chat.titlePill")
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "Open chat missing stock chat.back")
+        let back = stockChatBack, more = byID("chat.more"), pill = byID("chat.titlePill")
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "Open chat missing stock UIKit BackButton")
+        XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use UIKit's stock BackButton, not custom chat.back")
         XCTAssertTrue(more.waitForExistence(timeout: 10), "Open chat missing stock chat.more")
         XCTAssertTrue(pill.waitForExistence(timeout: 10), "Open chat missing chat.titlePill")
         pause(1.0)
-        XCTAssertGreaterThanOrEqual(back.frame.midX, strip.minX - 2, "chat.back must sit in strip")
+        XCTAssertGreaterThanOrEqual(back.frame.midX, strip.minX - 2, "stock BackButton must sit in strip")
         XCTAssertGreaterThanOrEqual(more.frame.midX, strip.minX - 2, "chat.more must sit in strip")
+        assertStockBackXCUIElementLabel(back, stage: "stocktabs-open-chat-\(look)")
+        XCTAssertLessThanOrEqual(back.frame.maxY, more.frame.minY, "stock BackButton must sit above chat.more")
         XCTAssertLessThanOrEqual(pill.frame.maxX, strip.minX + 1, "chat.titlePill must stay clear of strip")
         XCTAssertFalse(app.tabBars.buttons["Home"].firstMatch.isHittable, "Stock tab bar must hide while chat is pushed on closed Duo")
 
         if let field = focusComposerField(timeout: 15) {
             field.tap()
             pause(1.0)
-            XCTAssertTrue(back.exists, "chat.back must remain with keyboard up")
+            XCTAssertTrue(back.exists, "stock BackButton must remain with keyboard up")
             XCTAssertTrue(more.exists, "chat.more must remain with keyboard up")
             _ = dismissKeyboard(timeout: 8)
             pause(0.6)
         }
         back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 10), "Stock BackButton did not dismiss chat")
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Stock Back did not pop to Chats list")
         XCTAssertTrue(stockTabButton("Home").waitForExistence(timeout: 8), "Stock tab bar did not return after Back")
+
+        // Capture light & dark tab-bar crops for the remaining eight AppModel.AppTab items in 4-tab sets
+        // using Vory's existing -tabLayout launch argument (chats & settings are required by TabLayout).
+        app.terminate()
+        try captureAdditionalTabSets(look: look)
+    }
+
+    private func captureAdditionalTabSets(look: String) throws {
+        let extraSets: [(slug: String, tabs: [(id: String, title: String)])] = [
+            ("files-sessions", [("files", "Files"), ("chats", "Chats"), ("sessions", "Sessions"), ("settings", "Settings")]),
+            ("cron-kanban", [("cron", "Tasks"), ("chats", "Chats"), ("kanban", "Board"), ("settings", "Settings")]),
+            ("approvals-system", [("approvals", "Approvals"), ("chats", "Chats"), ("system", "System"), ("settings", "Settings")]),
+            ("projects-status", [("projects", "Projects"), ("chats", "Chats"), ("status", "Status"), ("settings", "Settings")]),
+        ]
+
+        for set in extraSets {
+            let ids = set.tabs.map(\.id).joined(separator: ",")
+            launchDemo(look: look, launchTab: "chats", tabLayout: ids, geometryProbe: true, stripImageProbe: true)
+
+            guard byID("geometry.window").waitForExistence(timeout: 30) else {
+                try voidAndSkip("no geometry.window readout for tabset \(ids)")
+            }
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+            guard row.waitForExistence(timeout: 30) else {
+                try voidAndSkip("no demo chat row for tabset \(ids)")
+            }
+
+            var tabElements: [(id: String, title: String, el: XCUIElement)] = []
+            for entry in set.tabs {
+                let tabEl = stockTabButton(entry.title)
+                XCTAssertTrue(tabEl.waitForExistence(timeout: 15),
+                              "Tabset \(ids) (\(look)): stock tab '\(entry.title)' missing")
+                tabElements.append((entry.id, entry.title, tabEl))
+            }
+            pause(0.8)
+
+            let winFrame = app.windows.firstMatch.frame
+            let geoText = elementText("geometry.window") ?? ""
+            guard winFrame.width < 550, let strip = parseStripRange(geometry: geoText, windowFrame: winFrame) else {
+                try voidAndSkip("not closed Duo pose for tabset \(ids) (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+            }
+
+            var frames: [CGRect] = []
+            for entry in tabElements {
+                XCTAssertTrue(entry.el.exists && entry.el.isHittable,
+                              "Tabset \(ids) (\(look)): stock tab '\(entry.title)' must be hittable")
+                let f = entry.el.frame
+                XCTAssertGreaterThanOrEqual(f.midX, strip.minX - 2,
+                                            "Tabset \(ids) (\(look)): stock tab '\(entry.title)' \(formatRect(f)) must stand in strip")
+                frames.append(f)
+            }
+            for idx in 1..<frames.count {
+                XCTAssertLessThan(frames[idx - 1].midY, frames[idx].midY,
+                                  "Tabset \(ids) (\(look)): '\(tabElements[idx - 1].title)' must stand above '\(tabElements[idx].title)'")
+            }
+
+            attachTabBarCropStill(
+                "duo-stocktabs-tabbar-crop-\(set.slug)-\(look)",
+                strip: strip,
+                tabFrames: frames,
+                windowFrame: winFrame
+            )
+            print("STOCKTABS_CODE TABSET \(look) \(ids)")
+
+            let stripImages = readStripImageKinds(stage: "tabset-\(set.slug)-\(look)").items
+            for entry in set.tabs {
+                if let tabImage = stripImages.first(where: { $0.label == entry.title || $0.id == entry.id || $0.id == "tab.\(entry.id)" }),
+                   tabImage.width > 0 || tabImage.height > 0 {
+                    print(String(format: "STOCKTABS_CODE TABIMG %@ %@|%.1f,%.1f", look, entry.id, tabImage.width, tabImage.height))
+                }
+            }
+
+            app.terminate()
+        }
+    }
+
+    // MARK: - 1b. Closed Duo Polish Checks (Build 74: Home launch stability, one-tap Bot menu, pop return)
+
+    /// Verifies Build 74's closed-Duo polish fixes in light & dark:
+    /// - Fix 2: launching with `-launchTab dashboard` (Home) lands directly on Home; reading the
+    ///   selected stock tab right after launch and again 0.8 s later returns `["Home"]` both times.
+    /// - Fix 3: a single tap (no retry) on the strip's stock-image Bot picker opens the bot menu.
+    /// - Fix 4/r6: captures full and strip-crop open-chat stills (`duo-polish-open-chat-<look>` and
+    ///   `duo-polish-open-chat-strip-crop-<look>`) so stock Back and `chat.more` can be verified
+    ///   side by side in light and dark (same still-based check used for Search & Compose in r1).
+    /// - Fix 5: after opening a chat and returning via both Back button and interactive swipe back,
+    ///   Search, Bot, and Compose are each present exactly once in the strip.
+    func testClosedDuoPolishLaunchHomeOneTapBotAndPopReturn() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(look: look, launchTab: "dashboard", geometryProbe: true, stripImageProbe: true, popProbe: true)
+        defer { app.terminate() }
+
+        // Fix 2: read the selected tab as soon as the stock tab bar appears, then again a short time later.
+        let homeTab = stockTabButton("Home")
+        guard homeTab.waitForExistence(timeout: 30) else {
+            try voidAndSkip("stock Home tab did not appear at launch")
+        }
+        let firstSelected = selectedStockTabTitles()
+        pause(0.8)
+        let secondSelected = selectedStockTabTitles()
+        print("STOCKTABS_CODE LAUNCH-TAB closed-\(look) | first=\(firstSelected) second=\(secondSelected)")
+        XCTAssertEqual(firstSelected, ["Home"], "Selected tab right after launch must be Home, got \(firstSelected)")
+        XCTAssertEqual(secondSelected, ["Home"], "Selected tab after settling must remain Home, got \(secondSelected)")
+        XCTAssertEqual(firstSelected, secondSelected, "Selected tab must not change after launch")
+
+        guard byID("geometry.window").waitForExistence(timeout: 15) else {
+            try voidAndSkip("no geometry.window readout")
+        }
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        print("STOCKTABS_CODE POSE closed-polish-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) geo '\(geoText)'")
+        guard winFrame.width < 550, let strip = parseStripRange(geometry: geoText, windowFrame: winFrame) else {
+            try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+        attachStill("duo-polish-home-launch-\(look)")
+
+        // Fix 3: one tap on the stock-image Bot picker opens the bot menu immediately (no second tap).
+        let bot = byID("chats.profile")
+        XCTAssertTrue(bot.waitForExistence(timeout: 10) && bot.isHittable, "Strip Bot picker must exist and be hittable on Home")
+        XCTAssertTrue(bot.label.hasPrefix("Bot: "), "Strip Bot picker label must start with 'Bot: ', got '\(bot.label)'")
+        bot.tap()
+        let allBotsMenuItem = app.buttons["All bots"].firstMatch
+        let allBotsSwitch = app.switches["All bots"].firstMatch
+        XCTAssertTrue(
+            allBotsMenuItem.waitForExistence(timeout: 5) || allBotsSwitch.exists,
+            "One tap on the strip Bot picker must open the bot menu"
+        )
+        attachStill("duo-polish-bot-menu-onetap-\(look)")
+        dismissMenuByTappingPage()
+
+        // Fix 5: switch to Chats, open a chat, return via Back button, and verify Search/Bot/Compose once each.
+        let chatsTab = stockTabButton("Chats")
+        XCTAssertTrue(chatsTab.waitForExistence(timeout: 5) && chatsTab.isHittable, "Stock Chats tab missing")
+        chatsTab.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+        guard row.waitForExistence(timeout: 20) else {
+            try voidAndSkip("no demo chat row on Chats tab")
+        }
+        pause(0.6)
+
+        row.tap()
+        let back = stockChatBack
+        let more = byID("chat.more")
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "stock BackButton missing in open chat")
+        XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use UIKit's stock BackButton, not custom chat.back")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing in open chat")
+        pause(0.8)
+        XCTAssertGreaterThanOrEqual(more.frame.midX, strip.minX - 2, "chat.more must sit in closed-Duo strip")
+        assertStockBackXCUIElementLabel(back, stage: "polish-open-chat-\(look)")
+        attachStill("duo-polish-open-chat-\(look)")
+        attachStripCropStill("duo-polish-open-chat-strip-crop-\(look)", strip: strip, windowFrame: winFrame)
+
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 10), "Stock BackButton did not dismiss chat")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Back button did not return to Chats list")
+        pause(0.8)
+        assertRootStripItemsOnceEach(stage: "polish-after-back-\(look)", strip: strip, windowWidth: winFrame.width)
+        attachStill("duo-polish-after-back-\(look)")
+
+        // Fix 5 (interactive swipe back): open the chat again, log POPPROBE before/after, swipe back,
+        // and verify Search/Bot/Compose once each.
+        row.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "stock BackButton missing on second chat open")
+        XCTAssertFalse(byID("chat.back").exists, "Closed Duo must use UIKit's stock BackButton on second chat open")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "chat.more missing on second chat open")
+        pause(0.8)
+
+        let popProbeEl = byID("debug.popprobe")
+        XCTAssertTrue(popProbeEl.waitForExistence(timeout: 5), "debug.popprobe missing (-vory-pop-probe)")
+        let popBefore = popProbeEl.label
+        print("STOCKTABS_CODE POPPROBE \(look) before \(popBefore)")
+
+        let win = app.windows.firstMatch
+        let edgeStart = win.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.50))
+        let swipeEnd = win.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.50))
+        edgeStart.press(forDuration: 0.05, thenDragTo: swipeEnd, withVelocity: .slow, thenHoldForDuration: 0)
+        let edgePopped = back.waitForNonExistence(timeout: 10)
+        var panPopped = false
+        if !edgePopped {
+            let panStart = win.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.50))
+            panStart.press(forDuration: 0.05, thenDragTo: swipeEnd, withVelocity: .fast, thenHoldForDuration: 0)
+            panPopped = back.waitForNonExistence(timeout: 10)
+        }
+        let popAfter = popProbeEl.exists ? popProbeEl.label : "missing"
+        print("STOCKTABS_CODE POPPROBE \(look) after \(popAfter)")
+        print("STOCKTABS_CODE SWIPE \(look) edge=\(edgePopped ? "yes" : "no") pan=\(panPopped ? "yes" : "no")")
+        if !edgePopped && !panPopped {
+            XCTFail("Interactive swipe back did not dismiss chat on closed Duo (\(look)): edge=no pan=no (BackButton still exists)")
+            attachStill("duo-polish-after-swipe-\(look)")
+            return
+        }
+        pause(0.8)
+        assertRootStripItemsOnceEach(stage: "polish-after-swipe-\(look)", strip: strip, windowWidth: winFrame.width)
+        attachStill("duo-polish-after-swipe-\(look)")
     }
 
     // MARK: - 2. Closed Duo with Real Live Activity and Keyboard Up (DEBUG count probe)
@@ -632,8 +933,8 @@ final class DuoStockTabsUITests: XCTestCase {
 
         // Open a demo chat and send a slow demo turn so a real ActivityKit Live Activity starts.
         row.tap()
-        guard byID("chat.back").waitForExistence(timeout: 20) else {
-            try voidAndSkip("chat.back did not appear after tapping demo chat")
+        guard stockChatBack.waitForExistence(timeout: 20) else {
+            try voidAndSkip("stock BackButton did not appear after tapping demo chat")
         }
         guard let field = focusComposerField(timeout: 20) else {
             try voidAndSkip("composer.text not ready to send demo turn (\(composerDiagnostics()))")
@@ -661,9 +962,9 @@ final class DuoStockTabsUITests: XCTestCase {
         print("STOCKTABS_CODE LA-ACTIVE | own=\(activeCount)")
 
         // Pop back to Chats root while the slow demo turn keeps the Live Activity running.
-        let back = byID("chat.back")
+        let back = stockChatBack
         guard back.exists && back.isHittable else {
-            try voidAndSkip("chat.back not hittable to return to Chats root")
+            try voidAndSkip("stock BackButton not hittable to return to Chats root")
         }
         back.tap()
         guard byID("chats.search").waitForExistence(timeout: 10) || row.waitForExistence(timeout: 10) else {
@@ -881,6 +1182,7 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertFalse(byID("geometry.window").exists, "DEBUG geometry.window must be absent during audit")
         XCTAssertFalse(byID("geometry.regions").exists, "DEBUG geometry.regions must be absent during audit")
         XCTAssertFalse(byID("debug.stripitems.images").exists, "DEBUG debug.stripitems.images must be absent during audit")
+        XCTAssertFalse(byID("debug.popprobe").exists, "DEBUG debug.popprobe must be absent during audit")
         guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
             try voidAndSkip("no debug.stripitems readout (-vory-strip-finder)")
         }
@@ -895,7 +1197,7 @@ final class DuoStockTabsUITests: XCTestCase {
 
         let touchedIDs: Set<String> = [
             "chats.search", "chats.profile", "chats.new", "chats.view",
-            "chat.back", "chat.more", "bots.newBot",
+            "BackButton", "chat.back", "chat.more", "bots.newBot",
             "settings.duoComposeTap", "settings.duoComposeMenu",
             "debug.liveactivity.count",
         ]
@@ -952,7 +1254,12 @@ final class DuoStockTabsUITests: XCTestCase {
 
         // Also audit an open chat.
         row.tap()
-        XCTAssertTrue(byID("chat.back").waitForExistence(timeout: 15), "chat.back missing in audit")
+        if isDuo {
+            XCTAssertTrue(stockChatBack.waitForExistence(timeout: 15), "stock BackButton missing in audit")
+            XCTAssertFalse(byID("chat.back").exists, "Closed Duo must not mount custom chat.back in audit")
+        } else {
+            XCTAssertTrue(byID("chat.back").waitForExistence(timeout: 15), "chat.back missing in audit")
+        }
         pause(1.0)
         let uikitChat = readUIKitStripItems(stage: "audit-chat-\(look)")
         attachStill("duo-stocktabs-audit-chat-\(tag)-\(look)")

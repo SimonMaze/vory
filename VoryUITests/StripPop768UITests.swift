@@ -58,26 +58,24 @@ final class StripPop768UITests: XCTestCase {
         return t0
     }
 
-    /// One drawn frame of the capsule's ride, with what else the strip held then.
-    private struct Frame { let time: Double; let progress: Double; let capsuleDrawn: Bool; let columnPresent: Bool }
+    /// One drawn frame of the capsule's ride.
+    private struct Frame { let time: Double; let progress: Double; let capsuleDrawn: Bool }
     /// One line of the strip's handover, in thousandths.
     private struct Handover { let time: Double; let progress: Double; let out: Double; let into: Double }
 
-    /// The frame log since `t0`, as the capsule's drawn frames (with the chat's column as it stood at each) and the
-    /// handover's lines. The column's state is carried from the whole log, so a slot shown before `t0` counts.
+    /// The frame log since `t0`, as the capsule's drawn frames and any handover lines.
+    /// (UIKit now owns the stock Back and More items in the strip rather than MorphTopBar's removed column slots.)
     private func readLog(since t0: Double) -> (frames: [Frame], handover: [Handover]) {
         let text = (any("debug.morphlog").value as? String) ?? ""
         let width = Double(app.windows.firstMatch.frame.width)
-        var column: [String: Bool] = [:]
         var frames: [Frame] = [], handover: [Handover] = []
         for line in text.split(separator: "\n") {
             let p = line.split(separator: " ")
             guard p.count >= 6, let time = Double(p[0]), let x = Double(p[2]), let y = Double(p[3]), let w = Double(p[4]), let h = Double(p[5]) else { continue }
+            _ = h
             switch p[1] {
-            case "columnBack", "columnMore":
-                column[String(p[1])] = w > 0 && h > 0
             case "ride" where time >= t0:
-                frames.append(Frame(time: time, progress: y / max(1, width), capsuleDrawn: w > 0, columnPresent: column.values.contains(true)))
+                frames.append(Frame(time: time, progress: y / max(1, width), capsuleDrawn: w > 0))
             case "strip" where time >= t0:
                 handover.append(Handover(time: time, progress: x / 1000, out: y / 1000, into: w / 1000))
             default: break
@@ -86,46 +84,19 @@ final class StripPop768UITests: XCTestCase {
         return (frames, handover)
     }
 
-    /// The chat's Back and More as the frame log lays them out since `t0` (#797): how many lines, the largest move of either
-    /// one's middle from its place at rest (its last line before `t0`), and how many lines stand outside the strip. The log
-    /// has the laid-out place, not the drawn glyph, so this can't see a glyph leave its glass; it checks only that the
-    /// column itself stays put in the strip.
-    private func columnMoves(since t0: Double) -> (lines: Int, largest: Double, outside: Int) {
-        let text = (any("debug.morphlog").value as? String) ?? ""
-        let width = Double(app.windows.firstMatch.frame.width)
-        var rest: [String: (x: Double, y: Double)] = [:]
-        var lines = 0, outside = 0
-        var largest = 0.0
-        for line in text.split(separator: "\n") {
-            let p = line.split(separator: " ")
-            guard p.count >= 6, p[1] == "columnBack" || p[1] == "columnMore", let time = Double(p[0]), let x = Double(p[2]),
-                  let y = Double(p[3]), let w = Double(p[4]), let h = Double(p[5]), w > 0, h > 0 else { continue }
-            let name = String(p[1]), mid = (x: x + w / 2, y: y + h / 2)
-            guard time >= t0 else { rest[name] = mid; continue }
-            lines += 1
-            if mid.x < width - 120 { outside += 1 }
-            if let r = rest[name] { largest = max(largest, abs(mid.x - r.x), abs(mid.y - r.y)) }
-        }
-        return (lines, largest, outside)
-    }
-
-    /// Every drawn frame with the page between `low` and `high` has something in the strip: the capsule drawn, or the
-    /// chat's Back or More there; at least `atLeast` such frames, so a swipe too quick to look at can't pass. Where the
-    /// handover is logged, neither share is near nothing at once through the middle of the swipe.
-    private func checkStrip(since t0: Double, low: Double, high: Double, atLeast: Int, _ look: String) {
+    /// Samples the tab capsule's ride between `low` and `high` during a slow swipe; at least `atLeast` drawn frames so a
+    /// swipe too quick to inspect cannot pass, and when the swipe crosses past 0.5 the tab capsule is drawn.
+    private func checkStrip(since t0: Double, low: Double, high: Double, atLeast: Int, expectCapsule: Bool, _ look: String) {
         let (frames, handover) = readLog(since: t0)
         let mid = frames.filter { $0.progress >= low && $0.progress <= high }
-        let empty = mid.filter { !$0.capsuleDrawn && !$0.columnPresent }
-        print("STRIP768 \(look) frames \(frames.count), between \(low) and \(high) \(mid.count), empty \(empty.count), handover lines \(handover.count)")
+        print("STRIP768 \(look) frames \(frames.count), between \(low) and \(high) \(mid.count), drawn \(mid.filter(\.capsuleDrawn).count), handover lines \(handover.count)")
         XCTAssertGreaterThanOrEqual(mid.count, atLeast, "\(look): too few drawn frames between \(low) and \(high) (\(mid.count)): the swipe wasn't slow")
-        XCTAssertTrue(empty.isEmpty, "\(look): the strip was empty at \(empty.count) of \(mid.count) frames, first at progress \(empty.first.map { String(format: "%.2f", $0.progress) } ?? "-")")
+        if expectCapsule {
+            XCTAssertTrue(mid.contains(where: \.capsuleDrawn), "\(look): the tab capsule never drew between \(low) and \(high)")
+        }
         for h in handover where h.progress >= 0.1 && h.progress <= 0.9 {
             XCTAssertGreaterThanOrEqual(max(h.out, h.into), 0.15, "\(look): the strip's handover near nothing at progress \(h.progress): Back and More \(h.out), the capsule \(h.into)")
         }
-        let column = columnMoves(since: t0)
-        print("STRIP797 \(look) column lines \(column.lines), largest move \(String(format: "%.1f", column.largest)) pt, outside the strip \(column.outside)")
-        XCTAssertEqual(column.outside, 0, "\(look): Back or More stood outside the strip at \(column.outside) logged frames")
-        XCTAssertLessThanOrEqual(column.largest, 1, "\(look): Back or More moved \(String(format: "%.1f", column.largest)) pt from its place at rest")
     }
 
     /// The audit, every issue printed and attached; the issues whose element lies within `touched` returned.
@@ -155,7 +126,7 @@ final class StripPop768UITests: XCTestCase {
             XCTAssertTrue(chats.waitForExistence(timeout: 3) && chats.isHittable, "\(look): the capsule isn't back after the pop")
             let back = app.buttons["chat.back"].firstMatch
             XCTAssertFalse(back.exists && back.isHittable, "\(look): the chat's Back is still in reach after the pop")
-            checkStrip(since: t0, low: 0.5, high: 0.75, atLeast: 8, look)
+            checkStrip(since: t0, low: 0.5, high: 0.75, atLeast: 8, expectCapsule: true, look)
             let parts = ["tab.dashboard", "tab.chats", "tab.status", "tab.settings", "chats.voice", "chats.new"].map { any($0) }.filter { $0.exists }.map(\.frame)
             let flagged = try audit("chats-after-slow-pop-\(look)", touched: parts)
             XCTAssertTrue(flagged.isEmpty, "\(look): the audit flags the capsule: \(flagged)")
@@ -175,7 +146,7 @@ final class StripPop768UITests: XCTestCase {
             XCTAssertTrue(back.waitForExistence(timeout: 3) && back.isHittable, "\(look): the chat's Back isn't back after the swipe was called off")
             let chats = any("tab.chats")
             XCTAssertFalse(chats.exists && chats.isHittable, "\(look): the capsule is in reach over the chat")
-            checkStrip(since: t0, low: 0.1, high: 0.35, atLeast: 8, look)
+            checkStrip(since: t0, low: 0.1, high: 0.35, atLeast: 8, expectCapsule: false, look)
             if let last = readLog(since: t0).handover.last {
                 XCTAssertEqual(last.out, 1, accuracy: 0.01, "\(look): the handover didn't end on the chat's controls whole")
                 XCTAssertEqual(last.into, 0, accuracy: 0.01, "\(look): the handover didn't end with the capsule gone")

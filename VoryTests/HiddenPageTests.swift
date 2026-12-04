@@ -327,36 +327,6 @@ import UIKit
         #expect(StripItemsFinder.readout(in: window, safeArea: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)) == "none")
         window.isHidden = true
     }
-
-    @Test func aMarkersFrameIsNotReadAsAControl() throws {
-        let (window, host) = try makeHost(width: 466, height: 678)
-        let page = UIView(frame: window.bounds)
-        host.view.addSubview(page)
-        let marker = UIButton(frame: CGRect(x: 394, y: 175, width: 48, height: 48))
-        marker.accessibilityLabel = "Chat options"
-        page.addSubview(marker)
-        let save = UIButton(frame: CGRect(x: 394, y: 245, width: 48, height: 48))
-        save.accessibilityLabel = "Save"
-        page.addSubview(save)
-        let strip = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
-
-        // Within 2 pt of a marker's frame: left out. Everything else in the strip: read.
-        let markerFrame = CGRect(x: 395, y: 176, width: 47, height: 47)
-        let read = StripItemsFinder.controls(in: page, window: window, safe: strip, markerFrames: [markerFrame])
-        #expect(read.map(\.label) == ["Save"])
-        #expect(StripItemsFinder.controls(in: page, window: window, safe: strip, markerFrames: []).count == 2)
-
-        // What a marker is: clear, without the shared glass (as `StripMarkerReader` makes them).
-        let clear = UIBarButtonItem(title: "More", image: nil)
-        clear.tintColor = .clear
-        clear.hidesSharedBackground = true
-        #expect(StripItemsFinder.isMarker(clear))
-        let plain = UIBarButtonItem(title: "More", image: nil)
-        #expect(!StripItemsFinder.isMarker(plain))
-        plain.tintColor = .clear
-        #expect(!StripItemsFinder.isMarker(plain), "clear alone is not a marker")
-        window.isHidden = true
-    }
     #endif
 }
 

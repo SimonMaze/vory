@@ -169,7 +169,7 @@ final class StripCrawlUITests: XCTestCase {
             toTop()
         }
 
-        // A chat: Back and More stand in the strip there (the closed column), the comparison for the rest.
+        // A chat: stock Back and More stand in the vertical side strip, matching Settings pages.
         any("tab.chats").tap()
         pause(1)
         let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND NOT (identifier BEGINSWITH 'chats.')",

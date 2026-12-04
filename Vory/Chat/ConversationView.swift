@@ -109,15 +109,12 @@ struct ConversationView: View {
     @State private var headerBottom: CGFloat = 0
     #if os(iOS)
     /// Where the chat's pane starts in the window: past the window's leading safe edge, the list stands beside the chat
-    /// (on the Duo's side), and the strip's markers have no Back (`StripMarkerReader`), as the header has none.
+    /// (on the Duo's side), so the vertical side strip carries More alone (`VerticalChatBar.showsBack`).
     @State private var paneMinX: CGFloat = 0
-    /// Whether this page is on show (between its appearing and its going): with its tab in front (`botsLive`), it's the
-    /// chat the side strip's catchers act for (`StripMarkers.side`).
-    @State private var onScreen = false
-    @Environment(\.botsLive) private var tabLive
+    @State private var paneMeasured = false
     #endif
-    /// This page's own id, for the chat on screen (`AppModel.chatAppeared`, `chatGone`) and on the Duo for its side state
-    /// (`StripMarkers.publish`): across a fold two pages can show the same chat, and each speaks only for itself.
+    /// This page's own id, for the chat on screen (`AppModel.chatAppeared`, `chatGone`): across a fold two pages can
+    /// show the same chat, and each speaks only for itself.
     @State private var pageID = UUID()
     /// The window as it is now, for the keyboard the dock moves up by (see `WindowGeometry`).
     @Environment(\.windowGeometry) private var windowGeometry
@@ -148,25 +145,37 @@ struct ConversationView: View {
                     // moved the header and the thread down; the window's own top is 0, the status in the strip): the
                     // chat lays out as with the bar hidden.
                     .ignoresSafeArea(.container, edges: model.tabBarVertical ? .top : [])
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { paneMinX = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { paneMinX = $0; paneMeasured = true }
                     #endif
                     .handsOff(chat)
                     #if os(iOS)
-                    // The Duo's side strip (#555; the system's bars vertical there, `model.tabBarVertical`): the page's own
-                    // bar shows, with no title and no system back, to carry the markers the system lays out under the
-                    // status (`StripMarkerReader`; no Back beside the list). Everywhere else hidden, as ever.
+                    // On the Duo when the system's bars are vertical (`model.tabBarVertical`, closed and on its side/book):
+                    // real stock navigation bar items (icon + title, no customView) carry Back and More (with the chat's
+                    // full menu) in the side strip, letting UIKit handle status, Live Activities, keyboard and overflow.
+                    // Everywhere else (standard iPhones, open Duo upright, iPad) the bar stays hidden as before.
                     .navigationTitle(model.tabBarVertical ? "" : (pageShown ? chat.title : model.selectedTab.title))
                     .navigationBarBackButtonHidden(model.tabBarVertical)
                     .toolbar(model.tabBarVertical ? .visible : .hidden, for: .navigationBar)
-                    // On the Duo's side and as a book, this chat for the catchers over the system's floating bar
-                    // (`SideStripCatchers`), while it's on show with its tab in front.
-                    .onChange(of: stripSide(chat), initial: true) { _, side in publishStripSide(side) }
-                    .onAppear { onScreen = true }
-                    .onDisappear { onScreen = false; publishStripSide(nil) }
-                    .background {
+                    .toolbar {
                         if model.tabBarVertical {
-                            StripMarkerReader(back: paneMinX <= windowGeometry.safeArea.leading + 1, onSide: stripSide(chat) != nil)
-                                .frame(width: 0, height: 0)
+                            if VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
+                                        .accessibilityLabel("Back")
+                                        .accessibilityIdentifier("chat.back")
+                                }
+                            }
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Menu {
+                                    ChatMenuItems(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true },
+                                                  onContext: { showContext = true }, onNewChat: { Task { await newChat() } },
+                                                  onClose: { model.runtime?.closeChat(chat); dismiss() })
+                                } label: {
+                                    Label("Chat options", systemImage: "ellipsis")
+                                }
+                                .accessibilityLabel("Chat options")
+                                .accessibilityIdentifier("chat.more")
+                            }
                         }
                     }
                     #else
@@ -239,14 +248,7 @@ struct ConversationView: View {
                     // The morph prototype's bar, drawn outside the stack, asks for the chat's actions
                     // here; only the chat the bar shows answers.
                     .onChange(of: model.chatRequest) { _, r in
-                        // On the Duo's side and as a book, the chat the catchers act for, and no other; elsewhere the
-                        // morph's.
-                        #if os(iOS)
-                        let mine = StripMarkers.shared.side.map { $0.chat == ObjectIdentifier(chat) } ?? (MorphState.shared.chat === chat)
-                        #else
-                        let mine = MorphState.shared.chat === chat
-                        #endif
-                        guard let r, mine else { return }
+                        guard let r, MorphState.shared.chat === chat else { return }
                         model.chatRequest = nil
                         switch r.kind {
                         case .back: dismiss()
@@ -378,27 +380,8 @@ struct ConversationView: View {
         #endif
     }
 
-    #if os(iOS)
-    /// On the Duo's side or as a book, with this page on show and its tab in front: this chat, and whether Back's marker is
-    /// there (not while the list stands beside it). Nil anywhere else.
-    private func stripSide(_ chat: ChatSession) -> StripMarkers.Side? {
-        guard model.tabBarVertical, model.wideLayout, onScreen, tabLive else { return nil }
-        return StripMarkers.Side(chat: ObjectIdentifier(chat), withBack: paneMinX <= windowGeometry.safeArea.leading + 1)
-    }
-
-    /// This page's side state for the catchers, as this page's own: a page going takes away only its own, so across a fold
-    /// the page going can't take away what the page coming set for the same chat (#615).
-    private func publishStripSide(_ side: StripMarkers.Side?) {
-        StripMarkers.shared.publish(side, page: pageID)
-    }
-    #endif
-
-    /// The header's Back: where the side strip's catchers act for this chat, the same back request their Back sends (one
-    /// handler, `chatRequest`); elsewhere, as ever, the page goes.
+    /// The header's Back: leaves the chat page.
     private func backFromHeader(_ chat: ChatSession) {
-        #if os(iOS)
-        if StripMarkers.shared.side?.chat == ObjectIdentifier(chat) { model.chatRequest = .init(.back); return }
-        #endif
         dismiss()
     }
 
@@ -981,20 +964,11 @@ struct ChatHeader: View {
 
     #if os(iOS)
     /// The Duo on its side, like Messages there (2026-10-28, #542): the face (no glass behind it) and the name at the
-    /// chat pane's top left, centred on the status's middle (y 48), as one Chat info button; Back and More in the status
-    /// strip under the status, each centred on the marker the system lays out there for it (`StripMarkers`, #555: they move
-    /// down with the status as Live Activities arrive); Messages' band behind the row (`ChatBand`). Back only while the list
-    /// isn't beside the chat (its column hidden); beside it, More stands in Back's place, as the system's own item does.
-    /// VoiceOver: Back, Chat info, More, the group after the thread as everywhere (`ConversationView.header`).
+    /// chat pane's top left, centred on the status's middle (y 48), as one Chat info button; Messages' band behind the
+    /// row (`ChatBand`). Back (when the list is hidden) and More are real stock bar items in UIKit's vertical side strip
+    /// (`ConversationView`), leaving status, Live Activities, keyboard placement and VoiceOver order to the system.
     private var messagesSide: some View {
-        // Once the pane's place is known, so Back never shows for a frame beside the list.
-        let back = showBack && sideFrame.width > 0 && !listBeside
         let g = windowGeometry
-        // Each one's middle, window space: its marker's (or the last one read for this shape, with Back's marker there or
-        // not, as the list says); before any, where the system stood it when measured (`StripMarkers.fallbackTops`).
-        let xxxl = typeSize == .xxxLarge
-        let backAt = StripMarkers.shared.centre(.back, in: g, withBack: true, closed: false, xxxl: xxxl)
-        let more = StripMarkers.shared.centre(.more, in: g, withBack: !listBeside, closed: false, xxxl: xxxl)
         return HStack(spacing: 0) {
             sideChatInfo
             Spacer(minLength: 0)
@@ -1007,8 +981,7 @@ struct ChatHeader: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { sideFrame = $0 }
         .background(alignment: .topLeading) {
             // From the window's top, out to its trailing edge and a quarter of the face under the row (the header's own
-            // bottom, less the band's soft foot); not down the column, where More stands on its own glass. It waits for
-            // the header's place in the window.
+            // bottom, less the band's soft foot); not down the strip, where the stock bar items stand on their own glass.
             if sideFrame.width > 0 {
                 ChatBand(width: g.bounds.width - sideFrame.minX, bottom: sideFrame.maxY - ChatBand.foot)
                     .offset(y: -sideFrame.minY)
@@ -1017,45 +990,14 @@ struct ChatHeader: View {
         // One surface, as the pill's header is: a tap on its empty part stays on it and never reaches the thread under the
         // band. Behind the controls and out of VoiceOver's tree.
         .background { Color.clear.contentShape(.rect).onTapGesture {}.accessibilityHidden(true) }
-        .overlay(alignment: .topLeading) {
-            if back {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left").font(.title3.weight(.semibold))
-                        .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-                }
-                .buttonStyle(.plain).accessibilityLabel("Back").accessibilityIdentifier("chat.back")
-                .accessibilityShowsLargeContentViewer { Label("Back", systemImage: "chevron.left") }
-                .accessibilityFocused($backFocused)
-                .accessibilitySortPriority(3)
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                // Touched through the catcher over it (`SideStripCatchers`): its press shows here, as closed's
-                // controls press.
-                .modifier(StripPressMirror(kind: .back))
-                .offset(x: backAt.x - 22 - sideFrame.minX, y: backAt.y - 22 - sideFrame.minY)
-                #if DEBUG
-                // Where it's drawn, window space, in the frame log (`-vory-morph-log`) as it changes: the offset doesn't
-                // move the frame a geometry reader sees, so the place it's put at is noted instead.
-                .onChange(of: backAt, initial: true) { _, p in MorphFramesProbe.note("sideBack", CGRect(x: p.x - 22, y: p.y - 22, width: 44, height: 44)) }
-                #endif
-            }
-        }
-        .overlay(alignment: .topLeading) {
-            if showsActions, sideFrame.width > 0 {
-                moreMenu.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .modifier(StripPressMirror(kind: .more))
-                    .offset(x: more.x - 22 - sideFrame.minX, y: more.y - 22 - sideFrame.minY)
-                    #if DEBUG
-                    // Where it's drawn, window space, in the frame log (`-vory-morph-log`) as it changes.
-                    .onChange(of: more, initial: true) { _, p in MorphFramesProbe.note("sideMore", CGRect(x: p.x - 22, y: p.y - 22, width: 44, height: 44)) }
-                    #endif
-            }
-        }
-        // Once the pane's place is known: before it, Back isn't shown yet, and the focus went to Chat info with the list
-        // hidden. Not in the tour (no Back there at all): it keeps VoiceOver on its own card.
+        // Beside the list (no Back), start VoiceOver on Chat info.
+        // Not in the tour (no Back there at all): it keeps VoiceOver on its own card.
         .task(id: sideFrame.width > 0) {
             guard sideFrame.width > 0 else { return }
             try? await Task.sleep(for: .milliseconds(600))
-            if showBack && !listBeside { backFocused = true } else if showBack { infoFocused = true }
+            if showBack && listBeside {
+                infoFocused = true
+            }
         }
     }
 
@@ -1098,20 +1040,6 @@ struct ChatHeader: View {
         .accessibilitySortPriority(2)
         .accessibilityIdentifier("chat.titlePill")
         .accessibilityFocused($infoFocused)
-    }
-
-    private var moreMenu: some View {
-        Menu {
-            ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
-        } label: {
-            Image(systemName: "ellipsis").font(.title3.weight(.semibold))
-                .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-        }
-        .menuStyle(.button).buttonStyle(.plain)
-        .accessibilityLabel("Chat options")
-        .accessibilityShowsLargeContentViewer { Label("Chat options", systemImage: "ellipsis") }
-        .accessibilitySortPriority(1)
-        .accessibilityIdentifier("chat.more")
     }
     #endif
 

@@ -441,9 +441,11 @@ final class BarUpUITests: XCTestCase {
                 XCTAssertEqual(band.maxY - face.maxY, Self.bandBelow, accuracy: 1, "the band \(band) isn't a quarter of the face under it \(face)")
             } else { XCTFail("the readout lacks the face, the name or the band: \(c.keys.sorted())") }
             // To the thousandth of a point: a 44 pt circle at x 511.667 reads 43.99999999999994 wide (floating point).
+            // Up in the band (custom MorphTopBar circles): 44 pt; in the vertical side strip (stock UIKit bar items): 36+ pt (38x38 on iOS 27.1).
             let side = { (f: CGRect) in (min(f.width, f.height) * 1000).rounded() / 1000 }
+            let minSide: CGFloat = (pose == .upright || pose == .laptop) ? 44 : 36
             for (name, el) in [("Back", back), ("More", more)] where el.exists {
-                XCTAssertGreaterThanOrEqual(side(el.frame), 44, "\(name) \(el.frame) under 44 pt")
+                XCTAssertGreaterThanOrEqual(side(el.frame), minSide, "\(name) \(el.frame) under \(minSide) pt")
             }
             let atSystem = { (name: String, f: CGRect) in
                 if let system { XCTAssertEqual(f.maxX, system.maxX, accuracy: Self.slack, "\(name) \(f) doesn't end at UIKit's item \(system)") }
@@ -452,33 +454,8 @@ final class BarUpUITests: XCTestCase {
             let clearOfStrip = { (name: String, f: CGRect) in
                 XCTAssertLessThanOrEqual(f.maxX, window.maxX - Self.stripWidth + Self.slack, "\(name) \(f) in the strip")
             }
-            // #555: in the strip, centred on the marker the system laid out for it there (the readout's markerBack or
-            // markerMore), under the status and moving down with it as Live Activities arrive.
-            let atMarker = { (name: String, f: CGRect, key: String) in
+            let inStrip = { (name: String, f: CGRect) in
                 XCTAssertGreaterThanOrEqual(f.minX, window.maxX - Self.stripWidth - Self.slack, "\(name) \(f) not in the strip")
-                if let m = c[key] {
-                    XCTAssertEqual(f.midX, m.midX, accuracy: Self.slack, "\(name) \(f) not centred on its marker \(m)")
-                    XCTAssertEqual(f.midY, m.midY, accuracy: Self.slack, "\(name) \(f) not centred on its marker \(m)")
-                } else { XCTFail("VOID: the readout has no \(key)") }
-            }
-            // #618: closed, More stands the app's pitch (the readout's stripPitch, its width) under Back's marker, on its own
-            // marker's line: closer than the system's two groups stand them, the 44 pt circles clear of each other.
-            let atPitch = { (name: String, f: CGRect) in
-                guard let mb = c["markerBack"], let mm = c["markerMore"], let p = c["stripPitch"]?.width else {
-                    XCTFail("VOID: the readout has no markerBack, markerMore or stripPitch"); return
-                }
-                XCTAssertTrue(p >= 44 && p < 70, "the pitch \(p) isn't from 44 to under 70")
-                XCTAssertEqual(f.midX, mm.midX, accuracy: Self.slack, "\(name) \(f) not on its marker's line \(mm)")
-                XCTAssertEqual(f.midY, mb.midY + p, accuracy: Self.slack, "\(name) \(f) not \(p) under Back's marker \(mb)")
-            }
-            // #555: the markers' own views hidden and out of the hit test, every laid-out one (the readout's stripHide: found,
-            // laid out), so the taps reach our Back and More.
-            let hiddenCheck = {
-                if let h = c["stripHide"] {
-                    print("CHATFRAMES stripHide found \(Int(h.minX)) of \(Int(h.minY))")
-                    XCTAssertGreaterThan(h.minY, 0, "no marker laid out to hide")
-                    XCTAssertEqual(h.minX, h.minY, "only \(Int(h.minX)) of \(Int(h.minY)) markers' views found and hidden")
-                } else { XCTFail("VOID: the readout has no stripHide") }
             }
             // #549: nothing of the band hangs below More in the column; its column part, where there is one, ends by More's
             // own bottom, its soft foot and all (the readout's bandColumn).
@@ -509,33 +486,26 @@ final class BarUpUITests: XCTestCase {
                 // left, clear of the strip.
                 XCTAssertEqual(face.minY, Self.closedRowTop, accuracy: Self.slack, "the face \(face) isn't \(Self.closedRowTop) pt from the top")
                 clearOfStrip("Chat info", info.frame)
-                // #555: Back over More in the strip, Back on its marker; #618: More the app's pitch under it.
+                // Stock vertical bar items: Back over More in the side strip.
                 XCTAssertTrue(back.exists, "no Back")
-                atMarker("Back", back.frame, "markerBack")
-                atPitch("More", more.frame)
+                inStrip("Back", back.frame)
+                inStrip("More", more.frame)
                 XCTAssertLessThanOrEqual(back.frame.maxY, more.frame.minY, "Back \(back.frame) not over More \(more.frame)")
                 bandColumnCheck()
-                hiddenCheck()
             case .side, .book:
-                // #555: More in the strip, on its marker, under the status; with the list hidden Back over it on its own
-                // marker, and beside the list no Back and no Back marker (More stands in Back's place, as the system's does).
-                atMarker("More", more.frame, "markerMore")
+                // Stock vertical bar items: More in the strip; with the list hidden Back over it, beside the list no Back.
+                inStrip("More", more.frame)
                 XCTAssertFalse(info.frame.intersects(more.frame), "Chat info \(info.frame) runs into More \(more.frame)")
                 bandColumnCheck()
-                hiddenCheck()
                 do {
                     XCTAssertEqual(info.frame.midY, Self.sideRowMiddle, accuracy: 1, "Chat info \(info.frame) not on the status's middle")
                     XCTAssertEqual(back.exists, listHidden, listHidden ? "no Back with the list hidden" : "Back beside the list")
                     if listHidden, back.exists {
-                        atMarker("Back", back.frame, "markerBack")
+                        inStrip("Back", back.frame)
                         XCTAssertLessThanOrEqual(back.frame.maxY, more.frame.minY, "Back \(back.frame) not over More \(more.frame)")
-                        if let mb = c["markerBack"], let mm = c["markerMore"] {
-                            XCTAssertLessThan(mb.minY, mm.minY, "Back's marker \(mb) not in the first slot, over More's \(mm)")
-                        }
                         // The split's sidebar toggle isn't on the chat's page: it drew over the face there.
                         XCTAssertFalse(app.buttons["Show Sidebar"].exists, "the split's Show Sidebar is on the chat's page")
                     } else if !listHidden {
-                        XCTAssertNil(c["markerBack"], "a Back marker beside the list: \(c["markerBack"].map { "\($0)" } ?? "")")
                         // The list's own toggle stays beside the chat (#555 takes it off only while the list is hidden).
                         XCTAssertTrue(app.buttons["Hide Sidebar"].exists, "no Hide Sidebar beside the list with a chat open")
                         // And its own width: 380 on its side, so Chat info starts at 396, as before the toggle's move
@@ -818,13 +788,8 @@ final class BarUpUITests: XCTestCase {
             times[String(f[1]), default: []].append(t - t0)
         }
         let sampled = strict ? "mid" : nil
-        // The capsules and the face only: the log also holds the bar host's frame and the strip's markers, which aren't slots.
-        let slots = strict ? ["lead", "mid", "trail", "face"] : ["lead", "mid", "trail", "face", "columnBack", "columnMore"]
-        if !strict {
-            for slot in ["columnBack", "columnMore"] where !(frames[slot] ?? []).contains(where: { $0.width > 0 }) {
-                print("NOTRAVEL VOID \(slot): never drawn"); XCTFail("VOID: \(slot): never drawn in the log")
-            }
-        }
+        // The morph capsules and the face (stock Back/More in the closed strip are driven by UIKit, not MorphTopBar).
+        let slots = ["lead", "mid", "trail", "face"]
         for slot in slots {
             let all = frames[slot] ?? [], drawn = all.filter { $0.width > 0 }
             let ys = drawn.map(\.midY), xs = drawn.map(\.midX)
@@ -871,98 +836,29 @@ final class BarUpUITests: XCTestCase {
         pause(1)
     }
 
-    /// A control following the system's own move, from `from` to `to` (the marker's places at rest and with the activity,
-    /// window space), in its logged frames. The event is the system's first read at the new place (`reads`, the marker's
-    /// reads in the log, its top at `to`'s within 1 pt); the control's first frame off its place comes within 0.5 s of it
-    /// and its arrival within 1.1 s (the 250 ms settle, and slack; both printed). It may animate: between the two places
-    /// every frame lies between them and only moves toward `to`, at most 0.6 s from its first frame off its place to its
-    /// arrival, and once there it stays. A control drawn a fixed distance under the system's place (`shift`: closed More,
-    /// the app's pitch under Back's marker, #618) follows that place's reads, that far under it.
-    private func followsSystem(_ name: String, _ frames: [(t: Double, name: String, f: CGRect)], reads: [(t: Double, name: String, f: CGRect)],
-                               from: CGRect, to: CGRect, _ stage: String, shift: CGFloat = 0) {
-        guard let event = reads.first(where: { abs($0.f.minY - to.minY) <= 1 }) else {
-            print("LAMID \(stage) \(name): no read of the system's place at \(to.minY): " + reads.map { String(format: "%.0f", $0.f.minY) }.joined(separator: " "))
-            XCTFail("\(stage): no read of the system's \(name) at \(to.minY)"); return
-        }
-        let fromMid = from.midY + shift, toMid = to.midY + shift
-        print("LAMID \(stage) \(name): \(frames.count) frames, middles (s from the system's read) "
-              + frames.map { String(format: "%.1f@%+.3f", $0.f.midY, $0.t - event.t) }.joined(separator: " "))
-        guard let off = frames.firstIndex(where: { abs($0.f.midY - fromMid) > 1 }) else { XCTFail("\(stage): \(name) never left \(fromMid)"); return }
-        guard let there = frames.firstIndex(where: { abs($0.f.midY - toMid) <= 1 }) else { XCTFail("\(stage): \(name) never reached \(toMid)"); return }
-        let leaves = frames[off].t - event.t, arrives = frames[there].t - event.t
-        print(String(format: "LAMID %@ %@: off its place %+.3f s and at the new one %+.3f s after the system's read", stage, name, leaves, arrives))
-        XCTAssertGreaterThanOrEqual(leaves, -0.1, "\(stage): \(name) moved \(leaves) s before the system's read")
-        XCTAssertLessThanOrEqual(leaves, 0.5, "\(stage): \(name) off its place \(leaves) s after the system's read")
-        XCTAssertLessThanOrEqual(arrives, 1.1, "\(stage): \(name) at its new place \(arrives) s after the system's read")
-        XCTAssertLessThanOrEqual(frames[there].t - frames[off].t, 0.6, "\(stage): \(name) took \(frames[there].t - frames[off].t) s to move")
-        // In between: within the two places, only toward `to` (1 pt of noise), no overshoot.
-        let lo = min(fromMid, toMid) - 1, hi = max(fromMid, toMid) + 1
-        var gap = abs(fromMid - toMid)
-        for f in frames[off...there] {
-            let m = f.f.midY, d = abs(m - toMid)
-            XCTAssertTrue(m >= lo && m <= hi, "\(stage): \(name) drawn at \(m), outside \(fromMid) to \(toMid)")
-            XCTAssertLessThanOrEqual(d, gap + 1, "\(stage): \(name) went back, at \(m)")
-            gap = min(gap, d)
-        }
-        XCTAssertTrue(frames[there...].allSatisfy { abs($0.f.midY - toMid) <= 1 }, "\(stage): \(name) left \(toMid) again")
-    }
-
-    /// #555: another app's Live Activity starting and ending while a chat is open, closed or on its side (HERMES_E2E_POSE),
-    /// with the bar's frame log. At "BARUP HOLD la-start" the script brings the full app (com.vorantx.vory, its build whose
-    /// extension draws one) to the front to start it and quits it; the test waits for it to come and go, then brings the
-    /// copy back to the same chat; then the same at "BARUP HOLD la-end" to end it. (The full app launched from the test
-    /// itself never asked for one, 2026-11-01.) Read at rest (A0), with the activity (A1) and after it (A2), each once the
-    /// system's marker has moved (up to 10 s): the markers lower by the activity's push in A1 and back in A2, Back and More
-    /// on them within 1 pt each time (closed, More the app's pitch under Back's marker, #618), and at A1 More's menu opens
-    /// and its Rename gives one dialog. From the log, each
-    /// control follows the system's own move (`followsSystem`): timed from the system's first read at its new place, it
-    /// may animate. The copy's return is printed, for information. The copy not back on the same chat (relaunched, or the
-    /// chat gone), or the markers not moved by the activity, is VOID ("LAMID VOID …"), not a failure.
+    /// Stock vertical bar items under another app's Live Activity mid-chat (closed or on its side, HERMES_E2E_POSE).
+    /// UIKit owns vertical strip placement directly; this checks that the real stock Back (when closed) and More stay
+    /// in the strip, shift down with the Live Activity and back after it ends, and More's menu opens Rename cleanly.
     func testTheStripFollowsALiveActivityMidChat() throws {
         let pose = Pose(rawValue: ProcessInfo.processInfo.environment["HERMES_E2E_POSE"] ?? "")
         guard let pose, pose == .closed || pose == .side else { throw XCTSkip("closed or on its side only (HERMES_E2E_POSE)") }
-        // A still just after the row's tap, and a chat that doesn't open is VOID (once seen closed, 2026-11-01).
         try openChat(["-vory-morph-log"], holdAfterTap: "lamid-open", voidTag: "LAMID")
         let back = element("chat.back"), more = element("chat.more"), info = element("chat.titlePill")
-        // Closed, the root bar's column; on its side beside the list, the header's More alone.
-        let slots: [(name: String, slot: String, marker: String, read: String, el: XCUIElement)] = pose == .closed
-            ? [("Back", "columnBack", "markerBack", "markerReadBack", back), ("More", "columnMore", "markerMore", "markerReadMore", more)]
-            : [("More", "sideMore", "markerMore", "markerReadMore", more)]
-        let read = { (stage: String) -> [String: CGRect] in
-            let c = self.caps()
-            for s in slots { print("LAMID \(stage) \(s.name) \(s.el.exists ? "\(s.el.frame)" : "none") marker \(c[s.marker].map { "\($0)" } ?? "none")") }
-            return c
-        }
-        // #618: closed, More stands the app's pitch (the readout's stripPitch) under Back's marker, and follows Back's.
-        let pitch = caps()["stripPitch"]?.width ?? 0
-        if pose == .closed, pitch < 44 { print("LAMID VOID: no stripPitch in the readout"); throw XCTSkip("VOID: no stripPitch") }
-        let onMarkers = { (stage: String, c: [String: CGRect]) in
-            for s in slots {
-                guard let m = c[s.marker], s.el.exists else { XCTFail("\(stage): \(s.name) or its marker missing"); continue }
-                XCTAssertEqual(s.el.frame.midX, m.midX, accuracy: 1, "\(stage): \(s.name) \(s.el.frame) not centred on its marker \(m)")
-                if pose == .closed, s.name == "More" {
-                    guard let mb = c["markerBack"] else { XCTFail("\(stage): Back's marker missing"); continue }
-                    XCTAssertEqual(s.el.frame.midY, mb.midY + pitch, accuracy: 1, "\(stage): More \(s.el.frame) not \(pitch) under Back's marker \(mb)")
-                } else {
-                    XCTAssertEqual(s.el.frame.midY, m.midY, accuracy: 1, "\(stage): \(s.name) \(s.el.frame) not centred on its marker \(m)")
-                }
+        let window = app.windows.firstMatch.frame
+        let controls: [(name: String, el: XCUIElement)] = pose == .closed ? [("Back", back), ("More", more)] : [("More", more)]
+        let checkInStrip = { (stage: String) in
+            for c in controls {
+                XCTAssertTrue(c.el.exists, "\(stage): \(c.name) missing")
+                XCTAssertGreaterThanOrEqual(c.el.frame.minX, window.maxX - Self.stripWidth - Self.slack, "\(stage): \(c.name) \(c.el.frame) not in the strip")
+            }
+            if pose == .closed, back.exists, more.exists {
+                XCTAssertLessThanOrEqual(back.frame.maxY, more.frame.minY, "\(stage): Back \(back.frame) not over More \(more.frame)")
             }
         }
-        // Up to 10 s for the first marker to stand where `ok` says, then 1.5 s for the controls to follow; whether it did.
-        let waitForSystem = { (ok: (CGRect) -> Bool) -> Bool in
-            for _ in 0..<20 {
-                if let m = self.caps()[slots[0].marker], ok(m) { self.pause(1.5); return true }
-                self.pause(0.5)
-            }
-            return false
-        }
-        let a0 = read("A0")
-        onMarkers("A0", a0)
-        guard let m0 = a0[slots[0].marker] else { print("LAMID VOID A0: no marker"); throw XCTSkip("VOID: no marker at rest") }
+        checkInStrip("A0")
+        let baseY = controls[0].el.frame.minY
         let full = XCUIApplication(bundleIdentifier: "com.vorantx.vory")
-        // The script brings the full app to the front to start or end its activity and quits it; once it has come and
-        // gone, the copy back. The wall times of the hold, and of the copy's return once `activate` has (for information).
-        let viaFullApp = { (what: String) throws -> (launched: Double, back: Double) in
+        let viaFullApp = { (what: String) throws -> Double in
             let launched = Date().timeIntervalSince1970
             print("BARUP HOLD la-\(what)")
             var came = false
@@ -970,109 +866,56 @@ final class BarUpUITests: XCTestCase {
             guard came else { print("LAMID VOID la-\(what): the full app didn't come"); throw XCTSkip("VOID: the full app didn't come") }
             for _ in 0..<60 where full.state != .notRunning { self.pause(0.5) }
             self.app.activate()
-            let back = Date().timeIntervalSince1970
-            print(String(format: "LAMID la-%@: the copy back at %.3f", what, back))
-            return (launched, back)
+            return launched
         }
-        // The same chat, in the same process: its log runs from before the full app came.
         let sameChat = { (stage: String, launched: Double) throws in
             let first = self.frameLog().first?.t ?? .infinity
             guard self.app.state == .runningForeground, info.waitForExistence(timeout: 5), first < launched else {
-                print("LAMID VOID \(stage): the copy didn't come back to the same chat (log from \(first), the full app at \(launched))")
+                print("LAMID VOID \(stage): the copy didn't come back to the same chat")
                 throw XCTSkip("VOID: the copy didn't come back to the same chat")
             }
         }
-        let start = try viaFullApp("start")
-        try sameChat("A1", start.launched)
-        guard waitForSystem({ $0.minY - m0.minY > 20 }) else {
-            print("LAMID VOID A1: the markers didn't move in 10 s: \(m0) to \(self.caps()[slots[0].marker].map { "\($0)" } ?? "none")")
-            throw XCTSkip("VOID: no activity seen")
+        let startAt = try viaFullApp("start")
+        try sameChat("A1", startAt)
+        var moved = false
+        for _ in 0..<20 {
+            if controls[0].el.exists, controls[0].el.frame.minY - baseY > 20 { moved = true; break }
+            pause(0.5)
         }
-        let a1 = read("A1")
-        print(String(format: "LAMID push %.1f", (a1[slots[0].marker]?.minY ?? m0.minY) - m0.minY))
-        onMarkers("A1", a1)
+        guard moved else { print("LAMID VOID A1: strip items didn't move in 10 s"); throw XCTSkip("VOID: no activity seen") }
+        checkInStrip("A1")
         moreMenuOnce(more, "A1")
-        let end = try viaFullApp("end")
-        try sameChat("A2", end.launched)
-        XCTAssertTrue(waitForSystem({ abs($0.minY - m0.minY) <= 1 }), "A2: the markers didn't come back in 10 s")
-        let a2 = read("A2")
-        for s in slots {
-            if let x = a0[s.marker], let y = a2[s.marker] { XCTAssertEqual(y.minY, x.minY, accuracy: 1, "A2: \(s.marker) \(y) not back at \(x)") }
+        let endAt = try viaFullApp("end")
+        try sameChat("A2", endAt)
+        var returned = false
+        for _ in 0..<20 {
+            if controls[0].el.exists, abs(controls[0].el.frame.minY - baseY) <= 1 { returned = true; break }
+            pause(0.5)
         }
-        onMarkers("A2", a2)
-        // Only what was drawn in front, or on the way in or out: not the background's layouts for the switcher's picture.
-        let log = frameLog(inFront: true)
-        for s in slots {
-            // #618: closed, More follows Back's marker, the pitch under it.
-            let underBack = pose == .closed && s.name == "More"
-            let marker = underBack ? "markerBack" : s.marker, readName = underBack ? "markerReadBack" : s.read, shift = underBack ? pitch : 0
-            guard let from = a0[marker], let to = a1[marker] else { continue }
-            let drawn = log.filter { $0.name == s.slot && $0.f.width > 0 }, reads = log.filter { $0.name == readName && $0.f.width > 0 }
-            let w1 = { (x: (t: Double, name: String, f: CGRect)) in x.t >= start.launched && x.t < end.launched }
-            followsSystem(s.name, drawn.filter(w1), reads: reads.filter(w1), from: from, to: to, "start", shift: shift)
-            followsSystem(s.name, drawn.filter { $0.t >= end.launched }, reads: reads.filter { $0.t >= end.launched }, from: to, to: from, "end", shift: shift)
-        }
+        XCTAssertTrue(returned, "A2: stock strip items didn't return to \(baseY) in 10 s")
+        checkInStrip("A2")
         app.terminate()
     }
 
-    /// #555: on its side to closed with a chat open, with the bar's frame log: the script closes the Duo at the hold
-    /// ("BARUP HOLD fold-closed"). The system's places for Back and More after the fold are their last reads in the log
-    /// ("markerReadBack", "markerReadMore"): after a pose change it can keep 175 (and 245) rather than pass it on to 238
-    /// (and 308) (seen 2026-10-31), and which it did is printed. The column follows the system: after the last read, every
-    /// frame centred on the kept place within 1 pt (More the app's pitch under Back's kept place, #618); before it, at most
-    /// one step, from where it first stood to the kept
-    /// place, nothing between; and where the system passed 175 on to 238, never drawn at the passed place. Then More's menu
-    /// opens and its Rename gives one dialog. No fold, the chat not open after it, or no read after it is VOID ("FOLD VOID
-    /// …"), not a failure.
+    /// On its side to closed with a chat open: after the fold, stock Back and More stand in the closed strip (Back over
+    /// More) and More's menu opens Rename cleanly.
     func testTheColumnHoldsThroughAFold() throws {
         let pose = Pose(rawValue: ProcessInfo.processInfo.environment["HERMES_E2E_POSE"] ?? "")
         guard pose == .side else { throw XCTSkip("on its side only (HERMES_E2E_POSE=side)") }
         try openChat(["-vory-morph-log"])
-        let more = element("chat.more")
-        let folding = Date().timeIntervalSince1970
+        let back = element("chat.back"), more = element("chat.more")
         print("BARUP HOLD fold-closed")
         var folded = false
         for _ in 0..<60 where !folded { pause(0.5); folded = app.windows.firstMatch.frame.width < 600 }
         guard folded else { print("FOLD VOID: the Duo didn't close"); throw XCTSkip("VOID: no fold") }
         pause(3)
         guard element("chat.titlePill").exists else { print("FOLD VOID: the chat isn't open after the fold"); throw XCTSkip("VOID: no chat after the fold") }
-        let log = frameLog().filter { $0.t >= folding }
-        // Back and More: the system's reads, its kept place (the last read), and the column's frames against it.
-        // #618: closed, More stands the app's pitch (the readout's stripPitch) under Back, so it follows Back's reads, that far
-        // under them; More's own reads are printed, for information.
-        let pitch = caps()["stripPitch"]?.width ?? 0
-        guard pitch >= 44 else { print("FOLD VOID: no stripPitch in the readout"); throw XCTSkip("VOID: no stripPitch") }
-        print("FOLD markerReadMore: " + log.filter { $0.name == "markerReadMore" && $0.f.width > 0 }
-            .map { String(format: "%+.3f %.0f,%.0f", $0.t - folding, $0.f.minX, $0.f.minY) }.joined(separator: "; "))
-        for (name, read, slot, passed, shift) in [("Back", "markerReadBack", "columnBack", CGFloat(175), CGFloat(0)),
-                                                  ("More", "markerReadBack", "columnMore", CGFloat(175), pitch)] {
-            let reads = log.filter { $0.name == read && $0.f.width > 0 }
-            print("FOLD \(read): " + reads.map { String(format: "%+.3f %.0f,%.0f", $0.t - folding, $0.f.minX, $0.f.minY) }.joined(separator: "; "))
-            guard let kept = reads.last else { print("FOLD VOID: no \(read) after the fold"); throw XCTSkip("VOID: no read after the fold") }
-            let sawPassed = reads.contains { abs($0.f.minY - passed) <= 3 }
-            if abs(kept.f.minY - passed) <= 3 { print("FOLD \(name): the system kept \(Int(passed))") }
-            else if sawPassed { print("FOLD \(name): the system passed \(Int(passed)) to \(Int(kept.f.minY))") }
-            else { print("FOLD \(name): the system kept \(Int(kept.f.minY))") }
-            let drawn = log.filter { $0.name == slot && $0.f.width > 0 }
-            print("FOLD \(slot): \(drawn.count) frames, middles "
-                  + drawn.map { String(format: "%.1f@%+.3f", $0.f.midY, $0.t - folding) }.joined(separator: " "))
-            XCTAssertFalse(drawn.isEmpty, "\(slot): never drawn after the fold")
-            let mid = kept.f.midY + shift
-            // After the last read, once it has settled (250 ms) and the reader's 1 s read again has come: on the kept place.
-            for d in drawn where d.t >= kept.t + 1.0 {
-                XCTAssertEqual(d.f.midY, mid, accuracy: 1, "\(slot): drawn at middle \(d.f.midY) after the system's last read, not \(mid)")
-            }
-            // In all: at most one step, ending on the kept place.
-            var runs: [CGFloat] = []
-            for d in drawn where runs.last.map({ abs($0 - d.f.midY) > 1 }) ?? true { runs.append(d.f.midY) }
-            XCTAssertLessThanOrEqual(runs.count, 2, "\(slot): more than one step after the fold: \(runs)")
-            if let last = runs.last { XCTAssertEqual(last, mid, accuracy: 1, "\(slot): ended at \(last), not on the kept place \(mid)") }
-            // Where the system passed its transient on, never at it.
-            if sawPassed && abs(kept.f.minY - passed) > 3 {
-                let at = passed + 24 + shift
-                XCTAssertFalse(drawn.contains { abs($0.f.midY - at) <= 1 }, "\(slot): drawn at the passed place \(at)")
-            }
-        }
+        let window = app.windows.firstMatch.frame
+        XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable, "stock Back missing after fold")
+        XCTAssertTrue(more.waitForExistence(timeout: 5) && more.isHittable, "stock More missing after fold")
+        XCTAssertGreaterThanOrEqual(back.frame.minX, window.maxX - Self.stripWidth - Self.slack, "Back \(back.frame) not in closed strip")
+        XCTAssertGreaterThanOrEqual(more.frame.minX, window.maxX - Self.stripWidth - Self.slack, "More \(more.frame) not in closed strip")
+        XCTAssertLessThanOrEqual(back.frame.maxY, more.frame.minY, "Back \(back.frame) not over More \(more.frame)")
         moreMenuOnce(more, "after the fold")
         app.terminate()
     }

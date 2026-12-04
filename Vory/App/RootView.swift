@@ -110,6 +110,8 @@ struct RootView: View {
             if MorphFramesProbe.isOn && MorphFramesProbe.logs { MorphFramesProbe.LogReadout().frame(width: 1, height: 1).allowsHitTesting(false) }
             // `-vory-strip-finder`: the system's bar controls standing in the side strip on the page in front (#792).
             if StripItemsFinder.isOn { StripItemsFinder.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
+            // `-vory-live-activity-count`: Vory's own active Live Activity count on demand, for UI tests.
+            if LiveActivityCountProbe.isOn { LiveActivityCountProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
         }
         #endif
         #if DEBUG
@@ -141,20 +143,6 @@ struct RootView: View {
                 if #available(iOS 27.1, *) { RegionsProbe(keyboard: windowGeometry.keyboardOverlap).ignoresSafeArea().allowsHitTesting(false) }
                 #endif
             }
-        }
-        // DEBUG only, never in a release build (#637, `ColumnStandIn`): the stand-in's status block in the side strip
-        // (`-vory-standin-status`) and the column's readout (`-vory-standin-readout`). Only in a launch that carries an
-        // argument beginning `-vory-standin-`: without one no view is added here.
-        .overlay {
-            #if os(iOS)
-            if ColumnStandIn.isOn(ProcessInfo.processInfo.arguments) {
-                ColumnStandInOverlay(g: windowGeometry).ignoresSafeArea().allowsHitTesting(false)
-            }
-            // #789: the slowed window for the mid-morph stills (`-vory-test-slow-animations`); nothing without it.
-            if SlowAnimationsHook.factor != nil {
-                SlowAnimationsHook().frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true)
-            }
-            #endif
         }
         #if os(iOS)
         // `-vory-hinge-probe`: every hinge change the window reports (Duo stage 4, the blink as it opens).
@@ -357,10 +345,6 @@ struct MainTabView: View {
             #endif
             // The morph prototype's top controls, over every page and outside the stacks.
             .overlay(alignment: .top) { if MorphTopBar.active(model) { MorphBarHost() } }
-            // On the Duo's side and as a book, the open chat's Back and More take their taps here, above the split's
-            // floating bar that stands over the strip (#555). The page's header still draws them and holds them for
-            // VoiceOver.
-            .overlay { SideStripCatchers().ignoresSafeArea() }
             // Reserves the bar's height (or width) so lists end before it; the bar itself is
             // hidden (slid off its edge) inside a chat and the setup wizard, and the pages then
             // use the full height. The bar is never removed from the tree: an insert/remove
@@ -653,95 +637,6 @@ struct HingeOpenBlink: ViewModifier {
 #endif
 
 #if DEBUG && os(iOS)
-/// DEBUG only, never in a release build (#637, `ColumnStandIn`). Two things, in window space:
-/// the status block (`standin.status`), with `-vory-standin-status <y>` and a side strip: a plain grey block over the strip
-/// from the window's top to y, standing for a status and Live Activities the simulator doesn't draw, so a still shows a
-/// control drawn over them and a test has a frame to judge against; it takes no touch.
-/// The column's readout (`standin.column`), with `-vory-standin-readout`: the stand-in's numbers, the markers as the reader
-/// settled them for this shape, and where the closed column's two controls stand by the rule in force (their middles;
-/// "none" for one merged away), with the keyboard's top as the app has it. The markers are asked for at the default
-/// text sizes (`xxxl: false`): closed, the measured places are the same at XXXL, and the stand-in's runs are at large.
-/// Mounted only in a launch with a stand-in argument (`ColumnStandIn.isOn`).
-private struct ColumnStandInOverlay: View {
-    var g: WindowGeometry
-
-    private func n(_ v: CGFloat?) -> String { v.map { String(format: "%.1f", $0) } ?? "none" }
-    private func r(_ f: CGRect?) -> String { f.map { String(format: "%.1f,%.1f,%.1f,%.1f", $0.minX, $0.minY, $0.width, $0.height) } ?? "none" }
-
-    private var readout: String {
-        let markers = StripMarkers.shared, standIn = markers.standIn
-        let key = StripMarkers.key(shape: SystemBarItems.shapeKey(size: g.bounds.size, safeTop: g.safeArea.top, safeTrailing: g.safeArea.trailing), withBack: true)
-        let back = markers.centre(.back, in: g, withBack: true, closed: true, xxxl: false).y
-        let top: CGFloat? = g.keyboardHighOverlap > 0 ? g.bounds.height - g.safeArea.bottom - g.keyboardHighOverlap : nil
-        // The rule in force (#637, `TopBarRoom.columnFit`): the pair, or one More where it doesn't fit over the keyboard.
-        var stands: (back: CGFloat?, more: CGFloat), fit: String
-        switch TopBarRoom.columnFit(back: back, keyboardTop: top) {
-        case .pair(let b, let m): stands = (b, m); fit = "pair"
-        case .merged(let m): stands = (nil, m); fit = "merged"
-        }
-        if let pick = standIn.pick, let top {
-            stands = ColumnStandIn.stand(pick: pick, back: back, keyboardTop: top, side: TopBarRoom.columnSide, pitch: TopBarRoom.stripPitch)
-        }
-        // #799's scripted stand-in: the step in force (-1 before the clock starts) and its numbers.
-        let step = StandInClock.shared.current
-        // #789, #799: without a pick, the column as the bar itself laid it out (`ColumnReadout`: the steps, the field level,
-        // the source and each reader's read with it); with a pick, or before the bar has laid one out, #637's line as before.
-        let bar = ColumnReadout.shared.line
-        let column = standIn.pick == nil && !bar.isEmpty ? bar
-            : "stands back \(n(stands.back)) more \(n(stands.more)) side \(n(TopBarRoom.columnSide)) kbtop \(n(top)) fit \(fit)"
-        return "standin marker \(n(standIn.markerDown)) kb \(n(standIn.markerUp)) status \(n(standIn.status)) pick \(standIn.pick?.rawValue ?? "none")"
-            + "\nsettled back \(r(markers.frame(.back, for: key))) more \(r(markers.frame(.more, for: key)))"
-            + "\n" + column
-            + "\nscript step \(StandInClock.shared.step) of \(standIn.script.count) back \(n(step?.back)) status \(n(step?.status)) own \(step?.own.map(String.init) ?? "none")"
-            + "\ncentre back \(n(back))"
-    }
-
-    var body: some View {
-        let strip = max(g.safeArea.leading, g.safeArea.trailing), onRight = g.safeArea.trailing >= g.safeArea.leading
-        // #799's scripted stand-in: the step's status bottom, animated with the clock's step; else #637's fixed one.
-        let statusY = StandInClock.shared.current?.status ?? StripMarkers.shared.standIn.status
-        ZStack {
-            Color.clear
-            if let y = statusY, strip >= VoryTabBar.stripItemWidth {
-                Rectangle().fill(.gray.opacity(0.35)).frame(width: strip, height: y)
-                    .accessibilityElement().accessibilityIdentifier("standin.status")
-                    .position(x: onRight ? g.bounds.width - strip / 2 : strip / 2, y: y / 2)
-            }
-            if StripMarkers.shared.standIn.readout {
-                Text(readout).font(.caption2.monospaced()).padding(4).background(.cyan.opacity(0.9)).foregroundStyle(.black)
-                    .accessibilityIdentifier("standin.column")
-                    .position(x: min(g.bounds.width - 130, 160), y: 200)
-            }
-        }
-        // #799's scripted stand-in: its clock starts as the overlay first appears (once; no script, nothing).
-        .onAppear { StandInClock.shared.start() }
-    }
-}
-
-/// DEBUG only, never in a release build (#789, `-vory-test-slow-animations <factor>`): the window's layer speed, for the
-/// mid-morph stills only. It slows the app's own animations, not the keyboard, which is drawn outside the app.
-/// Mounted only with the argument; a factor from 0.05 to 1.
-struct SlowAnimationsHook: UIViewRepresentable {
-    static let factor: Float? = {
-        let a = ProcessInfo.processInfo.arguments
-        guard let i = a.firstIndex(of: "-vory-test-slow-animations"), i + 1 < a.count, let f = Float(a[i + 1]), f >= 0.05, f <= 1 else { return nil }
-        return f
-    }()
-    final class HookView: UIView {
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if let f = SlowAnimationsHook.factor { window?.layer.speed = f }
-        }
-    }
-    func makeUIView(context: Context) -> HookView {
-        let v = HookView()
-        v.isUserInteractionEnabled = false
-        v.isAccessibilityElement = false
-        return v
-    }
-    func updateUIView(_ v: HookView, context: Context) {}
-}
-
 /// DEBUG, `-vory-geometry-probe`: the window's reserved regions as the system reports them (stage 2 of the Duo work):
 /// division (the fold) and occlusion (a camera), each with its frame in window space, its margins and whether it is
 /// active, included inactive ones; printed in a band the fold doesn't cover.
@@ -1000,7 +895,7 @@ enum TabPageAccessibility {
 /// front. There UIKit lays a page's bar items out in its navigation or split controller's view, outside the bar's
 /// zero-height frame, where XCUITest's navigationBars query finds none. A 1 pt element ("debug.stripitems") whose value
 /// lists "label|id|x,y,w,h" top to bottom (window points, tenths), or "none". Off a side strip it reads "none". Muted
-/// controllers (a hidden tab's), our own clear marker items and the readout itself are left out.
+/// controllers (a hidden tab's) and the readout itself are left out.
 @MainActor
 enum StripItemsFinder {
     nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-strip-finder")
@@ -1011,6 +906,14 @@ enum StripItemsFinder {
         var frame: CGRect
     }
 
+    /// Whether a frame (window space) stands in the window's side strip: its middle inside the safe area's inset on the
+    /// strip's side.
+    nonisolated static func inStrip(_ frame: CGRect, windowWidth: CGFloat, safeLeading: CGFloat, safeTrailing: CGFloat) -> Bool {
+        guard frame.width > 0, frame.height > 0 else { return false }
+        if safeTrailing >= safeLeading { return frame.midX > windowWidth - safeTrailing && frame.midX < windowWidth }
+        return frame.midX > 0 && frame.midX < safeLeading
+    }
+
     static func findStripControls(in window: UIWindow, safeArea overrideSafe: EdgeInsets? = nil) -> [Item] {
         let insets = window.safeAreaInsets
         let safe = overrideSafe ?? EdgeInsets(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
@@ -1019,7 +922,7 @@ enum StripItemsFinder {
         var items: [Item] = []
         for container in activeContainers(under: front, in: window) {
             guard let root = container.viewIfLoaded else { continue }
-            items += controls(in: root, window: window, safe: safe, markerFrames: markerFrames(in: container, window: window))
+            items += controls(in: root, window: window, safe: safe)
         }
         return items.sorted {
             abs($0.frame.minY - $1.frame.minY) > 0.5 ? $0.frame.minY < $1.frame.minY : $0.frame.minX < $1.frame.minX
@@ -1034,11 +937,6 @@ enum StripItemsFinder {
             let numbers = [f.minX, f.minY, f.width, f.height].map { String(format: "%.1f", Double($0)) }.joined(separator: ",")
             return "\(item.label.isEmpty ? "-" : item.label)|\(item.id.isEmpty ? "-" : item.id)|\(numbers)"
         }.joined(separator: "\n")
-    }
-
-    /// Our own place markers (`StripMarkerReader`): clear and without the shared glass, so never a control to read.
-    static func isMarker(_ item: UIBarButtonItem) -> Bool {
-        item.tintColor == UIColor.clear && item.hidesSharedBackground
     }
 
     private static func isMuted(_ v: UIView) -> Bool {
@@ -1074,28 +972,6 @@ enum StripItemsFinder {
         return out
     }
 
-    private static func markerFrames(in container: UIViewController, window: UIWindow) -> [CGRect] {
-        var stacks: [UINavigationController] = []
-        if let nav = container as? UINavigationController { stacks = [nav] }
-        if let split = container as? UISplitViewController {
-            for column in split.children + split.viewControllers {
-                if let nav = column as? UINavigationController, !stacks.contains(where: { $0 === nav }) { stacks.append(nav) }
-            }
-        }
-        var frames: [CGRect] = []
-        for nav in stacks {
-            for page in nav.viewControllers {
-                let item = page.navigationItem
-                let all = (item.leadingItemGroups + item.trailingItemGroups).flatMap(\.barButtonItems)
-                    + (item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? [])
-                for b in all where isMarker(b) {
-                    if let f = b.frame(in: window), f.width > 0, f.height > 0 { frames.append(f) }
-                }
-            }
-        }
-        return frames
-    }
-
     private static func near(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) <= 2 && abs(a.minY - b.minY) <= 2 && abs(a.width - b.width) <= 2 && abs(a.height - b.height) <= 2
     }
@@ -1114,17 +990,16 @@ enum StripItemsFinder {
         return nil
     }
 
-    /// The shown controls under `root` whose window frames stand in the strip, less any within 2 pt of a marker's frame.
+    /// The shown controls under `root` whose window frames stand in the strip.
     /// A control found is not looked inside (its own parts aren't counted again).
-    static func controls(in root: UIView, window: UIWindow, safe: EdgeInsets, markerFrames: [CGRect]) -> [Item] {
+    static func controls(in root: UIView, window: UIWindow, safe: EdgeInsets) -> [Item] {
         var items: [Item] = []
         func walk(_ view: UIView, _ level: Int) {
             guard !isMuted(view), !(view is StripItemsReadoutView) else { return }
             if view is UIControl {
                 let f = view.convert(view.bounds, to: window)
                 if f.intersects(window.bounds),
-                   StripMarkers.inStrip(f, windowWidth: window.bounds.width, safeLeading: safe.leading, safeTrailing: safe.trailing),
-                   !markerFrames.contains(where: { near($0, f) }) {
+                   inStrip(f, windowWidth: window.bounds.width, safeLeading: safe.leading, safeTrailing: safe.trailing) {
                     let spoken = view.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let label = clean(spoken.isEmpty ? (firstLabelText(in: view) ?? "") : spoken)
                     let id = clean(view.accessibilityIdentifier ?? "")

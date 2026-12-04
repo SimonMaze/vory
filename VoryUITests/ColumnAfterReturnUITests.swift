@@ -25,9 +25,11 @@ final class ColumnAfterReturnUITests: XCTestCase {
         row.tap()
         let back = byID("chat.back"), more = byID("chat.more")
         XCTAssertTrue(back.waitForExistence(timeout: 10), "no Back after the tap on the chat")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "no More after the tap on the chat")
         pause(2)
-        guard readout().contains("columnBack"), readout().contains("columnMore") else {
-            throw XCTSkip("not the closed column: \(readout())")
+        let win = app.windows.firstMatch.frame
+        guard win.height > win.width, back.frame.minX > win.width - 100, more.frame.minX > win.width - 100 else {
+            throw XCTSkip("not the closed strip: back \(back.frame) more \(more.frame)")
         }
         let backFrame = back.frame, moreFrame = more.frame
         XCTAssertTrue(readout().contains("name "), "no name beside the face before leaving")
@@ -51,7 +53,6 @@ final class ColumnAfterReturnUITests: XCTestCase {
             XCTAssertEqual(more.frame.midY, moreFrame.midY, accuracy: 1, "More moved after \(Int(away)) s away")
             let r = readout()
             print("COLUMN780 after \(Int(away)) s away: readout \(r)")
-            XCTAssertTrue(r.contains("columnBack") && r.contains("columnMore"), "a column capsule is gone: \(r)")
             XCTAssertTrue(r.contains("name "), "the chat's name is gone after \(Int(away)) s away: \(r)")
         }
         // The audit of the chat it comes back to: every issue printed; it fails only on one lying on Back or More.
@@ -125,8 +126,10 @@ final class ColumnAfterReturnUITests: XCTestCase {
             XCTAssertTrue(back.waitForExistence(timeout: 10), "no Back after the tap on the chat")
             pause(2)
             let rest = readout()
-            guard ["columnBack", "columnMore", "name", "face"].allSatisfy({ entry($0, in: rest) != nil }) else {
-                throw XCTSkip("not the closed column at rest: \(rest)")
+            let win = app.windows.firstMatch.frame
+            guard win.height > win.width, back.frame.minX > win.width - 100, more.frame.minX > win.width - 100,
+                  ["name", "face"].allSatisfy({ entry($0, in: rest) != nil }) else {
+                throw XCTSkip("not the closed strip at rest: \(rest)")
             }
             let backFrame = back.frame, moreFrame = more.frame
             back.tap()
@@ -179,8 +182,6 @@ final class ColumnAfterReturnUITests: XCTestCase {
                 let checks: [(String, Bool)] = [
                     ("Back", back.exists && back.isHittable && same(back.frame, backFrame)),
                     ("More", more.exists && more.isHittable && same(more.frame, moreFrame)),
-                    ("columnBack", same(entry("columnBack", in: r), entry("columnBack", in: rest))),
-                    ("columnMore", same(entry("columnMore", in: r), entry("columnMore", in: rest))),
                     ("name", same(entry("name", in: r), entry("name", in: rest))),
                     ("face", same(entry("face", in: r), entry("face", in: rest))),
                 ]

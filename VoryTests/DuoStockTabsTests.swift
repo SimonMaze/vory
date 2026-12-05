@@ -997,9 +997,10 @@ import UIKit
         ))
         #expect(nonDuoUnfocusedEvenIfKeyboardExpanded == true)
 
-        // 2. PasteTextView.didMoveToWindow rule: Duo brings keyboard when focused && !isFirstResponder;
-        //    non-Duo iPhones and iPad bring keyboard only on explicit wantsKeyboard (74 rule).
+        // 2. PasteTextView.didMoveToWindow rule: Duo brings keyboard when focused && !isFirstResponder
+        //    (unless a resign is in progress); non-Duo iPhones and iPad bring keyboard only on explicit wantsKeyboard (74 rule).
         #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: true, focused: true, isFirstResponder: false) == true)
+        #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: true, focused: true, isFirstResponder: false, isResigning: true) == false)
         #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: true, focused: true, isFirstResponder: true) == false)
         #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: true, focused: false, isFirstResponder: false) == false)
         #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: true, duoKeyboardSync: true, focused: false, isFirstResponder: false) == true)
@@ -1007,13 +1008,437 @@ import UIKit
         #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: false, focused: true, isFirstResponder: false) == false)
         #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: true, duoKeyboardSync: false, focused: false, isFirstResponder: false) == true)
 
-        // 3. Pill accessibility ID rule: Duo hides the mounted field's ID under the collapsed pill;
+        // 3. ComposerTextView.updateUIView focus rule: Duo suppresses re-focus while resigning;
+        //    non-Duo iPhones and iPad keep 74's exact rule.
+        #expect(ComposerTextView.shouldBecomeFirstResponder(duoKeyboardSync: true, focused: true, isFirstResponder: false, hasWindow: true, isResigning: false) == true)
+        #expect(ComposerTextView.shouldBecomeFirstResponder(duoKeyboardSync: true, focused: true, isFirstResponder: false, hasWindow: true, isResigning: true) == false)
+        #expect(ComposerTextView.shouldBecomeFirstResponder(duoKeyboardSync: true, focused: false, isFirstResponder: false, hasWindow: true, isResigning: false) == false)
+        #expect(ComposerTextView.shouldBecomeFirstResponder(duoKeyboardSync: true, focused: true, isFirstResponder: true, hasWindow: true, isResigning: false) == false)
+        #expect(ComposerTextView.shouldBecomeFirstResponder(duoKeyboardSync: true, focused: true, isFirstResponder: false, hasWindow: false, isResigning: false) == false)
+        #expect(ComposerTextView.shouldBecomeFirstResponder(duoKeyboardSync: false, focused: true, isFirstResponder: false, hasWindow: true, isResigning: true) == true)
+
+        // 4. Pill accessibility ID rule: Duo hides the mounted field's ID under the collapsed pill;
         //    non-Duo iPhones and iPad always keep accessibilityID (74 rule).
         #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: true, hiddenForPill: true, accessibilityID: "composer.text") == nil)
         #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: true, hiddenForPill: false, accessibilityID: "composer.text") == "composer.text")
         #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: false, hiddenForPill: true, accessibilityID: "composer.text") == "composer.text")
         #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: false, hiddenForPill: false, accessibilityID: "composer.text") == "composer.text")
         #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: false, hiddenForPill: false, accessibilityID: nil) == nil)
+    }
+
+    @MainActor
+    @Test func duoComposerTapOutResignSuppressesStaleRefocus() throws {
+        @MainActor final class FieldState {
+            var text = "Keep this draft"
+            var focused = true
+        }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousKey?.makeKey()
+        }
+
+        // Duo path: resigning clears focused + wantsKeyboard, preserves draft text, and blocks stale re-focus.
+        let duoState = FieldState()
+        let duoParent = ComposerTextView(
+            text: Binding(
+                get: { MainActor.assumeIsolated { duoState.text } },
+                set: { value in MainActor.assumeIsolated { duoState.text = value } }
+            ),
+            placeholder: "Type / for commands",
+            focused: Binding(
+                get: { MainActor.assumeIsolated { duoState.focused } },
+                set: { value in MainActor.assumeIsolated { duoState.focused = value } }
+            ),
+            duoKeyboardSync: true
+        )
+        let duoCoord = duoParent.makeCoordinator()
+        let duoField = PasteTextView(frame: CGRect(x: 12, y: 400, width: 320, height: 44))
+        duoField.text = duoState.text
+        duoField.delegate = duoCoord
+        duoField.coordinator = duoCoord
+        root.view.addSubview(duoField)
+        defer { duoField.removeFromSuperview() }
+
+        #expect(duoField.becomeFirstResponder())
+        #expect(duoField.isFirstResponder)
+        duoCoord.wantsKeyboard = true
+
+        // Simulate a stale queued re-focus from updateUIView right before transcript tap resigns the field.
+        DispatchQueue.main.async { [weak duoCoord, weak duoField] in
+            guard let duoCoord, let duoField,
+                  ComposerTextView.shouldBecomeFirstResponder(
+                      duoKeyboardSync: true,
+                      focused: duoCoord.parent.focused,
+                      isFirstResponder: duoField.isFirstResponder,
+                      hasWindow: duoField.window != nil,
+                      isResigning: duoCoord.isResigning
+                  ) else { return }
+            duoField.becomeFirstResponder()
+        }
+
+        let resigned = duoField.resignFirstResponder()
+        #expect(resigned)
+        #expect(!duoField.isFirstResponder)
+        #expect(!duoState.focused)
+        #expect(!duoCoord.wantsKeyboard)
+        #expect(!duoCoord.isResigning)
+        #expect(duoField.text == "Keep this draft")
+        #expect(duoState.text == "Keep this draft")
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        #expect(!duoField.isFirstResponder, "Stale queued re-focus must not reopen the keyboard after transcript tap")
+        #expect(!duoState.focused)
+        #expect(duoField.text == "Keep this draft")
+
+        // Non-Duo path (`duoKeyboardSync == false`): resignFirstResponder goes straight to super as in 74.
+        let phoneState = FieldState()
+        let phoneParent = ComposerTextView(
+            text: Binding(
+                get: { MainActor.assumeIsolated { phoneState.text } },
+                set: { value in MainActor.assumeIsolated { phoneState.text = value } }
+            ),
+            placeholder: "Type / for commands",
+            focused: Binding(
+                get: { MainActor.assumeIsolated { phoneState.focused } },
+                set: { value in MainActor.assumeIsolated { phoneState.focused = value } }
+            ),
+            duoKeyboardSync: false
+        )
+        let phoneCoord = phoneParent.makeCoordinator()
+        let phoneField = PasteTextView(frame: CGRect(x: 12, y: 400, width: 320, height: 44))
+        phoneField.text = phoneState.text
+        phoneField.delegate = phoneCoord
+        phoneField.coordinator = phoneCoord
+        root.view.addSubview(phoneField)
+        defer { phoneField.removeFromSuperview() }
+
+        #expect(phoneField.becomeFirstResponder())
+        #expect(phoneField.resignFirstResponder())
+        #expect(!phoneField.isFirstResponder)
+        #expect(!phoneState.focused)
+        #expect(phoneField.text == "Keep this draft")
+    }
+
+    @MainActor
+    @Test func duoBotPickerLocatorIdentifiesAndMeasuresVisibility() throws {
+        #expect(DuoBotPickerLocator.isBotPickerIdentity(id: "chats.profile", label: nil))
+        #expect(DuoBotPickerLocator.isBotPickerIdentity(id: nil, label: "Bot: Sprout"))
+        #expect(!DuoBotPickerLocator.isBotPickerIdentity(id: "chats.search", label: "Search"))
+        #expect(!DuoBotPickerLocator.isBotPickerIdentity(id: "chats.new", label: "New Chat"))
+        #expect(!DuoBotPickerLocator.isBotPickerIdentity(id: "chat.more", label: "Chat options"))
+
+        // Pure Search / Compose / other-strip-control identity helpers.
+        #expect(DuoBotPickerLocator.isSearchIdentity(id: "chats.search", label: nil))
+        #expect(DuoBotPickerLocator.isSearchIdentity(id: nil, label: "Search"))
+        #expect(!DuoBotPickerLocator.isSearchIdentity(id: "chats.profile", label: "Bot: Sprout"))
+        #expect(DuoBotPickerLocator.isComposeIdentity(id: "chats.new", label: nil))
+        #expect(DuoBotPickerLocator.isComposeIdentity(id: nil, label: "New Chat"))
+        #expect(!DuoBotPickerLocator.isComposeIdentity(id: "chat.more", label: "Chat options"))
+        #expect(DuoBotPickerLocator.isOtherStripControlIdentity(id: "chats.search", label: nil))
+        #expect(DuoBotPickerLocator.isOtherStripControlIdentity(id: "chats.new", label: nil))
+        #expect(DuoBotPickerLocator.isOtherStripControlIdentity(id: "BackButton", label: nil))
+        #expect(DuoBotPickerLocator.isOtherStripControlIdentity(id: "chat.more", label: nil))
+        #expect(!DuoBotPickerLocator.isOtherStripControlIdentity(id: "chats.profile", label: "Bot: Sprout"))
+
+        // Pure frame-match helpers accept single-slot button/platter frames and reject multi-item bar stacks.
+        let slot = CGRect(x: 399, y: 235, width: 38, height: 38)
+        #if DEBUG
+        #expect(DuoBotPickerLocator.matchesPickerViewFrame(slot, controlFrame: slot))
+        #expect(DuoBotPickerLocator.matchesPickerViewFrame(CGRect(x: 397, y: 233, width: 42, height: 42), controlFrame: slot))
+        #expect(!DuoBotPickerLocator.matchesPickerViewFrame(CGRect(x: 396, y: 170, width: 44, height: 170), controlFrame: slot))
+        #expect(!DuoBotPickerLocator.matchesPickerViewFrame(CGRect(x: 0, y: 0, width: 0, height: 0), controlFrame: slot))
+        #endif
+
+        #expect(DuoBotPickerLocator.isSingleSlotFrame(slot, matching: slot))
+        #expect(DuoBotPickerLocator.isSingleSlotFrame(CGRect(x: 394, y: 230, width: 48, height: 48), matching: slot))
+        #expect(!DuoBotPickerLocator.isSingleSlotFrame(CGRect(x: 396, y: 175, width: 44, height: 98), matching: slot))
+        #expect(!DuoBotPickerLocator.isSingleSlotFrame(CGRect(x: 399, y: 295, width: 38, height: 38), matching: slot))
+        #expect(!DuoBotPickerLocator.isSingleSlotFrame(CGRect(x: 0, y: 0, width: 0, height: 0), matching: slot))
+
+        #expect(DuoBotPickerLocator.isSingleSlotHeight(slot))
+        #expect(!DuoBotPickerLocator.isSingleSlotHeight(CGRect(x: 396, y: 170, width: 44, height: 170)))
+        #expect(!DuoBotPickerLocator.isSingleSlotHeight(CGRect(x: 399, y: 235, width: 38, height: 0)))
+
+        let band: (minX: CGFloat, maxX: CGFloat) = (382, 466)
+        #expect(DuoBotPickerLocator.overlapsStripBand(slot, band: band))
+        #expect(DuoBotPickerLocator.overlapsStripBand(CGRect(x: 0, y: 0, width: 466, height: 678), band: band))
+        #expect(!DuoBotPickerLocator.overlapsStripBand(CGRect(x: 0, y: 0, width: 382, height: 678), band: band))
+        #expect(DuoBotPickerLocator.isContainedInStripBand(CGRect(x: 396, y: 170, width: 44, height: 170), band: band))
+        #expect(!DuoBotPickerLocator.isContainedInStripBand(CGRect(x: 396, y: 170, width: 44, height: 0), band: band))
+        #expect(!DuoBotPickerLocator.isContainedInStripBand(CGRect(x: 0, y: 0, width: 466, height: 678), band: band))
+
+        #if DEBUG
+        // Pure frameShift helper measures largest move in points (center and edges).
+        let composeSlot = CGRect(x: 399, y: 295, width: 38, height: 38)
+        #expect(DuoBotPickerLocator.frameShift(from: composeSlot, to: composeSlot) == 0)
+        #expect(abs(DuoBotPickerLocator.frameShift(from: composeSlot, to: slot) - 60.0) < 0.001)
+        #expect(abs(DuoBotPickerLocator.frameShift(from: composeSlot, to: CGRect(x: 399, y: 295.5, width: 38, height: 38)) - 0.5) < 0.001)
+        #expect(abs(DuoBotPickerLocator.frameShift(from: composeSlot, to: CGRect(x: 402, y: 299, width: 38, height: 38)) - 5.0) < 0.001)
+        #expect(abs(DuoBotPickerLocator.frameShift(from: composeSlot, to: CGRect(x: 399, y: 295, width: 42, height: 38)) - 4.0) < 0.001)
+        #endif
+
+        // While an opacity animation runs, effectiveOpacity reads presentation layer opacity.
+        #expect(DuoBotPickerLocator.effectiveOpacity(viewAlpha: 0, layerOpacity: 0, presentationOpacity: 0.45, hasActiveAnimations: true) > 0.4)
+        #expect(DuoBotPickerLocator.effectiveOpacity(viewAlpha: 0, layerOpacity: 0, presentationOpacity: 0.005, hasActiveAnimations: true) <= 0.01)
+        #expect(DuoBotPickerLocator.effectiveOpacity(viewAlpha: 0, layerOpacity: 0, presentationOpacity: 0.8, hasActiveAnimations: false) == 0)
+        #expect(DuoBotPickerLocator.effectiveOpacity(viewAlpha: 1, layerOpacity: 1, presentationOpacity: nil, hasActiveAnimations: false) == 1)
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let picker = UIButton(type: .custom)
+        picker.accessibilityIdentifier = "chats.profile"
+        picker.accessibilityLabel = "Bot: Sprout"
+        picker.frame = CGRect(x: 400, y: 120, width: 44, height: 44)
+        root.view.addSubview(picker)
+
+        // outermostUniqueViews deduplicates by ObjectIdentifier and drops descendants of included wrappers.
+        let wrapper = UIView(frame: CGRect(x: 396, y: 232, width: 44, height: 44))
+        let inner = UIButton(type: .custom)
+        inner.frame = CGRect(x: 3, y: 3, width: 38, height: 38)
+        wrapper.addSubview(inner)
+        let uniqueViews = DuoBotPickerLocator.outermostUniqueViews([inner, wrapper, inner, picker])
+        #expect(uniqueViews.map(ObjectIdentifier.init) == [
+            ObjectIdentifier(wrapper),
+            ObjectIdentifier(picker),
+        ])
+
+        #expect(DuoBotPickerLocator.isEffectivelyVisible(picker, in: window))
+        picker.alpha = 0
+        #expect(!DuoBotPickerLocator.isEffectivelyVisible(picker, in: window))
+        picker.alpha = 1
+        #expect(DuoBotPickerLocator.isEffectivelyVisible(picker, in: window))
+        picker.removeFromSuperview()
+        #expect(!DuoBotPickerLocator.isEffectivelyVisible(picker, in: window))
+    }
+
+    @MainActor
+    @Test func duoBotPickerLocatorFindsSingleSlotViewInZeroHeightVerticalBar() throws {
+        @MainActor final class TrailingStripTestWindow: UIWindow {
+            override var safeAreaInsets: UIEdgeInsets {
+                UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 84)
+            }
+        }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = TrailingStripTestWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        // Zero-height vertical bar wrapper holding a multi-item strip stack (Search, Bot platter, Compose).
+        let zeroBar = UIView(frame: .zero)
+        let stack = UIView(frame: CGRect(x: 396, y: 170, width: 44, height: 170))
+        let search = UIButton(type: .system)
+        search.accessibilityIdentifier = "chats.search"
+        search.accessibilityLabel = "Search"
+        search.frame = CGRect(x: 3, y: 5, width: 38, height: 38)
+
+        let botPlatter = UIView(frame: CGRect(x: 0, y: 62, width: 44, height: 44))
+        let botButton = UIButton(type: .custom)
+        botButton.accessibilityIdentifier = "chats.profile"
+        botButton.accessibilityLabel = "Bot: Sprout"
+        botButton.frame = CGRect(x: 3, y: 3, width: 38, height: 38)
+        botPlatter.addSubview(botButton)
+
+        let compose = UIButton(type: .system)
+        compose.accessibilityIdentifier = "chats.new"
+        compose.accessibilityLabel = "New Chat"
+        compose.frame = CGRect(x: 3, y: 125, width: 38, height: 38)
+
+        stack.addSubview(search)
+        stack.addSubview(botPlatter)
+        stack.addSubview(compose)
+        zeroBar.addSubview(stack)
+        root.view.addSubview(zeroBar)
+        window.layoutIfNeeded()
+
+        let found = DuoBotPickerLocator.pickerViews(in: window)
+        let first = try #require(found.first)
+        #expect(found.count == 1)
+        #expect(ObjectIdentifier(first) == ObjectIdentifier(botPlatter))
+        #expect(ObjectIdentifier(first) != ObjectIdentifier(stack))
+        #expect(ObjectIdentifier(first) != ObjectIdentifier(search))
+        #expect(ObjectIdentifier(first) != ObjectIdentifier(compose))
+
+        #if DEBUG
+        // Ancestor animation check detects opacity fade on parent platter and clears after removal.
+        #expect(!DuoBotPickerLocator.hasActiveAnimationInAncestorChain(botButton, in: window))
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = Float(1)
+        fade.toValue = Float(0)
+        fade.duration = DuoBotPickerLocator.pushHideDuration
+        botPlatter.layer.add(fade, forKey: DuoBotPickerLocator.fadeAnimationKey)
+        #expect(DuoBotPickerLocator.hasActiveAnimationInAncestorChain(botButton, in: window))
+        DuoBotPickerLocator.removeOpacityAnimations(from: botPlatter.layer)
+        #expect(!DuoBotPickerLocator.hasActiveAnimationInAncestorChain(botButton, in: window))
+
+        // Fading the single-slot platter leaves Search and Compose window frames unchanged (0.0 pt shift).
+        let searchBefore = search.convert(search.bounds, to: window)
+        let composeBefore = compose.convert(compose.bounds, to: window)
+        botPlatter.alpha = 0
+        window.layoutIfNeeded()
+        #expect(DuoBotPickerLocator.frameShift(from: searchBefore, to: search.convert(search.bounds, to: window)) == 0)
+        #expect(DuoBotPickerLocator.frameShift(from: composeBefore, to: compose.convert(compose.bounds, to: window)) == 0)
+        #endif
+    }
+
+    @MainActor
+    @Test func duoBotPickerFadeNeverFadesMoreGlassOutsideFirstScanAncestors() throws {
+        @MainActor final class TrailingStripTestWindow: UIWindow {
+            override var safeAreaInsets: UIEdgeInsets {
+                UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 84)
+            }
+        }
+        @MainActor final class AXCountingView: UIView {
+            var axQueryCount = 0
+            override var accessibilityElements: [Any]? {
+                get {
+                    axQueryCount += 1
+                    return super.accessibilityElements
+                }
+                set { super.accessibilityElements = newValue }
+            }
+            override func accessibilityElementCount() -> Int {
+                axQueryCount += 1
+                return super.accessibilityElementCount()
+            }
+        }
+
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = TrailingStripTestWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let rootVC = UIViewController()
+        let nav = UINavigationController(rootViewController: rootVC)
+        window.rootViewController = nav
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        // Content outside the strip band must never be asked for accessibility children.
+        let outsideContent = AXCountingView(frame: CGRect(x: 0, y: 0, width: 382, height: 678))
+        rootVC.view.addSubview(outsideContent)
+
+        // Mount a strip container inside nav.navigationBar holding two sibling bar groups:
+        // 1) pickerGroup with Search, Bot platter (single-slot), Compose
+        // 2) incomingBarGroup with a stand-in for More's glass at the picker's exact slot (399, 235, 38, 38)
+        let stripContainer = UIView(frame: nav.navigationBar.convert(CGRect(x: 382, y: 0, width: 84, height: 678), from: window))
+        let pickerGroup = UIView(frame: CGRect(x: 14, y: 170, width: 44, height: 170))
+        let search = UIButton(type: .system)
+        search.accessibilityIdentifier = "chats.search"
+        search.accessibilityLabel = "Search"
+        search.frame = CGRect(x: 3, y: 5, width: 38, height: 38)
+
+        let botPlatter = UIView(frame: CGRect(x: 0, y: 62, width: 44, height: 44))
+        let botButton = UIButton(type: .custom)
+        botButton.accessibilityIdentifier = "chats.profile"
+        botButton.accessibilityLabel = "Bot: Sprout"
+        botButton.frame = CGRect(x: 3, y: 3, width: 38, height: 38)
+        botPlatter.addSubview(botButton)
+
+        let compose = UIButton(type: .system)
+        compose.accessibilityIdentifier = "chats.new"
+        compose.accessibilityLabel = "New Chat"
+        compose.frame = CGRect(x: 3, y: 125, width: 38, height: 38)
+
+        pickerGroup.addSubview(search)
+        pickerGroup.addSubview(botPlatter)
+        pickerGroup.addSubview(compose)
+
+        // Stand-in for chat's More glass sitting at the picker's exact slot (399, 235, 38, 38)
+        // in another parent inside the same tall strip container.
+        let incomingBarGroup = UIView(frame: CGRect(x: 14, y: 170, width: 44, height: 170))
+        let moreGlass = UIView(frame: CGRect(x: 3, y: 65, width: 38, height: 38))
+        incomingBarGroup.addSubview(moreGlass)
+
+        stripContainer.addSubview(pickerGroup)
+        stripContainer.addSubview(incomingBarGroup)
+        nav.navigationBar.addSubview(stripContainer)
+        window.layoutIfNeeded()
+
+        let firstScan = DuoBotPickerLocator.scanPicker(in: window, nav: nav)
+        #expect(outsideContent.axQueryCount == 0)
+        #expect(firstScan.targets.map(ObjectIdentifier.init) == [ObjectIdentifier(botPlatter)])
+        #expect(!firstScan.targets.contains { ObjectIdentifier($0) == ObjectIdentifier(moreGlass) })
+        #expect(firstScan.singleSlotAncestors.allSatisfy {
+            DuoBotPickerLocator.isSingleSlotHeight($0.convert($0.bounds, to: window))
+        })
+
+        // Simulate UIKit inserting a second More glass stand-in right before the alongside block runs,
+        // even inside pickerGroup at the exact picker slot. Because the first scan found the picker,
+        // resolveAlongsideTargets does not re-scan and never fades either More glass view.
+        let lateMoreGlass = UIView(frame: CGRect(x: 3, y: 65, width: 38, height: 38))
+        pickerGroup.addSubview(lateMoreGlass)
+        window.layoutIfNeeded()
+
+        let alongsideTargets = DuoBotPickerLocator.resolveAlongsideTargets(initialScan: firstScan, in: window)
+        #expect(alongsideTargets.map(ObjectIdentifier.init) == [ObjectIdentifier(botPlatter)])
+
+        let bridge = DuoChatsRootBarBridge.Controller(active: true)
+        bridge.fadeBotPickerViews(alongsideTargets, animated: false, in: window, nav: nav)
+        #expect(botPlatter.alpha == 0)
+        #expect(moreGlass.alpha == 1)
+        #expect(lateMoreGlass.alpha == 1)
+        bridge.restoreHiddenBotPicker()
+        #expect(botPlatter.alpha == 1)
+
+        // Fallback path: even when targets is empty, tall ancestors (> 1 slot) are rejected and
+        // single-slot views at the picker's slot outside the first scan's single-slot ancestors are never returned.
+        let fallbackScan = DuoBotPickerLocator.PickerScan(
+            targets: [],
+            singleSlotAncestors: [botPlatter, pickerGroup, stripContainer]
+        )
+        let filtered = DuoBotPickerLocator.filterUnderSingleSlotAncestors(
+            [botButton, moreGlass, lateMoreGlass],
+            allowedAncestors: fallbackScan.singleSlotAncestors,
+            in: window
+        )
+        #expect(filtered.map(ObjectIdentifier.init) == [ObjectIdentifier(botButton)])
+        let fallbackTargets = DuoBotPickerLocator.resolveAlongsideTargets(initialScan: fallbackScan, in: window)
+        #expect(fallbackTargets.map(ObjectIdentifier.init) == [ObjectIdentifier(botPlatter)])
+        #expect(!fallbackTargets.contains { ObjectIdentifier($0) == ObjectIdentifier(moreGlass) })
+        #expect(!fallbackTargets.contains { ObjectIdentifier($0) == ObjectIdentifier(lateMoreGlass) })
+
+        // Real original alpha restore: a partially faded view restores to its real alpha, not 1.
+        botPlatter.alpha = 0.25
+        bridge.fadeBotPickerViews([botPlatter], animated: false, in: window, nav: nav)
+        #expect(botPlatter.alpha == 0)
+        bridge.restoreHiddenBotPicker()
+        #expect(abs(botPlatter.alpha - 0.25) < 0.001)
+
+        // Screen-coordinate conversion for UIAccessibilityElement.accessibilityFrame resolves picker view.
+        botPlatter.removeFromSuperview()
+        let axSlotHost = UIView(frame: CGRect(x: 14, y: 170, width: 44, height: 170))
+        let unlabeledSlot = UIView(frame: CGRect(x: 3, y: 65, width: 38, height: 38))
+        axSlotHost.addSubview(unlabeledSlot)
+        let axElement = UIAccessibilityElement(accessibilityContainer: axSlotHost)
+        axElement.accessibilityIdentifier = "chats.profile"
+        axElement.accessibilityLabel = "Bot: Sprout"
+        axElement.accessibilityFrame = UIAccessibility.convertToScreenCoordinates(
+            CGRect(x: 399, y: 235, width: 38, height: 38),
+            in: window
+        )
+        axSlotHost.accessibilityElements = [axElement]
+        stripContainer.addSubview(axSlotHost)
+        window.layoutIfNeeded()
+
+        let axScan = DuoBotPickerLocator.scanPicker(in: window, nav: nav)
+        #expect(axScan.targets.map(ObjectIdentifier.init) == [ObjectIdentifier(unlabeledSlot)])
     }
 
     #if DEBUG
@@ -1028,6 +1453,39 @@ import UIKit
             cancelled: false
         )
         #expect(push.formatted == "push|start=0.000|end=0.350|items=0.017|tabbar=hidden|canceled=false")
+
+        let pushWithEpoch = DuoMotionProbe.MotionRecord(
+            caseName: "push",
+            start: 100.0,
+            end: 100.350,
+            firstItems: 100.017,
+            firstTabBar: nil,
+            tabBarExpected: false,
+            cancelled: false,
+            startEpoch: 1796456534.742
+        )
+        #expect(pushWithEpoch.formatted == "push|start=0.000|end=0.350|items=0.017|tabbar=hidden|canceled=false|startEpoch=1796456534.742")
+
+        let pushDetail = DuoMotionProbe.PushDetailRecord(
+            start: 100.0,
+            firstNavItemSet: 100.0,
+            firstBarLayout: 100.140,
+            lastPickerVisible: 100.080,
+            pickerSeen: 5,
+            pickerFound: 1,
+            faded: 1,
+            maxSearchShift: 0.0,
+            maxComposeShift: 0.4
+        )
+        #expect(pushDetail.formatted == "push-detail|navItemSet=0.000|barLayout=0.140|pickerGone=0.080|pickerSeen=5|pickerFound=1|faded=1|searchShift=0.0|composeShift=0.4")
+
+        let pushDetailGoneAtStart = DuoMotionProbe.PushDetailRecord(
+            start: 100.0,
+            firstNavItemSet: 100.0,
+            firstBarLayout: 100.140,
+            lastPickerVisible: nil
+        )
+        #expect(pushDetailGoneAtStart.formatted == "push-detail|navItemSet=0.000|barLayout=0.140|pickerGone=0.000|pickerSeen=0|pickerFound=0|faded=0|searchShift=missing|composeShift=missing")
 
         let pop = DuoMotionProbe.MotionRecord(
             caseName: "pop-swipe",

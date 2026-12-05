@@ -458,6 +458,20 @@ struct ComposerTextView: UIViewRepresentable {
         duoKeyboardSync && hiddenForPill ? nil : accessibilityID
     }
 
+    /// Pure rule for `updateUIView`: whether the field should request first responder.
+    /// On the Duo (`duoKeyboardSync == true`), a resign in progress suppresses a stale re-focus so
+    /// tapping the transcript ends editing cleanly while `keyboardWillHideNotification` updates SwiftUI
+    /// state. On non-Duo iPhones and the iPad (`duoKeyboardSync == false`), 74's rule applies unchanged.
+    nonisolated static func shouldBecomeFirstResponder(
+        duoKeyboardSync: Bool,
+        focused: Bool,
+        isFirstResponder: Bool,
+        hasWindow: Bool,
+        isResigning: Bool
+    ) -> Bool {
+        focused && !isFirstResponder && hasWindow && (!duoKeyboardSync || !isResigning)
+    }
+
     static let acceptedTypes: [UTType] = [.image, .movie, .pdf, .audio, .plainText, .text, .fileURL, .data]
 
     func makeUIView(context: Context) -> PasteTextView {
@@ -535,6 +549,33 @@ struct ComposerTextView: UIViewRepresentable {
         }
         if context.coordinator.wantsKeyboard, v.window != nil {
             context.coordinator.bringKeyboard(v)
+        } else if duoKeyboardSync {
+            if Self.shouldBecomeFirstResponder(
+                duoKeyboardSync: true,
+                focused: focused,
+                isFirstResponder: v.isFirstResponder,
+                hasWindow: v.window != nil,
+                isResigning: context.coordinator.isResigning
+            ) {
+                let coordinator = context.coordinator
+                DispatchQueue.main.async { [weak coordinator, weak v] in
+                    guard let coordinator, let v,
+                          Self.shouldBecomeFirstResponder(
+                              duoKeyboardSync: true,
+                              focused: coordinator.parent.focused,
+                              isFirstResponder: v.isFirstResponder,
+                              hasWindow: v.window != nil,
+                              isResigning: coordinator.isResigning
+                          ) else { return }
+                    v.becomeFirstResponder()
+                }
+            } else if !focused, v.isFirstResponder {
+                let coordinator = context.coordinator
+                DispatchQueue.main.async { [weak coordinator, weak v] in
+                    guard let coordinator, let v, !coordinator.parent.focused, v.isFirstResponder else { return }
+                    v.resignFirstResponder()
+                }
+            }
         } else if focused, !v.isFirstResponder, v.window != nil {
             DispatchQueue.main.async { v.becomeFirstResponder() }
         } else if !focused, v.isFirstResponder {
@@ -576,7 +617,10 @@ struct ComposerTextView: UIViewRepresentable {
         /// begin of editing don't touch `focused`).
         var appliedRefocus = 0
         var wantsKeyboard = false
-        private var refocusing = false
+        fileprivate(set) var refocusing = false
+        /// Duo only: true synchronously while `PasteTextView.resignFirstResponder()` is running so
+        /// SwiftUI updates triggered by `keyboardWillHideNotification` do not queue a stale re-focus.
+        var isResigning = false
 
         /// 60: the keyboard for a field with a window, once: first responder if it isn't; resign and become it again if it
         /// is (its keyboard didn't come back with it).
@@ -673,14 +717,16 @@ final class PasteTextView: UITextView {
 
     /// Pure rule for `didMoveToWindow()`: on non-Duo iPhones and the iPad (`duoKeyboardSync == false`),
     /// only an explicit `wantsKeyboard` request (74's rule) brings the keyboard back; on the Duo
-    /// (`duoKeyboardSync == true`), a focused field that is not yet first responder also brings it back.
+    /// (`duoKeyboardSync == true`), a focused field that is not yet first responder also brings it back,
+    /// unless a resign is in progress.
     nonisolated static func shouldBringKeyboardOnWindowMove(
         wantsKeyboard: Bool,
         duoKeyboardSync: Bool,
         focused: Bool,
-        isFirstResponder: Bool
+        isFirstResponder: Bool,
+        isResigning: Bool = false
     ) -> Bool {
-        wantsKeyboard || (duoKeyboardSync && focused && !isFirstResponder)
+        wantsKeyboard || (duoKeyboardSync && focused && !isFirstResponder && !isResigning)
     }
 
     /// 60: a keyboard request made before the field had a window is met as soon as it has one.
@@ -691,10 +737,31 @@ final class PasteTextView: UITextView {
                wantsKeyboard: coordinator.wantsKeyboard,
                duoKeyboardSync: coordinator.parent.duoKeyboardSync,
                focused: coordinator.parent.focused,
-               isFirstResponder: isFirstResponder
+               isFirstResponder: isFirstResponder,
+               isResigning: coordinator.isResigning
            ) {
             coordinator.bringKeyboard(self)
         }
+    }
+
+    /// Duo only: when ending editing (for example tapping the transcript), clear any stale keyboard
+    /// request and mark `isResigning` for the synchronous `keyboardWillHideNotification` pass so
+    /// `ComposerTextView.updateUIView` cannot re-focus the mounted field before `focused` flips false.
+    /// Non-Duo iPhones and the iPad call `super.resignFirstResponder()` directly as in 74.
+    override func resignFirstResponder() -> Bool {
+        guard let coordinator, coordinator.parent.duoKeyboardSync else {
+            return super.resignFirstResponder()
+        }
+        coordinator.isResigning = true
+        if !coordinator.refocusing {
+            coordinator.wantsKeyboard = false
+        }
+        defer { coordinator.isResigning = false }
+        let resigned = super.resignFirstResponder()
+        if resigned, !coordinator.refocusing, coordinator.parent.focused {
+            coordinator.parent.focused = false
+        }
+        return resigned
     }
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {

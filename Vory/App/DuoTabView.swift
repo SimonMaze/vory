@@ -1298,27 +1298,819 @@ struct DuoTabBarHider: UIViewControllerRepresentable {
     }
 }
 
+/// Locates the Duo vertical strip's root bot picker (`chats.profile` / `"Bot:"`) so root pushes can
+/// keep the stock `UIBarButtonItem` in layout (pinning Search and Compose in place with zero shift)
+/// while fading its rendered single-slot view cleanly out before the stock bar morph starts, and
+/// restoring it on cancel, dismantle, deactivation, or return to the root.
+@MainActor enum DuoBotPickerLocator {
+    nonisolated static let pushHideDuration: CFTimeInterval = 0.08
+    nonisolated static let fadeAnimationKey = "vory.duo.botPickerPushFade"
+
+    struct PickerScan {
+        var targets: [UIView]
+        var singleSlotAncestors: [UIView]
+    }
+
+    nonisolated static func isBotPickerIdentity(id: String?, label: String?) -> Bool {
+        if let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), id == "chats.profile" {
+            return true
+        }
+        if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), label.hasPrefix("Bot:") {
+            return true
+        }
+        return false
+    }
+
+    nonisolated static func isSearchIdentity(id: String?, label: String?) -> Bool {
+        if let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), id == "chats.search" {
+            return true
+        }
+        if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), label == "Search" {
+            return true
+        }
+        return false
+    }
+
+    nonisolated static func isComposeIdentity(id: String?, label: String?) -> Bool {
+        if let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), id == "chats.new" {
+            return true
+        }
+        if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), label == "New Chat" {
+            return true
+        }
+        return false
+    }
+
+    nonisolated static func isOtherStripControlIdentity(id: String?, label: String?) -> Bool {
+        if isSearchIdentity(id: id, label: label) || isComposeIdentity(id: id, label: label) {
+            return true
+        }
+        if let id = id?.trimmingCharacters(in: .whitespacesAndNewlines),
+           id == "BackButton" || id == "chat.back" || id == "chat.more" {
+            return true
+        }
+        if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines),
+           label == "Back" || label == "Chat options" {
+            return true
+        }
+        return false
+    }
+
+    /// True when `frame` fits a single vertical-strip item slot (38x38 button up to a ~56x56 glass
+    /// platter wrapper) centered on `controlFrame`, strictly smaller than any multi-item stack container
+    /// (two adjacent vertical strip slots span >= 98 pt).
+    nonisolated static func isSingleSlotFrame(_ frame: CGRect, matching controlFrame: CGRect) -> Bool {
+        frame.width >= 16 && frame.width <= 68
+            && frame.height >= 16 && frame.height <= 68
+            && abs(frame.midX - controlFrame.midX) <= 12
+            && abs(frame.midY - controlFrame.midY) <= 12
+    }
+
+    nonisolated static func isSingleSlotHeight(_ frame: CGRect) -> Bool {
+        frame.height >= 16 && frame.height <= 68
+    }
+
+    nonisolated static func overlapsStripBand(_ frame: CGRect, band: (minX: CGFloat, maxX: CGFloat)) -> Bool {
+        frame.width > 0 && frame.height > 0
+            && frame.maxX > band.minX
+            && frame.minX < band.maxX
+    }
+
+    nonisolated static func isContainedInStripBand(_ frame: CGRect, band: (minX: CGFloat, maxX: CGFloat)) -> Bool {
+        let maxWidth = max(110, band.maxX - band.minX + 20)
+        return frame.width >= 16 && frame.width <= maxWidth
+            && frame.height > 0
+            && frame.minX >= band.minX - 10
+            && frame.maxX <= band.maxX + 10
+    }
+
+    #if DEBUG
+    nonisolated static func matchesPickerViewFrame(_ viewFrame: CGRect, controlFrame: CGRect) -> Bool {
+        viewFrame.width >= 16 && viewFrame.width <= 120
+            && viewFrame.height >= 16 && viewFrame.height <= 120
+            && abs(viewFrame.minX - controlFrame.minX) <= 12
+            && abs(viewFrame.minY - controlFrame.minY) <= 12
+            && abs(viewFrame.maxX - controlFrame.maxX) <= 12
+            && abs(viewFrame.maxY - controlFrame.maxY) <= 12
+    }
+
+    /// Largest displacement in points between `baseline` and `current` (center distance and edges).
+    nonisolated static func frameShift(from baseline: CGRect, to current: CGRect) -> CGFloat {
+        let centerDist = hypot(current.midX - baseline.midX, current.midY - baseline.midY)
+        let edgeDelta = max(
+            abs(current.minX - baseline.minX),
+            abs(current.minY - baseline.minY),
+            abs(current.maxX - baseline.maxX),
+            abs(current.maxY - baseline.maxY)
+        )
+        return max(centerDist, edgeDelta)
+    }
+
+    static func hasActiveAnimationInAncestorChain(_ view: UIView, in window: UIWindow) -> Bool {
+        guard view.window === window else { return false }
+        var cursor: UIView? = view
+        while let current = cursor, current !== window {
+            if !(current.layer.animationKeys()?.isEmpty ?? true) {
+                return true
+            }
+            cursor = current.superview
+        }
+        return false
+    }
+    #endif
+
+    /// Deduplicates views by identity and drops any view that is a descendant of another view in the
+    /// result so fading never double-applies opacity to both a slot wrapper and its child button.
+    static func outermostUniqueViews(_ views: [UIView]) -> [UIView] {
+        var seen: Set<ObjectIdentifier> = []
+        var unique: [UIView] = []
+        for view in views {
+            if seen.insert(ObjectIdentifier(view)).inserted {
+                unique.append(view)
+            }
+        }
+        return unique.filter { candidate in
+            !unique.contains { other in other !== candidate && candidate.isDescendant(of: other) }
+        }
+    }
+
+    nonisolated static func effectiveOpacity(
+        viewAlpha: CGFloat,
+        layerOpacity: Float,
+        presentationOpacity: Float?,
+        hasActiveAnimations: Bool
+    ) -> Double {
+        if hasActiveAnimations, let presentationOpacity {
+            return Double(presentationOpacity)
+        }
+        return min(Double(viewAlpha), Double(layerOpacity))
+    }
+
+    static func stripBand(in window: UIWindow) -> (minX: CGFloat, maxX: CGFloat)? {
+        let ins = window.safeAreaInsets
+        let safe = EdgeInsets(top: ins.top, leading: ins.left, bottom: ins.bottom, trailing: ins.right)
+        if let status = VoryTabBar.statusStrip(safe) {
+            return status == .leading
+                ? (0, safe.leading)
+                : (window.bounds.width - safe.trailing, window.bounds.width)
+        }
+        if #available(iOS 27.1, *) {
+            let winEdge = window.traitCollection.verticalBarEdge
+            let vcEdge = window.rootViewController?.traitCollection.verticalBarEdge ?? .unspecified
+            let effective = winEdge != .unspecified ? winEdge : vcEdge
+            if effective == .trailing {
+                let width = max(safe.trailing, 84)
+                return (window.bounds.width - width, window.bounds.width)
+            }
+            if effective == .leading {
+                let width = max(safe.leading, 84)
+                return (0, width)
+            }
+        }
+        return nil
+    }
+
+    static func hasVerticalStrip(in window: UIWindow?) -> Bool {
+        guard let window else { return false }
+        return stripBand(in: window) != nil
+    }
+
+    static func removeOpacityAnimations(from layer: CALayer) {
+        layer.removeAnimation(forKey: fadeAnimationKey)
+        guard let keys = layer.animationKeys() else { return }
+        for key in keys {
+            if key.localizedCaseInsensitiveContains("opacity") {
+                layer.removeAnimation(forKey: key)
+            } else if let prop = layer.animation(forKey: key) as? CAPropertyAnimation,
+                      prop.keyPath == "opacity" {
+                layer.removeAnimation(forKey: key)
+            }
+        }
+    }
+
+    /// True when `view` is attached to `window` and every ancestor up to `window` is unhidden with
+    /// combined on-screen opacity above 0.01 (reading presentation layers while an animation runs).
+    static func isEffectivelyVisible(_ view: UIView, in window: UIWindow) -> Bool {
+        guard view.window === window else { return false }
+        var combined = 1.0
+        var cursor: UIView? = view
+        while let current = cursor, current !== window {
+            if current.isHidden || current.layer.isHidden { return false }
+            let hasAnims = !(current.layer.animationKeys()?.isEmpty ?? true)
+            let op = effectiveOpacity(
+                viewAlpha: current.alpha,
+                layerOpacity: current.layer.opacity,
+                presentationOpacity: current.layer.presentation()?.opacity,
+                hasActiveAnimations: hasAnims
+            )
+            combined *= op
+            if combined <= 0.01 { return false }
+            cursor = current.superview
+        }
+        return combined > 0.01
+    }
+
+    private struct MatchedSlot {
+        var view: UIView?
+        var ownerView: UIView?
+        var frame: CGRect
+    }
+
+    private static func isMutedView(_ view: UIView) -> Bool {
+        view.isHidden || view.alpha <= 0.01
+    }
+
+    private static func isShownInWindow(_ view: UIView?, window: UIWindow) -> Bool {
+        guard let start = view, start.window === window else { return false }
+        var cursor: UIView? = start
+        while let current = cursor, current !== window {
+            if isMutedView(current) { return false }
+            cursor = current.superview
+        }
+        return true
+    }
+
+    private static func cleanText(_ text: String?) -> String {
+        (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func accessibilityIdentifier(of obj: NSObject) -> String {
+        if let view = obj as? UIView {
+            return cleanText(view.accessibilityIdentifier)
+        }
+        if let element = obj as? UIAccessibilityElement {
+            return cleanText(element.accessibilityIdentifier)
+        }
+        if let item = obj as? UIBarItem {
+            return cleanText(item.accessibilityIdentifier)
+        }
+        if let identifiable = obj as? UIAccessibilityIdentification {
+            return cleanText(identifiable.accessibilityIdentifier)
+        }
+        return ""
+    }
+
+    private static func firstDescendantLabel(in obj: NSObject, depth: Int = 0) -> String? {
+        let spoken = cleanText(obj.accessibilityLabel)
+        if !spoken.isEmpty { return spoken }
+        if let label = obj as? UILabel {
+            let text = cleanText(label.text)
+            if !text.isEmpty { return text }
+        }
+        guard depth < 8 else { return nil }
+        if let elements = obj.accessibilityElements, !elements.isEmpty {
+            for case let child as NSObject in elements where child !== obj {
+                if let found = firstDescendantLabel(in: child, depth: depth + 1) { return found }
+            }
+        } else if !obj.isAccessibilityElement {
+            let count = obj.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for i in 0..<min(count, 32) {
+                    if let child = obj.accessibilityElement(at: i) as? NSObject, child !== obj,
+                       let found = firstDescendantLabel(in: child, depth: depth + 1) {
+                        return found
+                    }
+                }
+            }
+        }
+        if let view = obj as? UIView {
+            for sub in view.subviews where !isMutedView(sub) {
+                if let found = firstDescendantLabel(in: sub, depth: depth + 1) { return found }
+            }
+        }
+        return nil
+    }
+
+    private static func firstDescendantIdentifier(in obj: NSObject, depth: Int = 0) -> String? {
+        let own = accessibilityIdentifier(of: obj)
+        if !own.isEmpty {
+            if depth > 0, let iv = obj as? UIImageView, !iv.isAccessibilityElement,
+               let imgID = iv.image?.accessibilityIdentifier, own == cleanText(imgID) {
+                // Ignore UIImageView's implicit UIImage identifier fallback inside a control.
+            } else {
+                return own
+            }
+        }
+        guard depth < 8 else { return nil }
+        if let elements = obj.accessibilityElements, !elements.isEmpty {
+            for case let child as NSObject in elements where child !== obj {
+                if let found = firstDescendantIdentifier(in: child, depth: depth + 1) { return found }
+            }
+        } else if !obj.isAccessibilityElement {
+            let count = obj.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for i in 0..<min(count, 32) {
+                    if let child = obj.accessibilityElement(at: i) as? NSObject, child !== obj,
+                       let found = firstDescendantIdentifier(in: child, depth: depth + 1) {
+                        return found
+                    }
+                }
+            }
+        }
+        if let view = obj as? UIView {
+            for sub in view.subviews where !isMutedView(sub) {
+                if let found = firstDescendantIdentifier(in: sub, depth: depth + 1) { return found }
+            }
+        }
+        return nil
+    }
+
+    /// True if `obj` or any descendant carries the identity of Search, Compose, Back, or More,
+    /// ensuring we never fade a container that owns another strip button.
+    static func containsOtherStripControl(_ obj: NSObject, depth: Int = 0) -> Bool {
+        let id = accessibilityIdentifier(of: obj)
+        let label = cleanText(obj.accessibilityLabel)
+        if isOtherStripControlIdentity(id: id, label: label) {
+            return true
+        }
+        guard depth < 8 else { return false }
+        if let elements = obj.accessibilityElements, !elements.isEmpty {
+            for case let child as NSObject in elements where child !== obj {
+                if containsOtherStripControl(child, depth: depth + 1) { return true }
+            }
+        } else if !obj.isAccessibilityElement {
+            let count = obj.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for i in 0..<min(count, 32) {
+                    if let child = obj.accessibilityElement(at: i) as? NSObject, child !== obj,
+                       containsOtherStripControl(child, depth: depth + 1) {
+                        return true
+                    }
+                }
+            }
+        }
+        if let view = obj as? UIView {
+            for sub in view.subviews where !isMutedView(sub) {
+                if containsOtherStripControl(sub, depth: depth + 1) { return true }
+            }
+        }
+        return false
+    }
+
+    private static func activeTabBarController(in window: UIWindow, nav: UINavigationController?) -> UITabBarController? {
+        if let tbc = nav?.tabBarController { return tbc }
+        guard var front = window.rootViewController else { return nil }
+        while let presented = front.presentedViewController, !presented.isBeingDismissed {
+            front = presented
+        }
+        var queue: [UIViewController] = [front]
+        var seen = 0
+        while !queue.isEmpty, seen < 32 {
+            seen += 1
+            let current = queue.removeFirst()
+            if let tbc = current as? UITabBarController { return tbc }
+            queue.append(contentsOf: current.children)
+        }
+        return nil
+    }
+
+    private static func navigationBarRoots(in window: UIWindow, nav: UINavigationController?) -> [UIView] {
+        var bars: [UIView] = []
+        var seen: Set<ObjectIdentifier> = []
+
+        func addBar(_ bar: UINavigationBar?) {
+            guard let bar, isShownInWindow(bar, window: window) else { return }
+            if seen.insert(ObjectIdentifier(bar)).inserted {
+                bars.append(bar)
+            }
+        }
+
+        addBar(nav?.navigationBar)
+        addBar(nav?.navigationController?.navigationBar)
+        if let tbc = activeTabBarController(in: window, nav: nav) {
+            if #available(iOS 18.0, *) {
+                addBar(tbc.selectedTab?.managingTabGroup?.managingNavigationController?.navigationBar)
+                addBar((tbc.selectedTab?.viewController as? UINavigationController)?.navigationBar)
+            }
+            addBar((tbc.selectedViewController as? UINavigationController)?.navigationBar)
+        }
+        if let rootNav = window.rootViewController as? UINavigationController {
+            addBar(rootNav.navigationBar)
+        }
+        return bars
+    }
+
+    private static func stripChromeFallbackRoots(
+        in window: UIWindow,
+        nav: UINavigationController?,
+        band: (minX: CGFloat, maxX: CGFloat)
+    ) -> (roots: [UIView], excluded: Set<ObjectIdentifier>) {
+        var roots: [UIView] = []
+        var rootIDs: Set<ObjectIdentifier> = []
+        var excluded: Set<ObjectIdentifier> = []
+
+        func addRoot(_ view: UIView?) {
+            guard let v = view, isShownInWindow(v, window: window) else { return }
+            let oid = ObjectIdentifier(v)
+            guard !excluded.contains(oid), rootIDs.insert(oid).inserted else { return }
+            roots.append(v)
+        }
+
+        // Exclude pushed/root page content views so fallback never walks SwiftUI content trees.
+        if let nav {
+            for vc in nav.viewControllers {
+                if let cv = vc.viewIfLoaded {
+                    excluded.insert(ObjectIdentifier(cv))
+                }
+            }
+            addRoot(nav.viewIfLoaded)
+        }
+
+        let tbc = activeTabBarController(in: window, nav: nav)
+        if let tbc {
+            var selectedVCs: [UIViewController] = []
+            if let svc = tbc.selectedViewController { selectedVCs.append(svc) }
+            if #available(iOS 18.0, *) {
+                if let stvc = tbc.selectedTab?.viewController { selectedVCs.append(stvc) }
+                if let mnav = tbc.selectedTab?.managingTabGroup?.managingNavigationController { selectedVCs.append(mnav) }
+            }
+            let selectedVCIDs = Set(selectedVCs.map(ObjectIdentifier.init))
+            let selectedViews = selectedVCs.compactMap(\.viewIfLoaded)
+            for child in (tbc.viewControllers ?? []) + tbc.children {
+                if selectedVCIDs.contains(ObjectIdentifier(child)) { continue }
+                if let cv = child.viewIfLoaded,
+                   selectedViews.contains(where: { $0 === cv || $0.isDescendant(of: cv) }) {
+                    continue
+                }
+                var isOtherTab = (tbc.viewControllers ?? []).contains(where: { $0 === child })
+                if #available(iOS 18.0, *), !isOtherTab,
+                   let activeTab = tbc.selectedTab, let childTab = child.tab, childTab !== activeTab {
+                    isOtherTab = true
+                }
+                if isOtherTab, let cv = child.viewIfLoaded {
+                    excluded.insert(ObjectIdentifier(cv))
+                }
+            }
+            excluded.insert(ObjectIdentifier(tbc.tabBar))
+            addRoot(tbc.viewIfLoaded)
+        }
+
+        let frontView = window.rootViewController?.viewIfLoaded
+        for sub in window.subviews where sub !== frontView {
+            let sf = sub.convert(sub.bounds, to: window)
+            let emptyNonClipping = (sf.width <= 0 || sf.height <= 0) && !sub.clipsToBounds
+            if emptyNonClipping || overlapsStripBand(sf, band: band) {
+                addRoot(sub)
+            }
+        }
+        if roots.isEmpty, nav == nil, tbc == nil {
+            addRoot(frontView)
+        }
+        return (roots, excluded)
+    }
+
+    private static func promoteToOutermostSingleSlotView(
+        _ view: UIView,
+        controlFrame: CGRect,
+        in window: UIWindow
+    ) -> UIView {
+        var best = view
+        var cursor = view.superview
+        while let parent = cursor, parent !== window {
+            let pf = parent.convert(parent.bounds, to: window)
+            if isSingleSlotFrame(pf, matching: controlFrame),
+               !containsOtherStripControl(parent) {
+                best = parent
+                cursor = parent.superview
+            } else {
+                break
+            }
+        }
+        return best
+    }
+
+    private static func findSingleSlotSubview(
+        in container: UIView,
+        controlFrame: CGRect,
+        band: (minX: CGFloat, maxX: CGFloat),
+        excluded: Set<ObjectIdentifier>,
+        in window: UIWindow
+    ) -> UIView? {
+        var queue: [(view: UIView, depth: Int)] = [(container, 0)]
+        var visited: Set<ObjectIdentifier> = []
+        while !queue.isEmpty {
+            let (current, depth) = queue.removeFirst()
+            let oid = ObjectIdentifier(current)
+            guard !excluded.contains(oid), !isMutedView(current), visited.insert(oid).inserted else { continue }
+            let vf = current.convert(current.bounds, to: window)
+            if vf.width > 0, vf.height > 0 {
+                guard overlapsStripBand(vf, band: band) else { continue }
+                if isSingleSlotFrame(vf, matching: controlFrame), !containsOtherStripControl(current) {
+                    return promoteToOutermostSingleSlotView(current, controlFrame: controlFrame, in: window)
+                }
+            } else if current.clipsToBounds {
+                continue
+            }
+            guard depth < 16 else { continue }
+            for sub in current.subviews {
+                queue.append((sub, depth + 1))
+            }
+        }
+        return nil
+    }
+
+    /// Direct same-parent siblings centered on the picker's slot (never climbs to wider strip ancestors).
+    private static func sameSlotStripPlatterSiblings(
+        for slotView: UIView,
+        controlFrame: CGRect,
+        in window: UIWindow
+    ) -> [UIView] {
+        guard let parent = slotView.superview, parent !== window else { return [] }
+        var extras: [UIView] = []
+        for sibling in parent.subviews where sibling !== slotView {
+            guard !isMutedView(sibling) else { continue }
+            let vf = sibling.convert(sibling.bounds, to: window)
+            if isSingleSlotFrame(vf, matching: controlFrame), !containsOtherStripControl(sibling) {
+                extras.append(sibling)
+            }
+        }
+        return extras
+    }
+
+    private static func scanRoots(
+        _ roots: [UIView],
+        excluded: Set<ObjectIdentifier>,
+        band: (minX: CGFloat, maxX: CGFloat),
+        in window: UIWindow
+    ) -> PickerScan {
+        let screenSpace = (window.windowScene?.screen ?? window.screen).coordinateSpace
+        var visited: Set<ObjectIdentifier> = []
+        var matchedSlots: [MatchedSlot] = []
+
+        func inBand(_ frame: CGRect) -> Bool {
+            frame.width > 0 && frame.height > 0 && frame.midX >= band.minX && frame.midX <= band.maxX
+        }
+
+        func walkAX(_ obj: NSObject, ownerView: UIView, level: Int) {
+            guard level < 32, matchedSlots.count < 8 else { return }
+            if let v = obj as? UIView {
+                walkView(v, level: level, ownerButton: nil)
+                return
+            }
+            guard visited.insert(ObjectIdentifier(obj)).inserted else { return }
+            guard !obj.accessibilityElementsHidden else { return }
+            let id = accessibilityIdentifier(of: obj)
+            let label = cleanText(obj.accessibilityLabel)
+            if isBotPickerIdentity(id: id, label: label) {
+                let axFrame = window.convert(obj.accessibilityFrame, from: screenSpace)
+                if inBand(axFrame), axFrame.width >= 10, axFrame.height >= 10, axFrame.width <= 120, axFrame.height <= 120 {
+                    matchedSlots.append(MatchedSlot(view: nil, ownerView: ownerView, frame: axFrame))
+                    return
+                }
+            }
+            if let elements = obj.accessibilityElements, !elements.isEmpty {
+                for case let child as NSObject in elements {
+                    walkAX(child, ownerView: ownerView, level: level + 1)
+                }
+                return
+            }
+            let count = obj.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for i in 0..<min(count, 32) {
+                    if let child = obj.accessibilityElement(at: i) as? NSObject {
+                        walkAX(child, ownerView: ownerView, level: level + 1)
+                    }
+                }
+            }
+        }
+
+        func walkView(_ view: UIView, level: Int, ownerButton: UIView?) {
+            guard level < 32, matchedSlots.count < 8 else { return }
+            let oid = ObjectIdentifier(view)
+            guard !excluded.contains(oid),
+                  !isMutedView(view),
+                  visited.insert(oid).inserted else { return }
+
+            let f = view.convert(view.bounds, to: window)
+            let hasArea = f.width > 0 && f.height > 0
+            if hasArea {
+                // Prune any subtree whose frame lies outside the vertical strip band.
+                guard overlapsStripBand(f, band: band) else { return }
+            } else if view.clipsToBounds {
+                return
+            }
+
+            let singleSlot = hasArea && inBand(f) && f.width >= 16 && f.height >= 16 && f.width <= 68 && f.height <= 68
+            if singleSlot {
+                let ownID = cleanText(view.accessibilityIdentifier)
+                let ownLabel = cleanText(view.accessibilityLabel)
+                let directMatch = isBotPickerIdentity(id: ownID, label: ownLabel)
+                let childMatch: Bool = {
+                    if directMatch { return true }
+                    let childID = firstDescendantIdentifier(in: view)
+                    let childLabel = firstDescendantLabel(in: view)
+                    return isBotPickerIdentity(id: childID, label: childLabel)
+                }()
+                if childMatch, !containsOtherStripControl(view) {
+                    matchedSlots.append(MatchedSlot(view: view, ownerView: ownerButton ?? view, frame: f))
+                    return
+                }
+            }
+
+            let nextOwner = singleSlot ? view : ownerButton
+            for sub in view.subviews {
+                walkView(sub, level: level + 1, ownerButton: nextOwner)
+            }
+
+            // Ask for accessibility children only on views strictly inside the strip band so SwiftUI
+            // content outside the strip never builds an accessibility tree with VoiceOver off.
+            guard hasArea, isContainedInStripBand(f, band: band) else { return }
+            if let elements = view.accessibilityElements, !elements.isEmpty {
+                for case let child as NSObject in elements {
+                    walkAX(child, ownerView: nextOwner ?? view, level: level + 1)
+                }
+            } else {
+                let count = view.accessibilityElementCount()
+                if count != NSNotFound, count > 0 {
+                    for i in 0..<min(count, 32) {
+                        if let child = view.accessibilityElement(at: i) as? NSObject {
+                            walkAX(child, ownerView: nextOwner ?? view, level: level + 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        for root in roots {
+            walkView(root, level: 0, ownerButton: nil)
+        }
+
+        var targets: [UIView] = []
+        var ancestors: [UIView] = []
+
+        func recordSingleSlotAncestor(_ view: UIView?) {
+            guard let view, view.window === window, !containsOtherStripControl(view) else { return }
+            let vf = view.convert(view.bounds, to: window)
+            if isSingleSlotHeight(vf) {
+                ancestors.append(view)
+            }
+        }
+
+        for slot in matchedSlots {
+            recordSingleSlotAncestor(slot.view)
+            recordSingleSlotAncestor(slot.ownerView)
+            var resolved: UIView?
+            if let v = slot.view, isSingleSlotFrame(v.convert(v.bounds, to: window), matching: slot.frame),
+               !containsOtherStripControl(v) {
+                resolved = promoteToOutermostSingleSlotView(v, controlFrame: slot.frame, in: window)
+            } else if let ov = slot.ownerView {
+                let ovFrame = ov.convert(ov.bounds, to: window)
+                if isSingleSlotFrame(ovFrame, matching: slot.frame), !containsOtherStripControl(ov) {
+                    resolved = promoteToOutermostSingleSlotView(ov, controlFrame: slot.frame, in: window)
+                } else {
+                    resolved = findSingleSlotSubview(
+                        in: ov,
+                        controlFrame: slot.frame,
+                        band: band,
+                        excluded: excluded,
+                        in: window
+                    )
+                }
+            }
+            if resolved == nil {
+                for root in roots {
+                    if let found = findSingleSlotSubview(
+                        in: root,
+                        controlFrame: slot.frame,
+                        band: band,
+                        excluded: excluded,
+                        in: window
+                    ) {
+                        resolved = found
+                        break
+                    }
+                }
+            }
+            if let resolved {
+                recordSingleSlotAncestor(resolved)
+                targets.append(resolved)
+                targets.append(contentsOf: sameSlotStripPlatterSiblings(
+                    for: resolved,
+                    controlFrame: slot.frame,
+                    in: window
+                ))
+            }
+        }
+
+        return PickerScan(
+            targets: outermostUniqueViews(targets),
+            singleSlotAncestors: outermostUniqueViews(ancestors)
+        )
+    }
+
+    /// Scans the navigation bar holding the vertical strip first (falling back to strip-pruned bar
+    /// chrome only if empty) and returns the resolved single-slot picker view(s) plus any single-slot
+    /// ancestors observed during the scan.
+    static func scanPicker(
+        in window: UIWindow?,
+        nav: UINavigationController? = nil
+    ) -> PickerScan {
+        guard let window, let band = stripBand(in: window) else {
+            return PickerScan(targets: [], singleSlotAncestors: [])
+        }
+        let barRoots = navigationBarRoots(in: window, nav: nav)
+        if !barRoots.isEmpty {
+            let primary = scanRoots(barRoots, excluded: [], band: band, in: window)
+            if !primary.targets.isEmpty || !primary.singleSlotAncestors.isEmpty {
+                return primary
+            }
+        }
+        let fallback = stripChromeFallbackRoots(in: window, nav: nav, band: band)
+        guard !fallback.roots.isEmpty else {
+            return PickerScan(targets: [], singleSlotAncestors: [])
+        }
+        return scanRoots(fallback.roots, excluded: fallback.excluded, band: band, in: window)
+    }
+
+    /// Accepts only candidates descending from an allowed ancestor whose current height is at most
+    /// one strip slot (never accepting views outside the first scan's single-slot ancestors).
+    static func filterUnderSingleSlotAncestors(
+        _ candidates: [UIView],
+        allowedAncestors: [UIView],
+        in window: UIWindow
+    ) -> [UIView] {
+        let validAncestors = allowedAncestors.filter { ancestor in
+            guard ancestor.window === window else { return false }
+            let af = ancestor.convert(ancestor.bounds, to: window)
+            return isSingleSlotHeight(af)
+        }
+        guard !validAncestors.isEmpty else { return [] }
+        return outermostUniqueViews(candidates.filter { candidate in
+            candidate.window === window
+                && validAncestors.contains { ancestor in candidate.isDescendant(of: ancestor) }
+        })
+    }
+
+    /// Resolves targets for the alongside-transition block without re-scanning when `initialScan`
+    /// already found the picker. When `initialScan.targets` is empty, searches only inside first-scan
+    /// single-slot ancestors so incoming destination chrome (such as More's glass at the same slot)
+    /// can never be faded.
+    static func resolveAlongsideTargets(
+        initialScan: PickerScan,
+        in window: UIWindow
+    ) -> [UIView] {
+        if !initialScan.targets.isEmpty {
+            return initialScan.targets.filter {
+                $0.window === window && !containsOtherStripControl($0)
+            }
+        }
+        guard let band = stripBand(in: window) else { return [] }
+        let validAncestors = initialScan.singleSlotAncestors.filter { ancestor in
+            guard ancestor.window === window else { return false }
+            let af = ancestor.convert(ancestor.bounds, to: window)
+            return isSingleSlotHeight(af)
+        }
+        guard !validAncestors.isEmpty else { return [] }
+        let narrowed = scanRoots(validAncestors, excluded: [], band: band, in: window)
+        return filterUnderSingleSlotAncestors(narrowed.targets, allowedAncestors: validAncestors, in: window)
+    }
+
+    /// Finds the active tab's rendered single-slot bot picker view(s) in the vertical strip.
+    static func pickerViews(
+        in window: UIWindow?,
+        nav: UINavigationController? = nil
+    ) -> [UIView] {
+        scanPicker(in: window, nav: nav).targets
+    }
+}
+
 /// Attached to the Chats root view (and non-Chats Duo tab roots when pushing a composed chat) so
 /// pushing a chat on single-column Duo immediately marks the pushed destination with
-/// `hidesBottomBarWhenPushed = true`, restores the stock tab bar alongside pop transitions if the
-/// fallback hid `UITabBarController.isTabBarHidden`, and (in DEBUG when `-vory-motion-probe` is on)
-/// hooks the navigation controller's push and pop transition coordinators for `DuoMotionProbe`.
+/// `hidesBottomBarWhenPushed = true`, keeps the root's bot-picker `UIBarButtonItem` in layout while
+/// fading its rendered single-slot view smoothly out before the stock bar morph starts (pinning
+/// Search and Compose in place and restoring opacity on cancel, dismantle, deactivation, or return
+/// to the root), restores the stock tab bar alongside pop transitions if the fallback hid
+/// `UITabBarController.isTabBarHidden`, and (in DEBUG when `-vory-motion-probe` is on) hooks the
+/// navigation controller's push and pop transition coordinators for `DuoMotionProbe`.
 struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
     var active: Bool
-    /// When set (non-Chats tabs), activates only while a composed chat/group is pushed on `tab`
-    /// so ordinary tab pushes (e.g. Settings rows, Bot detail) keep the stock tab bar visible.
+    /// When set (non-Chats tabs), activates tab-bar hiding only while a composed chat/group is pushed
+    /// on `tab` so ordinary tab pushes (e.g. Settings rows, Bot detail) keep the stock tab bar visible.
     var tab: AppModel.AppTab? = nil
 
     func makeUIViewController(context: Context) -> Controller { Controller(active: active, tab: tab) }
     func updateUIViewController(_ c: Controller, context: Context) {
+        let wasActive = c.active
         c.active = active
         c.appTab = tab
+        if wasActive, !active {
+            c.restoreHiddenBotPicker()
+        }
+    }
+    static func dismantleUIViewController(_ c: Controller, coordinator: ()) {
+        c.restoreHiddenBotPicker()
     }
 
     final class Controller: UIViewController {
+        private struct WeakFadedViewBox {
+            weak var view: UIView?
+            var originalAlpha: CGFloat
+        }
+
         var active: Bool
         var appTab: AppModel.AppTab?
         private var sawPushedChild = false
+        private var fadedPickerViews: [WeakFadedViewBox] = []
 
         init(active: Bool, tab: AppModel.AppTab? = nil) {
             self.active = active
@@ -1342,25 +2134,157 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             return true
         }
 
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            guard handlesCurrentPush(), let pair = DuoTabBarHider.nearestNavStackChild(from: self) else { return }
-            let nav = pair.nav
-            guard nav.viewControllers.count > 1, let pushed = nav.topViewController, pushed !== pair.stackVC else { return }
-            sawPushedChild = true
-            if !pushed.hidesBottomBarWhenPushed {
-                pushed.hidesBottomBarWhenPushed = true
+        private func recordFadedPickerView(_ target: UIView) {
+            let tid = ObjectIdentifier(target)
+            if fadedPickerViews.contains(where: { $0.view.map(ObjectIdentifier.init) == tid }) {
+                return
+            }
+            fadedPickerViews.append(WeakFadedViewBox(
+                view: target,
+                originalAlpha: target.alpha
+            ))
+        }
+
+        func restoreHiddenBotPicker() {
+            let entries = fadedPickerViews
+            fadedPickerViews.removeAll()
+            guard !entries.isEmpty else { return }
+            UIView.performWithoutAnimation {
+                for entry in entries {
+                    guard let v = entry.view else { continue }
+                    v.layer.removeAnimation(forKey: DuoBotPickerLocator.fadeAnimationKey)
+                    v.alpha = entry.originalAlpha
+                }
+            }
+        }
+
+        private func restoreDetachedFadedPickerViews() {
+            guard !fadedPickerViews.isEmpty else { return }
+            var remaining: [WeakFadedViewBox] = []
+            UIView.performWithoutAnimation {
+                for entry in fadedPickerViews {
+                    guard let v = entry.view else { continue }
+                    if v.window == nil {
+                        v.layer.removeAnimation(forKey: DuoBotPickerLocator.fadeAnimationKey)
+                        v.alpha = entry.originalAlpha
+                    } else {
+                        remaining.append(entry)
+                    }
+                }
+            }
+            fadedPickerViews = remaining
+        }
+
+        func fadeBotPickerViews(
+            _ targets: [UIView],
+            animated: Bool,
+            in window: UIWindow,
+            nav: UINavigationController? = nil
+        ) {
+            var newlyFaded: [UIView] = []
+            for target in targets {
+                guard target.window === window else { continue }
+                let alreadyModelHidden = target.alpha <= 0.01
+                guard !alreadyModelHidden || DuoBotPickerLocator.isEffectivelyVisible(target, in: window) else {
+                    continue
+                }
+                let startOpacity: Float = {
+                    if let pres = target.layer.presentation()?.opacity, pres > 0.01 {
+                        return min(1, pres)
+                    }
+                    let modelOp = Float(target.alpha)
+                    return modelOp > 0.01 ? min(1, modelOp) : 1
+                }()
+                recordFadedPickerView(target)
+                DuoBotPickerLocator.removeOpacityAnimations(from: target.layer)
+                UIView.performWithoutAnimation {
+                    target.alpha = 0
+                }
+                if animated {
+                    let anim = CABasicAnimation(keyPath: "opacity")
+                    anim.fromValue = startOpacity
+                    anim.toValue = Float(0)
+                    anim.duration = DuoBotPickerLocator.pushHideDuration
+                    anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    anim.isRemovedOnCompletion = true
+                    target.layer.add(anim, forKey: DuoBotPickerLocator.fadeAnimationKey)
+                }
+                newlyFaded.append(target)
             }
             #if DEBUG
             if DuoMotionProbe.isOn {
-                DuoMotionProbe.beginTransition(
-                    direction: .push,
-                    nav: nav,
-                    tbc: nav.tabBarController,
-                    window: view.window ?? nav.viewIfLoaded?.window
-                )
+                DuoMotionProbe.recordPushPickerFaded(newlyFaded.count, views: newlyFaded, nav: nav)
             }
             #endif
+        }
+
+        private func hideBotPickerForPush(
+            pair: (stackVC: UIViewController, nav: UINavigationController),
+            animated: Bool
+        ) {
+            let nav = pair.nav
+            guard pair.stackVC === nav.viewControllers.first else { return }
+            guard let win = view.window ?? nav.viewIfLoaded?.window,
+                  DuoBotPickerLocator.hasVerticalStrip(in: win) else { return }
+            let initialScan = DuoBotPickerLocator.scanPicker(in: win, nav: nav)
+            #if DEBUG
+            if DuoMotionProbe.isOn {
+                DuoMotionProbe.recordPushPickerFound(initialScan.targets.count, nav: nav)
+            }
+            #endif
+            let tc = pair.stackVC.transitionCoordinator ?? nav.transitionCoordinator
+            if animated, let tc {
+                guard !initialScan.targets.isEmpty || !initialScan.singleSlotAncestors.isEmpty else { return }
+                let scheduled = tc.animate(alongsideTransition: { [weak self, weak nav] _ in
+                    guard let self, let nav,
+                          let liveWin = self.view.window ?? nav.viewIfLoaded?.window else { return }
+                    let targets = DuoBotPickerLocator.resolveAlongsideTargets(
+                        initialScan: initialScan,
+                        in: liveWin
+                    )
+                    #if DEBUG
+                    if DuoMotionProbe.isOn, initialScan.targets.isEmpty, !targets.isEmpty {
+                        DuoMotionProbe.recordPushPickerFound(targets.count, nav: nav)
+                    }
+                    #endif
+                    guard !targets.isEmpty else { return }
+                    self.fadeBotPickerViews(targets, animated: true, in: liveWin, nav: nav)
+                }, completion: { [weak self] ctx in
+                    guard let self else { return }
+                    if ctx.isCancelled {
+                        self.restoreHiddenBotPicker()
+                    } else {
+                        self.restoreDetachedFadedPickerViews()
+                    }
+                })
+                if scheduled { return }
+            }
+            guard !initialScan.targets.isEmpty else { return }
+            fadeBotPickerViews(initialScan.targets, animated: false, in: win, nav: nav)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            guard active, let pair = DuoTabBarHider.nearestNavStackChild(from: self) else { return }
+            let nav = pair.nav
+            guard nav.viewControllers.count > 1, let pushed = nav.topViewController, pushed !== pair.stackVC else { return }
+            if handlesCurrentPush() {
+                sawPushedChild = true
+                if !pushed.hidesBottomBarWhenPushed {
+                    pushed.hidesBottomBarWhenPushed = true
+                }
+                #if DEBUG
+                if DuoMotionProbe.isOn {
+                    DuoMotionProbe.beginTransition(
+                        direction: .push,
+                        nav: nav,
+                        tbc: nav.tabBarController,
+                        window: view.window ?? nav.viewIfLoaded?.window
+                    )
+                }
+                #endif
+            }
+            hideBotPickerForPush(pair: pair, animated: animated)
         }
 
         override func viewWillAppear(_ animated: Bool) {
@@ -1370,6 +2294,8 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             let nav = pair.nav
             let returningToRoot = nav.viewControllers.count <= 1 || nav.topViewController === pair.stackVC
             guard returningToRoot else { return }
+
+            restoreHiddenBotPicker()
 
             if pair.stackVC.hidesBottomBarWhenPushed {
                 pair.stackVC.hidesBottomBarWhenPushed = false
@@ -1419,6 +2345,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             let nav = pair.nav
             guard nav.transitionCoordinator == nil,
                   nav.viewControllers.count <= 1 || nav.topViewController === pair.stackVC else { return }
+            restoreHiddenBotPicker()
             if pair.stackVC.hidesBottomBarWhenPushed {
                 pair.stackVC.hidesBottomBarWhenPushed = false
             }
@@ -1624,6 +2551,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         var firstTabBar: TimeInterval?
         var tabBarExpected: Bool
         var cancelled: Bool
+        var startEpoch: TimeInterval? = nil
 
         nonisolated var formatted: String {
             let relEnd = max(0, end - start)
@@ -1634,7 +2562,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             } else {
                 tabBarStr = firstTabBar.map { String(format: "%.3f", max(0, $0 - start)) } ?? "hidden"
             }
-            return String(
+            let base = String(
                 format: "%@|start=0.000|end=%.3f|items=%@|tabbar=%@|canceled=%@",
                 caseName,
                 relEnd,
@@ -1642,6 +2570,10 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
                 tabBarStr,
                 cancelled ? "true" : "false"
             )
+            if let startEpoch {
+                return base + String(format: "|startEpoch=%.3f", startEpoch)
+            }
+            return base
         }
     }
 
@@ -1649,11 +2581,20 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         var start: TimeInterval
         var firstNavItemSet: TimeInterval?
         var firstBarLayout: TimeInterval?
+        var lastPickerVisible: TimeInterval?
+        var pickerSeen: Int = 0
+        var pickerFound: Int = 0
+        var faded: Int = 0
+        var maxSearchShift: CGFloat? = nil
+        var maxComposeShift: CGFloat? = nil
 
         nonisolated var formatted: String {
             let navSetStr = firstNavItemSet.map { String(format: "%.3f", max(0, $0 - start)) } ?? "missing"
             let barLayoutStr = firstBarLayout.map { String(format: "%.3f", max(0, $0 - start)) } ?? "missing"
-            return "push-detail|navItemSet=\(navSetStr)|barLayout=\(barLayoutStr)"
+            let pickerGoneStr = lastPickerVisible.map { String(format: "%.3f", max(0, $0 - start)) } ?? "0.000"
+            let searchShiftStr = maxSearchShift.map { String(format: "%.1f", Double($0)) } ?? "missing"
+            let composeShiftStr = maxComposeShift.map { String(format: "%.1f", Double($0)) } ?? "missing"
+            return "push-detail|navItemSet=\(navSetStr)|barLayout=\(barLayoutStr)|pickerGone=\(pickerGoneStr)|pickerSeen=\(pickerSeen)|pickerFound=\(pickerFound)|faded=\(faded)|searchShift=\(searchShiftStr)|composeShift=\(composeShiftStr)"
         }
     }
 
@@ -1701,19 +2642,36 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
     }
 
     @MainActor private final class TransitionTracker {
+        private struct WeakViewBox {
+            weak var view: UIView?
+        }
+
         let direction: Direction
         var caseName: String
         let startTime: TimeInterval
+        let wallStartTime: TimeInterval
         var endTime: TimeInterval?
         var firstItemsTime: TimeInterval?
         var firstTabBarTime: TimeInterval?
         var firstNavItemSetTime: TimeInterval?
         var firstBarLayoutTime: TimeInterval?
+        var lastPickerVisibleTime: TimeInterval?
+        var pickerSeenCount = 0
+        var pickerFoundCount = 0
+        var pickerFadedCount = 0
+        var pickerVisibleLastSample = false
+        var searchInitialFrame: CGRect?
+        var composeInitialFrame: CGRect?
+        var maxSearchShift: CGFloat?
+        var maxComposeShift: CGFloat?
+        var rootItemsMorphStarted = false
         var cancelled = false
         weak var window: UIWindow?
         weak var tbc: UITabBarController?
         weak var nav: UINavigationController?
+        weak var sourceVC: UIViewController?
         weak var destinationVC: UIViewController?
+        private var trackedPickerViews: [WeakViewBox] = []
         private var displayLink: CADisplayLink?
         private let postEndTail: TimeInterval = 1.0
 
@@ -1721,6 +2679,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             direction: Direction,
             caseName: String,
             startTime: TimeInterval,
+            wallStartTime: TimeInterval,
             window: UIWindow?,
             tbc: UITabBarController?,
             nav: UINavigationController?
@@ -1728,16 +2687,48 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             self.direction = direction
             self.caseName = caseName
             self.startTime = startTime
+            self.wallStartTime = wallStartTime
             self.window = window
             self.tbc = tbc
             self.nav = nav
-            if direction == .push, let nav, nav.viewControllers.count > 1 {
-                self.destinationVC = nav.topViewController
+            if direction == .push, let nav {
+                self.sourceVC = nav.viewControllers.first
+                if nav.viewControllers.count > 1 {
+                    self.destinationVC = nav.topViewController
+                }
             }
             let proxy = DisplayLinkProxy(owner: self)
             let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
             link.add(to: .main, forMode: .common)
             self.displayLink = link
+        }
+
+        func addTrackedPickerViews(_ views: [UIView]) {
+            var existing = Set(trackedPickerViews.compactMap { $0.view.map(ObjectIdentifier.init) })
+            for view in views {
+                let oid = ObjectIdentifier(view)
+                if existing.insert(oid).inserted {
+                    trackedPickerViews.append(WeakViewBox(view: view))
+                }
+            }
+        }
+
+        private static func controlWindowFrame(
+            _ found: StripItemsFinder.FoundControl,
+            in window: UIWindow
+        ) -> CGRect {
+            if let v = found.view, v.window === window {
+                if DuoBotPickerLocator.hasActiveAnimationInAncestorChain(v, in: window),
+                   let pres = v.layer.presentation() {
+                    let targetLayer = window.layer.presentation() ?? window.layer
+                    let pf = pres.convert(pres.bounds, to: targetLayer)
+                    if !pf.isEmpty, pf.minX.isFinite, pf.minY.isFinite, pf.width.isFinite, pf.height.isFinite {
+                        return pf
+                    }
+                }
+                return v.convert(v.bounds, to: window)
+            }
+            return found.item.frame
         }
 
         func sample(now: TimeInterval) {
@@ -1747,6 +2738,9 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             }
             let scan = StripItemsFinder.scanStrip(in: window)
             if direction == .push {
+                if sourceVC == nil, let first = nav?.viewControllers.first {
+                    sourceVC = first
+                }
                 if destinationVC == nil, let nav, nav.viewControllers.count > 1 {
                     destinationVC = nav.topViewController
                 }
@@ -1757,6 +2751,71 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
                 if firstBarLayoutTime == nil,
                    DuoMotionProbe.navigationBarLaidOutTrailing(in: nav?.navigationBar, controls: scan.controls) {
                     firstBarLayoutTime = now
+                }
+
+                // Track Search and Compose window frames before the stock morph starts (or before root items leave).
+                let hasDestinationItem = DuoMotionProbe.anyDestinationPushItemPresent(controls: scan.controls)
+                    || firstBarLayoutTime != nil
+                    || firstItemsTime != nil
+                let searchControl = scan.controls.first {
+                    DuoBotPickerLocator.isSearchIdentity(id: $0.item.id, label: $0.item.label)
+                }
+                let composeControl = scan.controls.first {
+                    DuoBotPickerLocator.isComposeIdentity(id: $0.item.id, label: $0.item.label)
+                }
+                if !rootItemsMorphStarted {
+                    if hasDestinationItem {
+                        rootItemsMorphStarted = true
+                    } else {
+                        if let searchControl {
+                            let f = Self.controlWindowFrame(searchControl, in: window)
+                            if let base = searchInitialFrame {
+                                let shift = DuoBotPickerLocator.frameShift(from: base, to: f)
+                                maxSearchShift = max(maxSearchShift ?? 0, shift)
+                            } else {
+                                searchInitialFrame = f
+                                maxSearchShift = 0
+                            }
+                        } else if searchInitialFrame != nil {
+                            rootItemsMorphStarted = true
+                        }
+                        if !rootItemsMorphStarted {
+                            if let composeControl {
+                                let f = Self.controlWindowFrame(composeControl, in: window)
+                                if let base = composeInitialFrame {
+                                    let shift = DuoBotPickerLocator.frameShift(from: base, to: f)
+                                    maxComposeShift = max(maxComposeShift ?? 0, shift)
+                                } else {
+                                    composeInitialFrame = f
+                                    maxComposeShift = 0
+                                }
+                            } else if composeInitialFrame != nil {
+                                rootItemsMorphStarted = true
+                            }
+                        }
+                    }
+                }
+
+                let matchingControls = scan.controls.filter {
+                    DuoBotPickerLocator.isBotPickerIdentity(id: $0.item.id, label: $0.item.label)
+                }
+                if let match = matchingControls.first,
+                   let candidate = match.view ?? match.ownerView {
+                    let candidateFrame = candidate.convert(candidate.bounds, to: window)
+                    if DuoBotPickerLocator.matchesPickerViewFrame(candidateFrame, controlFrame: match.item.frame) {
+                        addTrackedPickerViews([candidate])
+                    }
+                }
+                let trackedAnimatingOpacityVisible = trackedPickerViews.compactMap(\.view).contains { v in
+                    v.window === window
+                        && DuoBotPickerLocator.hasActiveAnimationInAncestorChain(v, in: window)
+                        && DuoBotPickerLocator.isEffectivelyVisible(v, in: window)
+                }
+                let pickerVisible = !matchingControls.isEmpty || trackedAnimatingOpacityVisible
+                pickerVisibleLastSample = pickerVisible
+                if pickerVisible {
+                    pickerSeenCount += 1
+                    lastPickerVisibleTime = now
                 }
             }
             if firstItemsTime == nil, DuoMotionProbe.destinationItemsPresent(direction: direction, controls: scan.controls) {
@@ -1769,7 +2828,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             if let end = endTime {
                 let doneItems = firstItemsTime != nil
                 let doneTabBar = (direction == .push) || (firstTabBarTime != nil)
-                let doneDetail = (direction != .push) || (firstNavItemSetTime != nil && firstBarLayoutTime != nil)
+                let doneDetail = (direction != .push) || (firstNavItemSetTime != nil && firstBarLayoutTime != nil && !pickerVisibleLastSample)
                 if (doneItems && doneTabBar && doneDetail) || (now - end >= postEndTail) {
                     stop()
                 }
@@ -1786,13 +2845,14 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
                 if direction == .pop {
                     DuoMotionProbe.recordsByCase.removeValue(forKey: "push")
                     DuoMotionProbe.pushDetail = nil
+                    DuoMotionProbe.lastPushNav = nil
                 }
             }
             endTime = max(now, startTime)
             publish()
             let doneItems = cancelled || firstItemsTime != nil
             let doneTabBar = cancelled || (direction == .push) || (firstTabBarTime != nil)
-            let doneDetail = cancelled || (direction != .push) || (firstNavItemSetTime != nil && firstBarLayoutTime != nil)
+            let doneDetail = cancelled || (direction != .push) || (firstNavItemSetTime != nil && firstBarLayoutTime != nil && !pickerVisibleLastSample)
             if doneItems && doneTabBar && doneDetail {
                 stop()
             }
@@ -1806,14 +2866,21 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
                 firstItems: firstItemsTime,
                 firstTabBar: firstTabBarTime,
                 tabBarExpected: direction == .pop,
-                cancelled: cancelled
+                cancelled: cancelled,
+                startEpoch: wallStartTime
             )
             DuoMotionProbe.recordsByCase[caseName] = record
             if direction == .push {
                 DuoMotionProbe.pushDetail = PushDetailRecord(
                     start: startTime,
                     firstNavItemSet: firstNavItemSetTime,
-                    firstBarLayout: firstBarLayoutTime
+                    firstBarLayout: firstBarLayoutTime,
+                    lastPickerVisible: lastPickerVisibleTime,
+                    pickerSeen: pickerSeenCount,
+                    pickerFound: pickerFoundCount,
+                    faded: pickerFadedCount,
+                    maxSearchShift: maxSearchShift,
+                    maxComposeShift: maxComposeShift
                 )
             }
         }
@@ -1830,16 +2897,45 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
     private static var recordsByCase: [String: MotionRecord] = [:]
     private static var pushDetail: PushDetailRecord?
     private static var activeTracker: TransitionTracker?
+    private static weak var lastPushNav: UINavigationController?
     private static var trackedCoordinatorID: ObjectIdentifier?
     private static var keyboardRecord = KeyboardExpandRecord()
 
     static func reset() {
         activeTracker?.stop()
         activeTracker = nil
+        lastPushNav = nil
         trackedCoordinatorID = nil
         recordsByCase.removeAll()
         pushDetail = nil
         keyboardRecord = KeyboardExpandRecord()
+    }
+
+    static func recordPushPickerFound(_ count: Int, nav: UINavigationController?) {
+        guard isOn else { return }
+        if let tracker = activeTracker, tracker.direction == .push,
+           (nav == nil || tracker.nav === nav) {
+            tracker.pickerFoundCount = count
+            tracker.publish()
+        } else if var detail = pushDetail, (nav == nil || lastPushNav === nav) {
+            detail.pickerFound = count
+            pushDetail = detail
+        }
+    }
+
+    static func recordPushPickerFaded(_ count: Int, views: [UIView] = [], nav: UINavigationController?) {
+        guard isOn else { return }
+        if let tracker = activeTracker, tracker.direction == .push,
+           (nav == nil || tracker.nav === nav) {
+            tracker.pickerFadedCount += count
+            if !views.isEmpty {
+                tracker.addTrackedPickerViews(views)
+            }
+            tracker.publish()
+        } else if var detail = pushDetail, (nav == nil || lastPushNav === nav) {
+            detail.faded += count
+            pushDetail = detail
+        }
     }
 
     static func beginTransition(
@@ -1865,6 +2961,7 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         case .push:
             caseName = "push"
             pushDetail = nil
+            lastPushNav = nav
             recordsByCase.removeValue(forKey: "pop-back")
             recordsByCase.removeValue(forKey: "pop-swipe")
         case .pop:
@@ -1872,10 +2969,12 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
         }
 
         let start = CACurrentMediaTime()
+        let wallStart = Date().timeIntervalSince1970
         let tracker = TransitionTracker(
             direction: direction,
             caseName: caseName,
             startTime: start,
+            wallStartTime: wallStart,
             window: resolvedWindow,
             tbc: resolvedTBC,
             nav: nav
@@ -1995,6 +3094,15 @@ struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
             if viewTreeHasLaidOutMore(sub, depth: depth + 1) { return true }
         }
         return false
+    }
+
+    private static func anyDestinationPushItemPresent(controls: [StripItemsFinder.FoundControl]) -> Bool {
+        controls.contains { found in
+            let id = found.item.id
+            let label = found.item.label
+            return id == "BackButton" || id == "chat.back" || label == "Back"
+                || id == "chat.more" || label == "Chat options"
+        }
     }
 
     private static func destinationItemsPresent(direction: Direction, controls: [StripItemsFinder.FoundControl]) -> Bool {

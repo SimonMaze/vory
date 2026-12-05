@@ -940,16 +940,63 @@ final class DuoStockTabsUITests: XCTestCase {
         let endStr = found["end"] ?? "missing"
         let itemsStr = found["items"] ?? "missing"
         let tabBarStr = found["tabbar"] ?? (expectTabBar ? "missing" : "hidden")
-        print("STOCKTABS_CODE MOTION \(look) \(logLabel) start=\(startStr) end=\(endStr) items=\(itemsStr) tabbar=\(tabBarStr)")
+        let startEpochPart = found["startEpoch"].map { " startEpoch=\($0)" } ?? ""
+        print("STOCKTABS_CODE MOTION \(look) \(logLabel) start=\(startStr) end=\(endStr) items=\(itemsStr) tabbar=\(tabBarStr)\(startEpochPart)")
         if caseName == "push" {
             let detail = allRecords["push-detail"]
             let navItemSetStr = detail?["navItemSet"] ?? "missing"
             let barLayoutStr = detail?["barLayout"] ?? "missing"
-            print("STOCKTABS_CODE MOTION-DETAIL \(look) \(logLabel) navItemSet=\(navItemSetStr) barLayout=\(barLayoutStr)")
+            let pickerGoneStr = detail?["pickerGone"] ?? "missing"
+            let pickerSeenStr = detail?["pickerSeen"] ?? "missing"
+            let pickerFoundStr = detail?["pickerFound"] ?? "missing"
+            let fadedStr = detail?["faded"] ?? "missing"
+            let searchShiftStr = detail?["searchShift"] ?? "missing"
+            let composeShiftStr = detail?["composeShift"] ?? "missing"
+            print("STOCKTABS_CODE MOTION-DETAIL \(look) \(logLabel) navItemSet=\(navItemSetStr) barLayout=\(barLayoutStr) pickerGone=\(pickerGoneStr) pickerSeen=\(pickerSeenStr) pickerFound=\(pickerFoundStr) faded=\(fadedStr) searchShift=\(searchShiftStr) composeShift=\(composeShiftStr)")
         }
         let endVal = try XCTUnwrap(Double(endStr), "Invalid \(logLabel) end: \(endStr)")
         let itemsVal = try XCTUnwrap(Double(itemsStr), "\(logLabel) destination strip items never arrived: \(found)")
         XCTAssertLessThanOrEqual(itemsVal, endVal + 0.001, "\(logLabel) destination strip items arrived after transition end (\(itemsVal) > \(endVal))")
+        if caseName == "push" {
+            let detail = allRecords["push-detail"]
+            let pickerGoneStr = detail?["pickerGone"] ?? "missing"
+            let pickerGoneVal = try XCTUnwrap(Double(pickerGoneStr), "\(logLabel) missing pickerGone in push-detail: \(detail ?? [:])")
+            let pickerSeenStr = detail?["pickerSeen"] ?? "missing"
+            _ = try XCTUnwrap(Int(pickerSeenStr), "\(logLabel) missing pickerSeen in push-detail: \(detail ?? [:])")
+            let pickerFoundStr = detail?["pickerFound"] ?? "missing"
+            let pickerFoundVal = try XCTUnwrap(Int(pickerFoundStr), "\(logLabel) missing pickerFound in push-detail: \(detail ?? [:])")
+            let fadedStr = detail?["faded"] ?? "missing"
+            let fadedVal = try XCTUnwrap(Int(fadedStr), "\(logLabel) missing faded in push-detail: \(detail ?? [:])")
+            let searchShiftStr = detail?["searchShift"] ?? "missing"
+            let searchShiftVal = try XCTUnwrap(Double(searchShiftStr), "\(logLabel) missing searchShift in push-detail: \(detail ?? [:])")
+            let composeShiftStr = detail?["composeShift"] ?? "missing"
+            let composeShiftVal = try XCTUnwrap(Double(composeShiftStr), "\(logLabel) missing composeShift in push-detail: \(detail ?? [:])")
+            XCTAssertGreaterThanOrEqual(
+                pickerFoundVal,
+                1,
+                "\(logLabel) DuoBotPickerLocator found 0 picker items/views at push start (detail: \(detail ?? [:]))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                fadedVal,
+                1,
+                "\(logLabel) hideBotPickerForPush hid/faded 0 picker items/views (detail: \(detail ?? [:]))"
+            )
+            XCTAssertLessThanOrEqual(
+                pickerGoneVal,
+                itemsVal + 0.034,
+                "\(logLabel) bot picker lingered past destination items (\(pickerGoneVal) > \(itemsVal) + 0.034)"
+            )
+            XCTAssertLessThanOrEqual(
+                searchShiftVal,
+                1.0,
+                "\(logLabel) Search moved before stock morph (\(searchShiftVal) pt > 1.0 pt, detail: \(detail ?? [:]))"
+            )
+            XCTAssertLessThanOrEqual(
+                composeShiftVal,
+                1.0,
+                "\(logLabel) Compose moved before stock morph (\(composeShiftVal) pt > 1.0 pt, detail: \(detail ?? [:]))"
+            )
+        }
         if expectTabBar {
             let tabBarVal = try XCTUnwrap(Double(tabBarStr), "\(logLabel) tab bar never arrived: \(found)")
             XCTAssertLessThanOrEqual(tabBarVal, endVal + 0.001, "\(logLabel) tab bar arrived after transition end (\(tabBarVal) > \(endVal))")
@@ -959,7 +1006,8 @@ final class DuoStockTabsUITests: XCTestCase {
     private func assertKeyboardExpand(
         label: String,
         look: String,
-        previousSeq: Int
+        previousSeq: Int,
+        dismissAfter: Bool = true
     ) throws -> Int {
         let kbDropDeadline = Date().addingTimeInterval(3.0)
         while Date() < kbDropDeadline, app.keyboards.count > 0 {
@@ -999,9 +1047,73 @@ final class DuoStockTabsUITests: XCTestCase {
         if pillH > 0, cardH > 0 {
             XCTAssertGreaterThan(cardH, pillH + 10, "\(label): reply bar should expand from pill (\(pillH)) to card (\(cardH))")
         }
-        _ = dismissKeyboard(timeout: 8)
-        pause(0.5)
+        XCTAssertGreaterThan(app.keyboards.count, 0, "\(label): on-screen keyboard must be visible after tapping composer.pill")
+        if dismissAfter {
+            _ = dismissKeyboard(timeout: 8)
+            pause(0.5)
+        }
         return seq
+    }
+
+    private func assertTranscriptTapDismissesKeyboardToPill(
+        label: String,
+        look: String,
+        winFrame: CGRect,
+        strip: (minX: CGFloat, maxX: CGFloat)
+    ) {
+        XCTAssertGreaterThan(app.keyboards.count, 0, "\(label): keyboard must be up before tapping transcript")
+        let headerEl = byID("chat.header")
+        let headerBottom = (headerEl.exists && !headerEl.frame.isEmpty) ? headerEl.frame.maxY : max(96, winFrame.height * 0.16)
+        let dockEl = byID("chat.dock")
+        let kbFrame = app.keyboards.firstMatch.frame
+        let dockTop: CGFloat
+        if dockEl.exists, dockEl.frame.minY > headerBottom + 40 {
+            dockTop = dockEl.frame.minY
+        } else if !kbFrame.isEmpty, kbFrame.minY > headerBottom + 100 {
+            dockTop = kbFrame.minY - 88
+        } else {
+            dockTop = winFrame.height * 0.45
+        }
+        let tapX: CGFloat = strip.minX > winFrame.width * 0.5
+            ? min(strip.minX - 40, winFrame.width * 0.35)
+            : max(strip.maxX + 40, winFrame.width * 0.65)
+        let candidateYs: [CGFloat] = [
+            (headerBottom + dockTop) * 0.5,
+            headerBottom + 36,
+            dockTop - 32,
+        ].map { min(max(headerBottom + 24, $0), dockTop - 20) }
+
+        let interactiveFrames = (app.buttons.allElementsBoundByIndex + app.links.allElementsBoundByIndex)
+            .filter { $0.exists && $0.isHittable && !$0.frame.isEmpty && $0.frame.maxY > headerBottom && $0.frame.minY < dockTop }
+            .map(\.frame)
+        let tapY = candidateYs.first { y in
+            let pt = CGPoint(x: tapX, y: y)
+            return !interactiveFrames.contains { $0.insetBy(dx: -4, dy: -4).contains(pt) }
+        } ?? candidateYs[0]
+
+        let win = app.windows.firstMatch
+        win.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: tapX, dy: tapY)).tap()
+
+        let start = Date()
+        let deadline = start.addingTimeInterval(1.0)
+        var dismissed = false
+        let pill = byID("composer.pill")
+        while Date() < deadline {
+            if app.keyboards.count == 0, pill.exists, pill.isHittable {
+                dismissed = true
+                break
+            }
+            pause(0.05)
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        print("STOCKTABS_CODE TAPOUT \(look) \(label) elapsed=\(String(format: "%.3f", elapsed)) kbCount=\(app.keyboards.count) pill=\(pill.exists && pill.isHittable) tap=(\(Int(tapX)),\(Int(tapY)))")
+        XCTAssertTrue(
+            dismissed,
+            "\(label): tapping transcript did not dismiss keyboard and restore composer.pill within 1.0 s (elapsed=\(String(format: "%.3f", elapsed))s kbCount=\(app.keyboards.count) pillExists=\(pill.exists) pillHittable=\(pill.isHittable))"
+        )
+        pause(0.25)
+        XCTAssertEqual(app.keyboards.count, 0, "\(label): keyboard bounced back up after tapping transcript")
+        XCTAssertTrue(pill.exists && pill.isHittable, "\(label): reply bar did not stay collapsed as composer.pill after tapping transcript")
     }
 
     private func performSwipeBack(back: XCUIElement, stage: String) -> Bool {
@@ -1132,16 +1244,20 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertFalse(app.tabBars.buttons["Home"].firstMatch.isHittable, "Stock tab bar must hide while composed chat is pushed on \(tabTitle)")
     }
 
-    /// Verifies closed-Duo transition timing, keyboard-locked reply bar expansion, and Compose push-on-current-tab:
+    /// Verifies closed-Duo transition timing, keyboard-locked reply bar expansion, transcript tap-out, and Compose push-on-current-tab:
     /// 1. Push, Back-tap pop, and interactive swipe-back pop record start/end and first arrival of destination
-    ///    strip items and tab bar (`-vory-motion-probe`), asserting presence by transition end and printing
-    ///    `STOCKTABS_CODE MOTION <look> <case> start=.. end=.. items=.. tabbar=..`.
+    ///    strip items and tab bar (`-vory-motion-probe`), asserting presence by transition end, printing
+    ///    `STOCKTABS_CODE MOTION <look> <case> start=.. end=.. items=.. tabbar=.. startEpoch=..`, and on every push printing
+    ///    `STOCKTABS_CODE MOTION-DETAIL <look> <case> navItemSet=.. barLayout=.. pickerGone=.. pickerSeen=.. pickerFound=.. faded=.. searchShift=.. composeShift=..`
+    ///    asserting `pickerFound >= 1`, `faded >= 1`, `pickerGone <= items + 0.034`, `searchShift <= 1.0`, and `composeShift <= 1.0`.
     /// 2. Tapping the collapsed reply bar expands in sync with the keyboard's animation (start within one 60 Hz
-    ///    frame and identical duration/curve), printing `STOCKTABS_CODE KBEXPAND <look> ...`.
+    ///    frame and identical duration/curve), printing `STOCKTABS_CODE KBEXPAND <look> ...`; tapping the
+    ///    transcript dismisses the keyboard and returns the bar to its pill within 1 s, and tapping the pill
+    ///    again brings the keyboard back with `KBEXPAND` still in sync.
     /// 3. From Home, Bots, Settings, and Chats: canceling New Message leaves the selected tab unchanged with no
     ///    chat open; sending closes the sheet and pushes the new chat on the current tab's navigation stack with
-    ///    the selected tab unchanged, passing MOTION and KBEXPAND checks, and both Back and interactive swipe
-    ///    return to that tab's root (and Chats' list); the new chats also appear in Chats.
+    ///    the selected tab unchanged, passing MOTION (including `pickerGone`) and KBEXPAND checks, and both Back
+    ///    and interactive swipe return to that tab's root (and Chats' list); the new chats also appear in Chats.
     func testClosedDuoMotionComposeAndReplyBar() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         launchDemo(look: look, launchTab: "chats", geometryProbe: true, motionProbe: true)
@@ -1165,7 +1281,7 @@ final class DuoStockTabsUITests: XCTestCase {
             try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
         }
 
-        // 1. Existing Chats push timing + keyboard-synced reply bar expansion.
+        // 1. Existing Chats push timing + keyboard-synced reply bar expansion + tap-out to pill + re-tap.
         row.tap()
         let back = stockChatBack
         let more = byID("chat.more")
@@ -1174,7 +1290,9 @@ final class DuoStockTabsUITests: XCTestCase {
         pause(0.6)
         try assertMotionRecord(caseName: "push", logLabel: "push", look: look, expectTabBar: false)
 
-        var lastKBSeq = try assertKeyboardExpand(label: "chats-row", look: look, previousSeq: 0)
+        var lastKBSeq = try assertKeyboardExpand(label: "chats-row", look: look, previousSeq: 0, dismissAfter: false)
+        assertTranscriptTapDismissesKeyboardToPill(label: "chats-row", look: look, winFrame: winFrame, strip: strip)
+        lastKBSeq = try assertKeyboardExpand(label: "chats-row-retap", look: look, previousSeq: lastKBSeq, dismissAfter: true)
 
         // 2. Existing Chats Back-tap pop timing.
         back.tap()

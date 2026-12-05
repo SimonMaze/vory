@@ -61,7 +61,7 @@ final class FoldPoseUITests: XCTestCase {
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
     private func chrome() -> [XCUIElement] {
-        ["chat.back", "chat.titlePill", "chat.more", "composer.attach", "composer.text", "composer.send", "composer.modelChip"].map(element)
+        ["BackButton", "chat.back", "chat.titlePill", "chat.more", "composer.attach", "composer.text", "composer.send", "composer.modelChip"].map(element)
     }
 
     func testNoControlOfTheChatStandsOnTheFold() throws {

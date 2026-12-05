@@ -126,7 +126,7 @@ struct DashboardView: View {
     private var barReserve: CGFloat { model.tabBarReserved && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
     /// The window's shape, for the fold Home keeps from one launch to the next (`HomeLaunchFold`).
     private var shape: String {
-        SystemBarItems.shapeKey(size: windowGeometry.bounds.size, safeTop: windowGeometry.safeArea.top, safeTrailing: windowGeometry.safeArea.trailing)
+        DuoPoseRules.shapeKey(size: windowGeometry.bounds.size, safeTop: windowGeometry.safeArea.top, safeTrailing: windowGeometry.safeArea.trailing)
     }
     /// The regions Home's tiles lay out in: the live ones, or through a launch's first second the fold last seen for this
     /// window's shape (`HomeLaunchFold`, #720). The desk reads the live fold across, as before.
@@ -179,6 +179,11 @@ struct DashboardView: View {
     private func markVisit() { if let mark = HomeVisit.mark(kept: lastVisit, visitStart: visitStart, inDemo: model.isInDemo) { lastVisit = mark } }
     private var layout: HomeLayout { HomeLayout.parse(layoutRaw) }
     private func update(_ change: (inout HomeLayout) -> Void) { var l = layout; change(&l); layoutRaw = l.encoded }
+    /// On iPhone Duo, ignore transient global-frame shifts while a pushed page covers Home so the
+    /// horizontal push slide does not mutate `@State` geometry and invalidate Home mid-transition.
+    private var updatesDuoRootGeometry: Bool {
+        !model.isDuo || DuoState.shared.isAtRoot(tab: .dashboard)
+    }
 
     var body: some View {
         let desk = desk
@@ -222,11 +227,12 @@ struct DashboardView: View {
                     }
                 }
                 .scrollPosition($scrollPosition)
-                .reloadable { await Task { await load(); await summarizeSince(force: true) }.value }
-                .onChange(of: page, initial: true) { _, p in if scenePhase != .background { shownPage = p } }
-                .onChange(of: scenePhase) { _, phase in if phase != .background { shownPage = page } }
+                .reloadable(ownWheel: !(model.isDuo && !wideLayout)) { await Task { await load(); await summarizeSince(force: true) }.value }
+                .onChange(of: page, initial: true) { _, p in if scenePhase != .background, updatesDuoRootGeometry { shownPage = p } }
+                .onChange(of: scenePhase) { _, phase in if phase != .background, updatesDuoRootGeometry { shownPage = page } }
             }
         }
+        .modifier(DuoRootLiveScope(tab: .dashboard))
         // The desk comes and goes in one frame. The system changes the posture inside an animation, and with it the
         // scroll's frame glided from the fold up to the page's top going flat, the greeting passing mid-screen (seen on
         // build 39; the recording put the slide at 0.2 s).
@@ -242,7 +248,7 @@ struct DashboardView: View {
         .onChange(of: regions, initial: true) { _, _ in noteFold() }
         .onChange(of: shape) { _, _ in noteFold() }
         #endif
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pageFrame = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if updatesDuoRootGeometry { pageFrame = $0 } }
         #if DEBUG && os(iOS)
         .overlay(alignment: .topTrailing) {
             if Self.columnsProbe {
@@ -691,7 +697,7 @@ struct DashboardView: View {
             // of the columns (a full frame changed on every frame of a scroll and re-ran the whole page).
             .onGeometryChange(for: CGRect.self) { g in
                 let f = g.frame(in: .global); return CGRect(x: f.minX, y: 0, width: f.width, height: 0)
-            } action: { tilesFrame = $0 }
+            } action: { if updatesDuoRootGeometry { tilesFrame = $0 } }
             #endif
             if full {
                 ActivityGrid(daily: usage?.daily ?? [], sessions: sessions, weeks: 13)
@@ -806,30 +812,9 @@ struct DashboardView: View {
         cardBackground(VStack(alignment: .leading, spacing: 10) {
             Text("Bots").font(.headline)
             if let rt = runtime, !rt.profiles.isEmpty {
-                if full {
-                    ForEach(rt.profiles) { p in botRow(rt, p) }
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
-                            ForEach(rt.profiles) { p in
-                                let (working, waiting) = botStatus(rt, p)
-                                Button { rt.selectedProfile = p.name; model.selectedTab = .chats } label: {
-                                    VStack(spacing: 4) {
-                                        ZStack(alignment: .topTrailing) {
-                                            BotAvatar(profile: p.name, size: 44, active: working != nil, mood: BotFaceView.Mood(session: working?.storedID, state: waiting ? .awaitingApproval : (working?.botState ?? .idle)))
-                                            if waiting || working != nil {
-                                                Circle().fill(waiting ? Color.red : Color.blue).frame(width: 10, height: 10).offset(x: 2, y: -2)
-                                            }
-                                        }
-                                        Text(p.label).font(.caption2).lineLimit(1).frame(width: 60)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(p.label): \(waiting ? "needs you" : (working != nil ? "working" : "idle"))")
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
+                DashboardBotsCardContent(runtime: rt, full: full) { profileName in
+                    rt.selectedProfile = profileName
+                    model.selectedTab = .chats
                 }
             } else {
                 Text("Connect a gateway to see your bots.").font(.subheadline).foregroundStyle(.secondary)
@@ -1019,6 +1004,121 @@ struct DashboardView: View {
         snap.usage = WidgetSnapshot.Usage.make(analytics: a, sessions: sessions, previous: snap.usage)
         snap.save()
         WidgetCenter.shared.reloadTimelines(ofKind: "vory.overview")
+    }
+}
+
+/// Snapshot of a bot's live status for Home's Bots card, cached per cell while `\.botsLive` is
+/// false so covering Home with a pushed chat (or swiping back) keeps the last status without
+/// reading `runtime.chats`.
+private struct DashboardBotStatus: Equatable, Sendable {
+    var working: Bool
+    var waiting: Bool
+    var mood: BotFaceView.Mood
+    var subtitle: String
+
+    @MainActor static let idle = DashboardBotStatus(
+        working: false,
+        waiting: false,
+        mood: BotFaceView.Mood(session: nil, state: .idle),
+        subtitle: "Idle"
+    )
+
+    @MainActor
+    static func live(runtime: GatewayRuntime, profile: ProfileInfo) -> DashboardBotStatus {
+        let chats = runtime.chats.filter { $0.profileName == profile.name }
+        let working = chats.first { $0.isRunning }
+        let waiting = chats.contains { $0.needsAttention }
+        let mood = BotFaceView.Mood(
+            session: working?.storedID,
+            state: waiting ? .awaitingApproval : (working?.botState ?? .idle)
+        )
+        let subtitle = waiting
+            ? "Needs you"
+            : (working.map { ChatGoals.shared.goal(for: $0.storedID) ?? $0.statusLine ?? "Working…" } ?? "Idle")
+        return DashboardBotStatus(
+            working: working != nil,
+            waiting: waiting,
+            mood: mood,
+            subtitle: subtitle
+        )
+    }
+}
+
+/// Isolates Home's Bots card `runtime.chats` / `isRunning` observation from `DashboardView.body`
+/// and keeps the last live status per bot while `\.botsLive` is false (another tab or covered by a push).
+private struct DashboardBotsCardContent: View {
+    var runtime: GatewayRuntime
+    var full: Bool
+    var onSelect: @MainActor (String) -> Void
+
+    var body: some View {
+        if full {
+            ForEach(runtime.profiles) { p in
+                DashboardBotCell(runtime: runtime, profile: p, full: true, onSelect: onSelect)
+            }
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(runtime.profiles) { p in
+                        DashboardBotCell(runtime: runtime, profile: p, full: false, onSelect: onSelect)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+}
+
+/// One bot entry inside Home's Bots card. Reads live `runtime.chats` only while `\.botsLive` is
+/// true and shows its cached last live status while paused.
+private struct DashboardBotCell: View {
+    var runtime: GatewayRuntime
+    var profile: ProfileInfo
+    var full: Bool
+    var onSelect: @MainActor (String) -> Void
+    @Environment(\.botsLive) private var botsLive
+    @State private var cachedStatus: DashboardBotStatus = .idle
+
+    var body: some View {
+        let status = botsLive ? DashboardBotStatus.live(runtime: runtime, profile: profile) : cachedStatus
+        cellContent(status: status)
+            .onChange(of: status, initial: true) { _, next in
+                if botsLive, cachedStatus != next { cachedStatus = next }
+            }
+    }
+
+    @ViewBuilder
+    private func cellContent(status: DashboardBotStatus) -> some View {
+        if full {
+            Button { onSelect(profile.name) } label: {
+                HStack(spacing: 12) {
+                    BotAvatar(profile: profile.name, size: 36, active: status.working, mood: status.mood)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(profile.label).font(.body.weight(.medium))
+                        Text(status.subtitle)
+                            .font(.caption).foregroundStyle(status.waiting ? .red : (status.working ? .blue : .secondary)).lineLimit(1)
+                    }
+                    Spacer()
+                    Circle().fill(status.waiting ? Color.red : (status.working ? Color.blue : Color.secondary.opacity(0.4))).frame(width: 8, height: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button { onSelect(profile.name) } label: {
+                VStack(spacing: 4) {
+                    ZStack(alignment: .topTrailing) {
+                        BotAvatar(profile: profile.name, size: 44, active: status.working, mood: status.mood)
+                        if status.waiting || status.working {
+                            Circle().fill(status.waiting ? Color.red : Color.blue).frame(width: 10, height: 10).offset(x: 2, y: -2)
+                        }
+                    }
+                    Text(profile.label).font(.caption2).lineLimit(1).frame(width: 60)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(profile.label): \(status.waiting ? "needs you" : (status.working ? "working" : "idle"))")
+        }
     }
 }
 

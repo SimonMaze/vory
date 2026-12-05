@@ -18,6 +18,8 @@ struct NewChatSheet: View {
     }
     var runtime: GatewayRuntime
     var initialProjectID: String? = nil
+    var initialProfile: String? = nil
+    var initialVoice: Bool = false
     var onStart: (Start) -> Void
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
@@ -71,7 +73,7 @@ struct NewChatSheet: View {
                         Image(systemName: "xmark").font(.body.weight(.semibold))
                             .frame(width: 40, height: 40).glassEffect(.regular.interactive(), in: .circle)
                     }
-                    .buttonStyle(.plain).accessibilityLabel("Close")
+                    .buttonStyle(.plain).accessibilityLabel("Close").accessibilityIdentifier("newchat.close")
                 }
             }
             .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
@@ -209,8 +211,17 @@ struct NewChatSheet: View {
         // The chat it starts opens under it while it closes: a question about that chat's model waits until it's gone.
         .modelConfirmationCover()
         .onAppear {
-            focus = .to
-            if draft == nil { draft = .draft(runtime: runtime, profile: nil) }
+            if let initialProfile, chosen.isEmpty,
+               let match = runtime.profiles.first(where: { $0.name == initialProfile }) {
+                chosen = [match]
+                query = mark
+                draft = .draft(runtime: runtime, profile: match.name)
+                focus = nil
+                messageFocus += 1
+            } else {
+                focus = .to
+                if draft == nil { draft = .draft(runtime: runtime, profile: nil) }
+            }
         }
         .onChange(of: chosen.first?.name) { _, name in retarget(to: name) }
         // Closed without starting: the files picked for it go.
@@ -280,7 +291,7 @@ struct NewChatSheet: View {
         if chosen.count == 1 {
             guard !t.isEmpty || !draft.staged.isEmpty else { return }
             started = true
-            onStart(.chat(profile: chosen[0].name, text: t, attachments: draft.staged, cwd: runtime.projects.project(id: projectID)?.startPath, voice: false,
+            onStart(.chat(profile: chosen[0].name, text: t, attachments: draft.staged, cwd: runtime.projects.project(id: projectID)?.startPath, voice: initialVoice,
                           model: draft.pendingModel, reasoning: draft.pendingReasoning))
             dismiss()
             return

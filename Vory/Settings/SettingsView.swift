@@ -7,6 +7,7 @@ struct SettingsView: View {
     /// The first-run "set up notifications" card: shown once, until it is tapped or dismissed.
     @AppStorage("notificationsSetupCardDone") private var setupCardDone = false
     @State private var search = ""
+    @State private var searchPresented = false
 
     private struct Row: Identifiable { let id: String; let title: String; let symbol: String; let color: Color; let destination: AnyView }
 
@@ -61,7 +62,7 @@ struct SettingsView: View {
     @ScaledMetric(relativeTo: .body) private var pickerFace: CGFloat = 24
 
     var body: some View {
-        NavigationStack {
+        DuoTabNavigationStack(tab: .settings) {
             SettingsList {
                 // A gateway of the person's own only (#494): dismissed in the demo, it never showed for theirs.
                 if search.isEmpty, !setupCardDone, model.runtime.map({ !$0.isEphemeral }) == true, model.push.registeredAt == nil {
@@ -158,7 +159,12 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .tabRoot(.settings)
             .background(InteractivePopEnabler())
-            .pageSearchable(text: $search, prompt: "Search settings")
+            .pageSearchable(text: $search, isPresented: $searchPresented, prompt: "Search settings")
+            .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, _ in
+                guard DuoState.shared.tabSearchRequest?.tab == .settings else { return }
+                DuoState.shared.tabSearchRequest = nil
+                searchPresented = true
+            }
         }
     }
 }
@@ -732,6 +738,7 @@ struct AppearanceView: View {
     #if os(iOS)
     @AppStorage(ChatStyle.closeKeyboardAfterSend) private var closeKeyboardAfterSend = false
     @AppStorage(VoryTabBar.showVoiceKey) private var showVoiceButton = true
+    @AppStorage(ComposeAction.duoSkipMenuKey) private var duoSkipMenu = false
     #endif
     @AppStorage(ComposeAction.holdKey) private var composeHold = ComposeAction.holdDefault.rawValue
     @Environment(\.editMode) private var editMode
@@ -881,20 +888,39 @@ struct AppearanceView: View {
             } header: { Text("Composer") } footer: {
                 Text("Return key sends: off, the on-screen keyboard's Return adds a line, as in Messages, and the arrow sends; on, Return sends. On a hardware keyboard Return sends and Shift-Return adds a line either way; ⌘-Return sends too. Close keyboard after sending: on, the keyboard goes down when a message goes; off, it stays up for the next one. A tap in the chat closes it either way.")
             }
-            Section {
-                Toggle("Voice button", isOn: $showVoiceButton)
-            } footer: {
-                Text("The mic circle beside the bar starts a fresh chat by voice (held, it offers the bots); off, the bar takes its room, and voice mode still starts from a chat's + panel, or by holding a chat's mic when Settings › Voice › Hold the mic to is Start voice mode.")
-            }
-            Section {
-                Picker("Tap", selection: $composeTap) {
-                    ForEach(ComposeAction.tapChoices) { Text($0.title).tag($0.rawValue) }
+            if !model.isDuo {
+                Section {
+                    Toggle("Voice button", isOn: $showVoiceButton)
+                } footer: {
+                    Text("The mic circle beside the bar starts a fresh chat by voice (held, it offers the bots); off, the bar takes its room, and voice mode still starts from a chat's + panel, or by holding a chat's mic when Settings › Voice › Hold the mic to is Start voice mode.")
                 }
-                Picker("Press and hold", selection: $composeHold) {
-                    ForEach(ComposeAction.holdChoices) { Text($0.title).tag($0.rawValue) }
+                Section {
+                    Picker("Tap", selection: $composeTap) {
+                        ForEach(ComposeAction.tapChoices) { Text($0.title).tag($0.rawValue) }
+                    }
+                    Picker("Press and hold", selection: $composeHold) {
+                        ForEach(ComposeAction.holdChoices) { Text($0.title).tag($0.rawValue) }
+                    }
+                } header: { Text("New Chat button") } footer: {
+                    Text("The pencil beside the tab bar. Start a chat goes straight into a fresh chat with the current bot. Show options opens the sheet where you pick bots, a project and files first.")
                 }
-            } header: { Text("New Chat button") } footer: {
-                Text("The pencil beside the tab bar. Start a chat goes straight into a fresh chat with the current bot. Show options opens the sheet where you pick bots, a project and files first.")
+            } else {
+                Section {
+                    Picker("Tap", selection: Binding(
+                        get: { ComposeAction.duoTap(composeTap).rawValue },
+                        set: { composeTap = $0 }
+                    )) {
+                        ForEach(ComposeAction.duoTapChoices) { Text($0.title).tag($0.rawValue) }
+                    }
+                    .accessibilityIdentifier("settings.duoComposeTap")
+                    Toggle("Compose menu", isOn: Binding(
+                        get: { !duoSkipMenu },
+                        set: { duoSkipMenu = !$0 }
+                    ))
+                    .accessibilityIdentifier("settings.duoComposeMenu")
+                } header: { Text("New Chat button") } footer: {
+                    Text("Tap runs your Tap Default (Start a chat, Voice mode, or Show options). Turn Compose menu on so pressing and holding New Chat opens the menu (including Voice mode and New chat with options); turn it off, or pick Tap Default › Skip menu (tap only), to tap straight through. With no separate mic button on Duo, Voice mode stays reachable through the Compose menu or as your Tap default.")
+                }
             }
             #endif
             if let rt = model.runtime, !rt.profiles.isEmpty {

@@ -910,15 +910,18 @@ public struct GroupsCapabilities: Codable, Sendable { public var driver: Bool?; 
 
 public struct CommandCategory: Codable, Hashable, Sendable { public var name: String; public var pairs: [[String]]? }
 public struct CommandsCatalog: Codable, Hashable, Sendable {
-    /// Per command ("/name"): how it takes arguments and whether a non-terminal client may run
-    /// it (`desktop` nil = yes, "hidden" = yes but not listed, anything else = the reason not).
+    /// Per command ("/name"): how it takes arguments, whether a non-terminal client may run
+    /// it (`desktop` nil = yes, "hidden" = yes but not listed, anything else = the reason not),
+    /// and an optional list of subcommands allowed in the app (`desktopSubcommands`).
     public struct Meta: Codable, Hashable, Sendable {
         public var argumentMode: String?
         public var desktop: String?
+        public var desktopSubcommands: [String]?
 
-        public init(argumentMode: String? = nil, desktop: String? = nil) {
+        public init(argumentMode: String? = nil, desktop: String? = nil, desktopSubcommands: [String]? = nil) {
             self.argumentMode = argumentMode
             self.desktop = desktop
+            self.desktopSubcommands = desktopSubcommands
         }
     }
     /// Per skill command ("/name"): how often it is used and where it came from ("bundled",

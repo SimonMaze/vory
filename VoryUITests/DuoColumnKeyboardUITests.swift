@@ -27,6 +27,10 @@ final class DuoColumnKeyboardUITests: XCTestCase {
 
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func byID(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+    private func chatBack() -> XCUIElement {
+        let stock = app.buttons.matching(identifier: "BackButton").firstMatch
+        return stock.exists ? stock : byID("chat.back")
+    }
     private func f(_ r: CGRect) -> String { String(format: "(%.3f,%.3f,%.3f,%.3f)", r.minX, r.minY, r.width, r.height) }
     private func n(_ v: CGFloat) -> String { String(format: "%.3f", v) }
     private func note(_ s: String) { print("K637N \(s)") }
@@ -62,7 +66,7 @@ final class DuoColumnKeyboardUITests: XCTestCase {
     /// One read of every frame, as one line.
     private func read(_ state: String) {
         let t = Date().timeIntervalSince(began)
-        let back = byID("chat.back"), more = byID("chat.more")
+        let back = chatBack(), more = byID("chat.more")
         let b = frame(back), m = frame(more)
         let field = frame(app.textViews["composer.text"].firstMatch)
         let dock = frame(byID("chat.dock"))
@@ -92,7 +96,7 @@ final class DuoColumnKeyboardUITests: XCTestCase {
 
     /// Whether each of Back and More takes a tap now, read at rest only.
     private func taps(_ state: String) {
-        let back = byID("chat.back"), more = byID("chat.more")
+        let back = chatBack(), more = byID("chat.more")
         note("\(state): back takes a tap \(back.exists && back.isHittable); more takes a tap \(more.exists && more.isHittable)")
     }
 
@@ -118,7 +122,8 @@ final class DuoColumnKeyboardUITests: XCTestCase {
 
         // The chat, keyboard down.
         row.tap()
-        guard byID("chat.back").waitForExistence(timeout: 10) else { print("K637 VOID no Back 10 s after the tap on the chat's row"); return }
+        let stockBack = app.buttons.matching(identifier: "BackButton").firstMatch
+        guard stockBack.waitForExistence(timeout: 10) || byID("chat.back").waitForExistence(timeout: 2) else { print("K637 VOID no Back 10 s after the tap on the chat's row"); return }
         pause(2)
         read("chat, keyboard down")
         taps("chat, keyboard down")
@@ -170,8 +175,8 @@ final class DuoColumnKeyboardUITests: XCTestCase {
         note("regions after the turn: \(statusBottom().map { "\($0.raw); status bottom \(n($0.bottom))" } ?? "none")")
 
         // Back to the list.
-        let back = byID("chat.back")
+        let back = chatBack()
         if back.exists && back.isHittable { back.tap(); pause(1.5) }
-        note("the leg's end: a chat's Back on the page \(byID("chat.back").exists)")
+        note("the leg's end: a chat's Back on the page \(chatBack().exists)")
     }
 }

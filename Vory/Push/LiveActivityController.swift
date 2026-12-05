@@ -101,18 +101,12 @@ private final class ActivityHandle: @unchecked Sendable {
     func end(_ state: HermesTurnAttributes.ContentState, linger: TimeInterval? = nil) {
         let policy: ActivityUIDismissalPolicy = linger.map { .after(Date().addingTimeInterval($0)) } ?? .immediate
         lock.withLock { order.end() }
-        Task.detached {
-            await self.activity.end(.init(state: state, staleDate: nil), dismissalPolicy: policy)
-            await MainActor.run { OwnActivityCount.shared.recount() }
-        }
+        Task.detached { await self.activity.end(.init(state: state, staleDate: nil), dismissalPolicy: policy) }
     }
 
     func observeState() -> Task<Void, Never> {
         Task.detached {
-            for await st in self.activity.activityStateUpdates {
-                LiveActivityController.note("state → \(st)")
-                await MainActor.run { OwnActivityCount.shared.recount() }
-            }
+            for await st in self.activity.activityStateUpdates { LiveActivityController.note("state → \(st)") }
         }
     }
 
@@ -125,39 +119,6 @@ private final class ActivityHandle: @unchecked Sendable {
                                                 userInfo: ["token": hex, "storedID": storedID, "startedAt": startedAt.timeIntervalSince1970])
             }
         }
-    }
-}
-
-/// #789: how many of Vory's own Live Activities are showing (active and not being ended). The closed strip's column uses
-/// its change since a keyboard-down reading to correct the held step count while the keyboard is up. A content update
-/// doesn't move it; only an arrival or an end does. Recounted on the main actor only. A change has no keyboard transaction
-/// to ride, so it's set with the bar's own curve (`.snappy(duration: 0.22)`).
-@MainActor @Observable final class OwnActivityCount {
-    static let shared = OwnActivityCount()
-    private(set) var now = 0
-    #if DEBUG
-    /// A stand-in's count (`-vory-standin-own`, or the stand-in script's own field): ActivityKit isn't read while set.
-    @ObservationIgnored private var standInCount: Int?
-    func setStandIn(_ n: Int?) {
-        standInCount = n
-        if let n { if n != now { withAnimation(.snappy(duration: 0.22)) { now = n } } } else { recount() }
-    }
-    #endif
-
-    init() {
-        #if DEBUG
-        let a = ProcessInfo.processInfo.arguments
-        if let i = a.firstIndex(of: "-vory-standin-own"), i + 1 < a.count, let n = Int(a[i + 1]), n >= 0 { standInCount = n; now = n }
-        #endif
-    }
-
-    func recount() {
-        #if DEBUG
-        if standInCount != nil { return }
-        #endif
-        let n = Activity<HermesTurnAttributes>.activities
-            .filter { $0.activityState == .active && !LiveActivityController.endingIDs.contains($0.id) }.count
-        if n != now { withAnimation(.snappy(duration: 0.22)) { now = n } }
     }
 }
 
@@ -231,7 +192,6 @@ final class LiveActivityController: TurnActivityReporting {
         startedByPushTask = Task.detached {
             for await a in Activity<HermesTurnAttributes>.activityUpdates {
                 Self.adopt(a, why: "push start")
-                await MainActor.run { OwnActivityCount.shared.recount() }
                 // The system launched the app in the background for this one: nothing else opens
                 // the gateway connection, and until it is open the token stays on the phone, the
                 // companion never learns it, and the card sits in the Dynamic Island "Thinking…"
@@ -244,7 +204,6 @@ final class LiveActivityController: TurnActivityReporting {
         for a in Activity<HermesTurnAttributes>.activities where a.activityState == .active && a.content.state.endedAt == nil {
             Self.adopt(a, why: "showing at launch")
         }
-        Task { @MainActor in OwnActivityCount.shared.recount() }
     }
 
     /// Observes one activity's token and publishes the token it already holds (`pushTokenUpdates`
@@ -464,7 +423,6 @@ final class LiveActivityController: TurnActivityReporting {
             lastAsk = nil
             tokenTask = h.observePushTokens(storedID: chat.storedID, startedAt: startedAt)
             stateTask = h.observeState()
-            OwnActivityCount.shared.recount()
             Self.lastStartError = nil; Self.lastStartedAt = Date()
             Self.note("started for “\(chat.title.prefix(24))” (session \(chat.storedID.prefix(12)))")
         } catch {
@@ -589,11 +547,46 @@ final class LiveActivityController: TurnActivityReporting {
             Self.endingIDs.insert(a.id)
             ActivityHandle(a).end(state, linger: inFront ? nil : Self.finishedLinger)
         }
-        // #789: the ids are in `endingIDs` now, so they're out of Vory's own count.
-        OwnActivityCount.shared.recount()
     }
 }
 
 extension Notification.Name {
     static let hermesLiveActivityToken = Notification.Name("hermesLiveActivityToken")
 }
+
+#if DEBUG && os(iOS)
+/// DEBUG, for UI tests (`-vory-live-activity-count`): reports Vory's own active Live Activity count on demand
+/// on a 1 pt element (`debug.liveactivity.count`) so UI tests can prove a real demo Live Activity is live.
+@MainActor
+enum LiveActivityCountProbe {
+    nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-live-activity-count")
+
+    static func activeCount() -> Int {
+        Activity<HermesTurnAttributes>.activities
+            .filter { $0.activityState == .active && !LiveActivityController.endingIDs.contains($0.id) }
+            .count
+    }
+
+    final class ReadoutView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.liveactivity.count" } set {} }
+        override var accessibilityLabel: String? { get { "Debug live activity count" } set {} }
+        /// Read when asked: queries ActivityKit only when a UI test reads the value.
+        override var accessibilityValue: String? {
+            get { String(LiveActivityCountProbe.activeCount()) }
+            set {}
+        }
+    }
+
+    struct Readout: UIViewRepresentable {
+        func makeUIView(context: Context) -> ReadoutView { ReadoutView() }
+        func updateUIView(_ uiView: ReadoutView, context: Context) {}
+    }
+}
+#endif

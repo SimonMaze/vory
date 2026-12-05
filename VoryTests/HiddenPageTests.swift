@@ -117,13 +117,17 @@ import UIKit
         // The container is muted; the page and its bar are quiet through it, untouched themselves.
         #expect(bots.nav.view.accessibilityElementsHidden && bots.nav.view.accessibilityElements?.isEmpty == true)
         #expect(quiet(bots.root.view) && quiet(bots.nav.navigationBar))
-        #expect((bots.root.view.accessibilityElements?.first as AnyObject?) === own && !bots.root.view.accessibilityElementsHidden)
+        let mutedFirst = try #require(bots.root.view.accessibilityElements?.first as AnyObject?)
+        #expect(ObjectIdentifier(mutedFirst) == ObjectIdentifier(own) && !bots.root.view.accessibilityElementsHidden)
         #expect(bots.nav.navigationBar.accessibilityElementsHidden == barBefore)
 
         TabPageAccessibility.apply(selected: .bots, under: host, muted: &muted)
         // The container's list back to nil (the default), never a saved one; its hidden flag as it was.
         #expect(bots.nav.view.accessibilityElements == nil && !bots.nav.view.accessibilityElementsHidden)
-        #expect(bots.root.view.accessibilityElements?.count == 1 && (bots.root.view.accessibilityElements?.first as AnyObject?) === own)
+        let restoredElements = try #require(bots.root.view.accessibilityElements)
+        try #require(restoredElements.count == 1)
+        let restoredFirst = try #require(restoredElements.first as AnyObject?)
+        #expect(ObjectIdentifier(restoredFirst) == ObjectIdentifier(own))
         #expect(!quiet(bots.root.view) && !quiet(bots.nav.navigationBar))
         window.isHidden = true
     }
@@ -170,12 +174,17 @@ import UIKit
 
         var muted: [ObjectIdentifier: TabPageAccessibility.Muted] = [:]
         #expect(TabPageAccessibility.apply(selected: .dashboard, under: host, muted: &muted) == 0)
-        #expect(bots.nav.view.accessibilityElements?.count == 1 && (bots.nav.view.accessibilityElements?.first as AnyObject?) === own)
+        let initialElements = try #require(bots.nav.view.accessibilityElements)
+        try #require(initialElements.count == 1)
+        let initialFirst = try #require(initialElements.first as AnyObject?)
+        #expect(ObjectIdentifier(initialFirst) == ObjectIdentifier(own))
         #expect(!bots.nav.view.accessibilityElementsHidden)
         TabPageAccessibility.apply(selected: .bots, under: host, muted: &muted)
-        #expect((bots.nav.view.accessibilityElements?.first as AnyObject?) === own)
+        let selectedFirst = try #require(bots.nav.view.accessibilityElements?.first as AnyObject?)
+        #expect(ObjectIdentifier(selectedFirst) == ObjectIdentifier(own))
         TabPageAccessibility.restoreAll(&muted)
-        #expect((bots.nav.view.accessibilityElements?.first as AnyObject?) === own)
+        let restoredFirst = try #require(bots.nav.view.accessibilityElements?.first as AnyObject?)
+        #expect(ObjectIdentifier(restoredFirst) == ObjectIdentifier(own))
         window.isHidden = true
     }
 
@@ -323,39 +332,122 @@ import UIKit
 
         let closedStrip = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
         #expect(StripItemsFinder.readout(in: window, safeArea: closedStrip) == "-|BackButton|394.0,175.0,48.0,48.0\nSave|-|394.0,245.0,48.0,48.0")
-        // Off a side strip (a phone's insets): none.
-        #expect(StripItemsFinder.readout(in: window, safeArea: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)) == "none")
+        // Off a side strip (a phone's insets): explains why ("none: no strip ...").
+        let offStrip = StripItemsFinder.readout(in: window, safeArea: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0))
+        #expect(offStrip.hasPrefix("none: no strip"), "Expected 'none: no strip ...', got '\(offStrip)'")
         window.isHidden = true
     }
 
-    @Test func aMarkersFrameIsNotReadAsAControl() throws {
+    @Test func stripFinderInStripRuleCoversTrailingAndLeadingStrips() {
+        // Trailing strip (closed Duo 466 pt wide, 84 pt trailing inset: strip is x 382..466).
+        #expect(StripItemsFinder.inStrip(CGRect(x: 396, y: 175, width: 44, height: 44), windowWidth: 466, safeLeading: 0, safeTrailing: 84))
+        #expect(!StripItemsFinder.inStrip(CGRect(x: 338, y: 28, width: 40, height: 40), windowWidth: 466, safeLeading: 0, safeTrailing: 84))
+        // Leading strip (84 pt leading inset: strip is x 0..84).
+        #expect(StripItemsFinder.inStrip(CGRect(x: 20, y: 175, width: 44, height: 44), windowWidth: 466, safeLeading: 84, safeTrailing: 0))
+        #expect(!StripItemsFinder.inStrip(CGRect(x: 100, y: 175, width: 44, height: 44), windowWidth: 466, safeLeading: 84, safeTrailing: 0))
+        // Zero-sized frame never matches.
+        #expect(!StripItemsFinder.inStrip(.zero, windowWidth: 466, safeLeading: 0, safeTrailing: 84))
+    }
+
+    @Test func stripFinderReadsStockTabBarControllerSelectedTabAndTabBarOnly() throws {
         let (window, host) = try makeHost(width: 466, height: 678)
-        let page = UIView(frame: window.bounds)
-        host.view.addSubview(page)
-        let marker = UIButton(frame: CGRect(x: 394, y: 175, width: 48, height: 48))
-        marker.accessibilityLabel = "Chat options"
-        page.addSubview(marker)
-        let save = UIButton(frame: CGRect(x: 394, y: 245, width: 48, height: 48))
-        save.accessibilityLabel = "Save"
-        page.addSubview(save)
-        let strip = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+        defer { window.isHidden = true }
 
-        // Within 2 pt of a marker's frame: left out. Everything else in the strip: read.
-        let markerFrame = CGRect(x: 395, y: 176, width: 47, height: 47)
-        let read = StripItemsFinder.controls(in: page, window: window, safe: strip, markerFrames: [markerFrame])
-        #expect(read.map(\.label) == ["Save"])
-        #expect(StripItemsFinder.controls(in: page, window: window, safe: strip, markerFrames: []).count == 2)
+        let chats = makeStack(tab: .chats)
+        let home = makeStack(tab: .dashboard)
+        let tbc = UITabBarController()
+        tbc.setViewControllers([home.nav, chats.nav], animated: false)
+        tbc.selectedIndex = 1
+        attach(tbc, to: host)
+        settle(window, host.view)
 
-        // What a marker is: clear, without the shared glass (as `StripMarkerReader` makes them).
-        let clear = UIBarButtonItem(title: "More", image: nil)
-        clear.tintColor = .clear
-        clear.hidesSharedBackground = true
-        #expect(StripItemsFinder.isMarker(clear))
-        let plain = UIBarButtonItem(title: "More", image: nil)
-        #expect(!StripItemsFinder.isMarker(plain))
-        plain.tintColor = .clear
-        #expect(!StripItemsFinder.isMarker(plain), "clear alone is not a marker")
-        window.isHidden = true
+        let searchBtn = UIButton(frame: CGRect(x: 396, y: 175, width: 44, height: 44))
+        searchBtn.accessibilityLabel = "Search"
+        searchBtn.accessibilityIdentifier = "chats.search"
+        chats.nav.view.addSubview(searchBtn)
+
+        let hiddenHomeBtn = UIButton(frame: CGRect(x: 396, y: 175, width: 44, height: 44))
+        hiddenHomeBtn.accessibilityLabel = "HomeOnly"
+        home.nav.view.addSubview(hiddenHomeBtn)
+
+        let closedStrip = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+        let found = StripItemsFinder.findStripControls(in: window, safeArea: closedStrip)
+        #expect(found.contains(where: { $0.id == "chats.search" && $0.label == "Search" }))
+        #expect(!found.contains(where: { $0.label == "HomeOnly" }))
+    }
+
+    @Test func stripFinderReadsIOS18UITabSelectedTabNonUIControlButtonsAndSeparateWindowContainer() throws {
+        guard #available(iOS 18.0, *) else { return }
+        let (window, host) = try makeHost(width: 466, height: 678)
+        defer { window.isHidden = true }
+
+        let home = makeStack(tab: .dashboard)
+        let chats = makeStack(tab: .chats)
+        let homeTab = UITab(title: "Home", image: nil, identifier: "dashboard") { _ in home.nav }
+        let chatsTab = UITab(title: "Chats", image: nil, identifier: "chats") { _ in chats.nav }
+        let tbc = UITabBarController(tabs: [homeTab, chatsTab])
+        tbc.selectedTab = chatsTab
+        attach(tbc, to: host)
+        settle(window, host.view)
+
+        // 1. Non-UIControl glass platter UIView with button accessibility trait inside selected tab's nav.
+        let glassPlatter = UIView(frame: CGRect(x: 399, y: 175, width: 38, height: 38))
+        glassPlatter.isAccessibilityElement = true
+        glassPlatter.accessibilityTraits = .button
+        glassPlatter.accessibilityLabel = "Search"
+        glassPlatter.accessibilityIdentifier = "chats.search"
+        chats.nav.view.addSubview(glassPlatter)
+
+        // 2. Plain UIView bar container hosting a non-UIView UIAccessibilityElement button + avatar UIImageView.
+        let avatarContainer = UIView(frame: CGRect(x: 399, y: 235, width: 38, height: 38))
+        let avatarImageView = UIImageView(frame: CGRect(x: 6, y: 6, width: 26, height: 26))
+        avatarImageView.image = DuoProfileMenuButton.avatarImage(profile: "default", scheme: .light)
+        avatarContainer.addSubview(avatarImageView)
+        let axBtn = UIAccessibilityElement(accessibilityContainer: avatarContainer)
+        axBtn.isAccessibilityElement = true
+        axBtn.accessibilityTraits = .button
+        axBtn.accessibilityLabel = "Bot: Sprout"
+        axBtn.accessibilityIdentifier = "chats.profile"
+        axBtn.accessibilityFrame = window.convert(CGRect(x: 399, y: 235, width: 38, height: 38), to: nil)
+        avatarContainer.accessibilityElements = [axBtn]
+        chats.nav.view.addSubview(avatarContainer)
+
+        // 3. Separate vertical strip container directly in window.subviews (outside front.view).
+        let windowStrip = UIView(frame: CGRect(x: 382, y: 0, width: 84, height: 678))
+        let composePlatter = UIView(frame: CGRect(x: 17, y: 295, width: 38, height: 38))
+        composePlatter.isAccessibilityElement = true
+        composePlatter.accessibilityTraits = .button
+        composePlatter.accessibilityLabel = "New Chat"
+        composePlatter.accessibilityIdentifier = "chats.new"
+        windowStrip.addSubview(composePlatter)
+        window.addSubview(windowStrip)
+
+        // 4. Unselected tab control (must NOT leak into readout).
+        let hiddenBtn = UIButton(frame: CGRect(x: 399, y: 355, width: 38, height: 38))
+        hiddenBtn.accessibilityLabel = "HiddenTabBtn"
+        home.nav.view.addSubview(hiddenBtn)
+        settle(window, host.view, windowStrip)
+
+        let closedStrip = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+        let items = StripItemsFinder.findStripControls(in: window, safeArea: closedStrip)
+        #expect(items.filter { $0.id == "chats.search" && $0.label == "Search" }.count == 1)
+        #expect(items.filter { $0.id == "chats.profile" && $0.label == "Bot: Sprout" }.count == 1)
+        #expect(items.filter { $0.id == "chats.new" && $0.label == "New Chat" }.count == 1)
+        #expect(!items.contains(where: { $0.label == "HiddenTabBtn" }))
+
+        let imageReadout = DuoStripImageProbe.readout(in: window, safeArea: closedStrip)
+        #expect(imageReadout.contains("chats.profile|Bot: Sprout|avatar|"), "Expected avatar classification, got '\(imageReadout)'")
+
+        // Empty strip explains why (never a bare "none").
+        tbc.isTabBarHidden = true
+        windowStrip.removeFromSuperview()
+        glassPlatter.removeFromSuperview()
+        avatarContainer.removeFromSuperview()
+        settle(window, host.view)
+        let emptyReadout = StripItemsFinder.readout(in: window, safeArea: closedStrip)
+        #expect(emptyReadout.hasPrefix("none: 0 controls in "), "Expected diagnostic empty reason, got '\(emptyReadout)'")
+        let emptyImageReadout = DuoStripImageProbe.readout(in: window, safeArea: closedStrip)
+        #expect(emptyImageReadout.hasPrefix("none: 0 controls in "), "Expected diagnostic image probe reason, got '\(emptyImageReadout)'")
     }
     #endif
 }

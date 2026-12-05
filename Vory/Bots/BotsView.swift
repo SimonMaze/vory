@@ -11,6 +11,7 @@ struct BotsView: View {
     @State private var error: String?
     @State private var showNewBot = false
     @State private var searchText = ""
+    @State private var searchPresented = false
     /// A bot being edited in the same sheet that creates one.
     @State private var editing: ProfileInfo?
     /// A bot whose folder is being renamed, and one about to be deleted, from its menu (#139).
@@ -33,8 +34,29 @@ struct BotsView: View {
     /// Press and hold a bot: its settings page (colour, look, description, model, instructions).
     struct BotSettingsRoute: Hashable { var profile: String }
 
+    private func pushToStack<V: Hashable>(_ value: V) {
+        #if os(iOS)
+        if model.isDuo {
+            DuoState.shared.pathBox(for: .bots).path.append(value)
+            return
+        }
+        #endif
+        path.append(value)
+    }
+
     var body: some View {
-        NavigationStack(path: $path) {
+        #if os(iOS)
+        if model.isDuo {
+            DuoTabNavigationStack(tab: .bots) { stackContent }
+        } else {
+            NavigationStack(path: $path) { stackContent }
+        }
+        #else
+        NavigationStack(path: $path) { stackContent }
+        #endif
+    }
+
+    @ViewBuilder private var stackContent: some View {
             ScrollView {
                 pageContent
                     // Cards the size of the phone's, in a column, not pills the width of the window.
@@ -42,8 +64,9 @@ struct BotsView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             }
             .onScrollPhaseChange { _, phase in BotAmbient.shared.scrolling = phase != .idle }
+            .modifier(DuoRootLiveScope(tab: .bots))
             .navigationTitle("Bots")
-            .pageSearchable(text: $searchText, prompt: "Search bots")
+            .pageSearchable(text: $searchText, isPresented: $searchPresented, prompt: "Search bots")
             .tabRoot(.bots)
             .background(InteractivePopEnabler())
             .overlay {
@@ -54,12 +77,9 @@ struct BotsView: View {
                 if ProcessInfo.processInfo.arguments.contains("-vory-motion-bench") { MotionDemoView(bench: true) }
                 #endif
             }
-            .pageToolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    // No New bot in the demo (#494): its look editor wrote the person's own bot's look.
-                    if !MorphTopBar.active(model), !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
-                }
-            }
+            .modifier(BotsNewBotToolbar(show: !MorphTopBar.active(model) && !model.isInDemo, isDuo: model.isDuo) {
+                showNewBot = true
+            })
             .sheet(isPresented: $showNewBot) { if let rt = model.runtime { NewBotSheet(runtime: rt).sheetFrame().withAppModel() } }
             .sheet(item: $editing) { p in if let rt = model.runtime { NewBotSheet(runtime: rt, editing: p).sheetFrame().withAppModel() } }
             .sheet(item: $renaming) { p in BotRenameSheet(profileName: p.name) { _ in renaming = nil }.sheetFrame().withAppModel() }
@@ -71,13 +91,17 @@ struct BotsView: View {
             .navigationDestination(for: BotSettingsRoute.self) { r in ProfileCardView(profileName: r.profile).untitledPage() }
             .navigationDestination(for: Room.self) { RoomView(room: $0).pushedPage() }
             .navigationDestination(for: ChatRoute.self) { ConversationView(route: $0).pushedPage() }
-            .reloadable { await load() }
+            .reloadable(ownWheel: !(model.isDuo && !wide)) { await load() }
             .task(id: model.runtime?.connection.id) { await load() }
             .onChange(of: model.pageRequest) { _, r in
                 guard let r, r.kind == .botsNewBot else { return }
                 model.pageRequest = nil; showNewBot = !model.isInDemo
             }
-        }
+            .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, _ in
+                guard DuoState.shared.tabSearchRequest?.tab == .bots else { return }
+                DuoState.shared.tabSearchRequest = nil
+                searchPresented = true
+            }
     }
 
     /// The grid of bots and the group chats under it.
@@ -97,12 +121,10 @@ struct BotsView: View {
                         BotAmbient.shared.tap(profile: p.name)
                         // The push covers the card at once: the bot page's face plays it as it lands.
                         BotAmbient.shared.markArrival(profile: p.name)
-                        path.append(p)
+                        pushToStack(p)
                         #endif
                     } label: {
-                        BotCard(profile: p, isActive: rt.selectedProfile == p.name,
-                                working: rt.chats.contains { $0.profileName == p.name && $0.isRunning },
-                                slot: i, slots: rt.profiles.count)
+                        BotCardCell(runtime: rt, profile: p, slot: i, slots: rt.profiles.count)
                     }
                     .buttonStyle(.plain)
                     // VoiceOver: the menu's items as the card's actions, from the same list.
@@ -148,8 +170,8 @@ struct BotsView: View {
     /// changing it, then deleting it, last and in red. The default bot's folder is fixed, so it
     /// has neither Rename nor Delete (Edit Bot says why).
     @ViewBuilder private func botActions(_ p: ProfileInfo, _ rt: GatewayRuntime) -> some View {
-        Button { path.append(ChatRoute(storedID: nil, title: nil, profile: p.name)) } label: { Label("New chat", systemImage: "square.and.pencil") }
-        Button { path.append(p) } label: { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
+        Button { pushToStack(ChatRoute(storedID: nil, title: nil, profile: p.name)) } label: { Label("New chat", systemImage: "square.and.pencil") }
+        Button { pushToStack(p) } label: { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
         if rt.selectedProfile != p.name {
             Button { rt.selectedProfile = p.name } label: { Label("Make active", systemImage: "checkmark.circle") }
         }
@@ -159,7 +181,7 @@ struct BotsView: View {
         if renameSupported, p.isDefault != true {
             Button { renaming = p } label: { Label("Rename bot…", systemImage: "folder.badge.gearshape") }
         }
-        Button { path.append(BotSettingsRoute(profile: p.name)) } label: { Label("Bot settings", systemImage: "slider.horizontal.3") }
+        Button { pushToStack(BotSettingsRoute(profile: p.name)) } label: { Label("Bot settings", systemImage: "slider.horizontal.3") }
         if p.isDefault != true {
             Divider()
             Button(role: .destructive) { deleting = p } label: { Label("Delete bot…", systemImage: "trash") }
@@ -182,6 +204,51 @@ struct BotsView: View {
             rooms = r.rooms.filter { $0.disbandedAt == nil }
             error = nil
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// Attaches Bots' trailing New Bot toolbar button only when it is shown, avoiding an empty
+/// `.toolbar` item in demo mode or under `MorphTopBar`.
+private struct BotsNewBotToolbar: ViewModifier {
+    var show: Bool
+    var isDuo: Bool
+    var action: @MainActor () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if show {
+            content.pageToolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { action() } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("New bot")
+                        .accessibilityIdentifier("bots.newBot")
+                }
+                .duoAxisHorizontalOnly(isDuo)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Isolates each bot card's `runtime.chats` / `isRunning` observation from `BotsView.body`,
+/// pausing working-state reads while `\.botsLive` is false (another tab or covered by a push)
+/// while keeping the last live status so a covered page or swipe-back never flashes idle.
+private struct BotCardCell: View {
+    var runtime: GatewayRuntime
+    var profile: ProfileInfo
+    var slot: Int
+    var slots: Int
+    @Environment(\.botsLive) private var botsLive
+    @State private var lastWorking = false
+
+    var body: some View {
+        let working = botsLive
+            ? runtime.chats.contains { $0.profileName == profile.name && $0.isRunning }
+            : lastWorking
+        BotCard(profile: profile, isActive: runtime.selectedProfile == profile.name, working: working, slot: slot, slots: slots)
+            .onChange(of: working, initial: true) { _, next in
+                if botsLive, lastWorking != next { lastWorking = next }
+            }
     }
 }
 

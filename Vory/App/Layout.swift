@@ -90,27 +90,20 @@ struct VerticalBarEdge<Content: View>: View {
     #endif
 }
 
-/// How far a tab's pages start under the floating top bar's row (#340). The system keeps a band at the top for its
-/// navigation bar, and the bar's row sits over that band; where the system's bars stand in a side strip instead (the
-/// closed iPhone Duo, `toolbarVerticalEdge`), there is no band, and a root page's first row and its search field ran
-/// under the row. Then the tab's navigation stack starts under the row's bottom (`rowBottom`, in the bar's space) plus
-/// the bar's top padding and a gap (`TopBarRoomProbe`, as the stack's own additional safe area, so the system's search
-/// drawer moves with the page); anywhere else, 0.
+/// Layout rules for the floating top bar on non-Duo iPhones and Split View panes, plus the closed Duo's
+/// surface/chat-band metrics.
 enum TopBarRoom {
-    /// The bar's padding over its row (MorphTopBar's top padding): 4, and 11 on the closed Duo, where the row's face then
-    /// has 11 over it and 11 under it to the band's opaque bottom, even, as the open Duo upright reads (#558: it sat 4 over
-    /// and 11 under). The whole closed row moves with it, the list's and a chat's alike, and the pages' room under it.
+    /// The bar's padding over its row (`MorphTopBar`'s top padding): 4 on full-screen windows.
     /// In a pane (`paneSafeTop`, a window narrower or shorter than its screen: Split View), the row stands at least
-    /// `paneRowTop` under the window's top, where the app beside it has its bar: a pane with no status over it has almost
-    /// no safe area at its top, and 4 under that put the row against the window's edge (61). A pane whose safe top is
+    /// `paneRowTop` under the window's top, where the app beside it has its bar (61). A pane whose safe top is
     /// already that far down (an iPad's Split View, under its status bar) keeps 4.
-    static func barPadding(closed: Bool, paneSafeTop: CGFloat? = nil) -> CGFloat {
-        let base: CGFloat = closed ? 11 : 4
+    static func barPadding(paneSafeTop: CGFloat? = nil) -> CGFloat {
+        let base: CGFloat = 4
         guard let safeTop = paneSafeTop else { return base }
         return max(base, paneRowTop - safeTop)
     }
-    /// A pane's row top, from the window's top: a measured value, measured on the iPhone Duo in Split View, where the app
-    /// beside Vory stood its bar's items 22 pt lower than Vory's. UIKit gives no metric for a compact pane's bar top.
+    /// A pane's row top, from the window's top: a measured value, where a compact pane with no status over it
+    /// stands its bar items 26 pt under the window's top edge.
     static let paneRowTop: CGFloat = 26
     /// A window smaller than its screen in either direction (Split View, a Stage Manager window): a pane. A whole-screen
     /// window (a phone, an iPad in full screen, the Duo in any pose) isn't. Unknown sizes (0) aren't either.
@@ -118,178 +111,24 @@ enum TopBarRoom {
         guard window.width > 0, window.height > 0, screen.width > 0, screen.height > 0 else { return false }
         return window.width < screen.width - 1 || window.height < screen.height - 1
     }
-    /// The gap between the row's bottom and the page.
-    static let gap: CGFloat = 8
-    /// The row's room (stage 1's: the row's bottom, in the bar's space, plus the bar's padding and a gap) where nothing
-    /// of the system's keeps the page under the row: where its bars stand vertical in a side strip (the closed iPhone
-    /// Duo, stage 1), or where its status stands in a top corner of the window (`ReservedRegions.statusInCorner`: the
-    /// open Duo upright, flat or half open like a laptop, whose search field stood under the row; the stage 2 probe).
-    /// A phone and an iPad have neither: nothing, unchanged. Worked out from the window's shape alone, never read back
-    /// from the page: a room keyed on what the page measured flapped, stuck, or missed (the stage 2 A/B).
-    /// ASSUMPTION (the one line to change if a device ever breaks it): a status standing in a top corner means the system
-    /// keeps no band of its own under the row.
-    /// In a pane (`paneSafeTop`) the room moves down with the row (`barPadding`).
-    static func inset(barsVertical: Bool, statusInCorner: Bool, barOn: Bool, rowBottom: CGFloat, paneSafeTop: CGFloat? = nil) -> CGFloat {
-        guard barOn, rowBottom > 0 else { return 0 }
-        if barsVertical { return (rowBottom + barPadding(closed: true, paneSafeTop: paneSafeTop) + gap).rounded() }
-        return statusInCorner ? cornerRoom : 0
-    }
     /// The root row's bottom in the bar's space (`MorphState.rootRowBottom`) from its slots' measured frames: its tallest
-    /// slot's height, as the row stands at that space's top. Not the slots' lowest bottom: each slot's place is measured
-    /// on its own, and after the text size grew and came back (an accessibility audit's Dynamic Type pass) the leading
-    /// slot's last place stayed where the taller row had centred it, 31.5 pt down. The row read 75.5 for 44, and every
-    /// root page on the closed Duo stood 32 pt lower until the row was measured again (#612). Its height stayed right.
+    /// slot's height, as the row stands at that space's top (#612).
     static func rowBottom(of slots: [CGRect]) -> CGFloat { slots.map(\.height).max() ?? 0 }
-    /// The closed iPhone Duo (#591): the system's bars stand in the side strip and the window is taller than wide. On its
-    /// side and as a book they stand in a strip too, in a window wider than tall. There the Chats list has no search drawer
-    /// (the system's search button stands in the side column, as Messages' does) and keeps the row's room itself.
+    /// The closed iPhone Duo (#693, #697): the system's bars stand in the side strip and the window is taller than wide.
+    /// Used by `ChatListView` for the single-surface background and flat Scheduled break.
     static func closedStrip(barsVertical: Bool, size: CGSize) -> Bool { barsVertical && size.height > size.width }
-    /// The closed Duo's column (#618, #671): how far under Back, middle to middle, More is drawn. The system stands our two
-    /// markers in two groups, 70 apart, and two items of one group 52 apart (the iPhone Duo simulator on iOS 27.1,
-    /// closed, at default text and XXXL, 2026-11-02). At 52 with circles of 44 the two stood 8 pt apart, inside the bar's
-    /// glass spacing (10). At 60 with circles of 48 (`columnSide`) they stand 12 pt apart.
-    static let stripPitch: CGFloat = 60
-    /// The closed Duo's column: the side of Back's and More's circles there, and of the square each takes a touch across
-    /// (#671: 48, a little larger than the row's 44).
-    static let columnSide: CGFloat = 48
-    /// The closed Duo's column with the keyboard up (#637): Back and More as two where the pair fits as it stands, nothing
-    /// of it lower than `keyboardClear` above the keyboard's top; one More where it does not, on Back's marker where that
-    /// fits and else with its bottom on that line. Nothing rises: the pair is never moved.
-    enum ColumnFit: Equatable {
-        /// Back's and More's middles (window space, y).
-        case pair(back: CGFloat, more: CGFloat)
-        /// More's middle; Back is the first item of its menu.
-        case merged(more: CGFloat)
-        /// Whether Back stands in the column: with the pair. Merged, it is out of the view and first in More's menu.
-        var hasBack: Bool { if case .pair = self { true } else { false } }
-        /// Whether Back is the first item of More's menu: exactly where it does not stand in the column.
-        var backInMenu: Bool { !hasBack }
-    }
-    /// Clear space between the column's lowest circle and the keyboard's top (the dock keeps the same).
-    static let keyboardClear: CGFloat = 8
-    /// `back` is Back's keyboard-down marker's middle and `keyboardTop` the keyboard's top, both window space; nil with
-    /// the keyboard down.
-    static func columnFit(back: CGFloat, keyboardTop: CGFloat?) -> ColumnFit {
-        let pair = ColumnFit.pair(back: back, more: back + stripPitch)
-        guard let keyboardTop else { return pair }
-        let limit = keyboardTop - keyboardClear, half = columnSide / 2
-        if back + stripPitch + half <= limit { return pair }
-        return .merged(more: min(back, limit - half))
-    }
-    /// #789: the closed column's room between its two circles when they stand apart in a group (the bar's glass spacing).
-    static let stripGroupGap: CGFloat = 10
-    /// #789: Back's marker middle, closed, with nothing pushing the strip (`StripMarkers.fallbackTops` closed [0] + 22).
-    static let unpushedBackMid: CGFloat = 199
-    /// #789: one system item's push of the closed strip (80 pt closed).
-    static let stripStep: CGFloat = 80
-    /// #789: how many steps a system item pushed the closed strip down, from Back's keyboard-down middle read this session:
-    /// 0 below 239 (half a step), 1 from 239, 2 from 319 (one and a half steps). Nothing read this session, or not
-    /// closed: 0.
-    static func stripPushSteps(backMid: CGFloat, closed: Bool, readThisSession: Bool) -> Int {
-        guard closed, readThisSession else { return 0 }
-        let down = backMid - unpushedBackMid
-        if down >= stripStep * 1.5 { return 2 }
-        if down >= stripStep / 2 { return 1 }
-        return 0
-    }
-    /// #789: whether the closed strip is pushed down by at least one step.
-    static func stripPushedDown(backMid: CGFloat, closed: Bool, readThisSession: Bool) -> Bool {
-        stripPushSteps(backMid: backMid, closed: closed, readThisSession: readThisSession) >= 1
-    }
-    /// #789: the held step count corrected by Vory's own count's change since the reading, never below 0.
-    static func pushCount(held: Int, ownNow: Int, ownAtRead: Int) -> Int { max(0, held + ownNow - ownAtRead) }
-    /// #789: the closed column with the keyboard. Keyboard down (nil top): the pair on the markers, whatever the steps.
-    /// 0 steps: `columnFit`, as before. 1 step: the pair with More at the message field's middle and Back
-    /// `columnSide + stripGroupGap` above it; merged at Back's marker where the pair doesn't fit under it (More's middle
-    /// less than that below Back's marker) or no field level is known. 2 or more: merged at Back's marker. Merged More
-    /// stands at `min(back, limit - half)`, as `columnFit` puts it.
-    static func column(back: CGFloat, keyboardTop: CGFloat?, steps: Int, field: CGFloat?) -> ColumnFit {
-        guard let keyboardTop else { return .pair(back: back, more: back + stripPitch) }
-        if steps <= 0 { return columnFit(back: back, keyboardTop: keyboardTop) }
-        let merged = ColumnFit.merged(more: min(back, keyboardTop - keyboardClear - columnSide / 2))
-        guard steps == 1, let field else { return merged }
-        let apart = columnSide + stripGroupGap
-        return field - back >= apart ? .pair(back: field - apart, more: field) : merged
-    }
-    /// #789: the merged menu's first item, Back's place in it (the issue's "Chats (back)").
-    static let mergedBackTitle = "Chats"
     /// Whether a page's search keeps the navigation bar while it's presented (`.searchPresentationToolbarBehavior
-    /// (.avoidHidingContent)`): under a status in a top corner, with the bar up in the status band (#516), and wherever
-    /// the floating top bar stands over the system's band (`floatingBar`, `floatingBarOverBand`: a standard iPhone too,
-    /// #648). There the field stands at the safe area's top under the row; with the bar's band hidden by an active search
-    /// the field and its Cancel rode up under the row's capsules (into the status band, y 24, with the bar up), and a
-    /// room changed to follow the search arrived after UIKit had moved the field (the page jumped as the search started
-    /// and ended). On a standard iPhone the field rode up from under the row (y 116) to the band (y 62), its Close under
-    /// the row's trailing capsule (+ / Sort / Filters on Chats), which took the tap: the search couldn't be ended until a
-    /// relaunch (#648). Keeping the bar, the field stays where it is and nothing changes late. Elsewhere (an iPad or a
-    /// wide window, where the floating bar is off; the closed Duo's strip) the system's own behaviour, unchanged.
-    static func keepsBarWhileSearching(statusInCorner: Bool, barUp: Bool = false, floatingBar: Bool = false) -> Bool {
-        statusInCorner || barUp || floatingBar
+    /// (.avoidHidingContent)`): wherever the floating top bar stands over the system's band (standard iPhones, #648).
+    static func keepsBarWhileSearching(floatingBar: Bool = false) -> Bool {
+        floatingBar
     }
     /// Whether the floating top bar stands over the system's navigation bar band (#648): the bar is on (`MorphTopBar
-    /// .active`: not a wide window), and the system's bars aren't in the closed Duo's side strip (`closedStrip`), where the
-    /// pages keep the row's room themselves. The one rule both search callers use (ChatListView, PhonePageSearchable).
+    /// .active`: non-Duo narrow windows), and not a vertical side strip.
     static func floatingBarOverBand(barOn: Bool, barsVertical: Bool, size: CGSize) -> Bool {
         barOn && !closedStrip(barsVertical: barsVertical, size: size)
     }
-    /// The room under a status in a top corner. ASSUMPTION (iOS 27.1 to 27.2, the open Duo upright and as a laptop): UIKit
-    /// brings the navigation bar's own title band (58 pt) back under the safe area once any additional inset is set, so
-    /// the smallest inset puts the search drawer just under the row: 1 pt leaves it at 141 against the row's 130, where
-    /// 56 (the full room) left it at 196, a 66 pt empty band; with no inset the field stood under the row.
-    /// TopBarRoomUITests holds the drawer within 16 pt of the row, so an iOS that changes this trips a test.
-    static let cornerRoom: CGFloat = 1
-
-    /// The open Duo held upright (#516, replacing the corner room above): the row stands up in the status band at the
-    /// window's top, clear of the status, and the pages need no room under it. Keyed on the window alone: a fold reported
-    /// across it (active or not), taller than wide, with a top safe area deep enough to hold the row. Never on a status
-    /// region: the device reports none in any pose (the build 38 device readouts), and neither does a plain iPhone.
-    static func barUp(regions: ReservedRegions, size: CGSize, safeTop: CGFloat) -> Bool {
-        size.height > size.width && safeTop >= bandRowTop + bandRowHeight
-            && regions.reported.contains { $0.kind == .fold && $0.frame.width > $0.frame.height }
-    }
-    /// `barUp` through a launch's first second (#554): the fold is reported about a second after the window is, and the bar
-    /// stood under the band until then and stepped up (60 pt) and sideways (122) when it came. Until the regions are read,
-    /// the bar stands as it last stood for this window's shape (`SystemBarItems.up`); once they are, the live verdict.
-    /// A shape never seen (a phone, an iPad, a first launch) has nothing remembered: the live verdict, as before.
-    static func barUpAtLaunch(live: Bool, regionsRead: Bool, remembered: Bool?) -> Bool {
-        regionsRead ? live : (remembered ?? live)
-    }
-    /// The closed Duo's strip through a launch's first second, the same way (#555): the system says its bars stand
-    /// vertical about 0.1 s after the first layout, and the row's trailing capsule kept the place it was first measured at
-    /// until the regions came, 12 pt short of UIKit's item (the launch gate, 2026-10-31). Until the regions are read, a
-    /// window shape last seen as the closed strip (`SystemBarItems.closed`) is the closed strip from the first frame.
-    static func stripClosedAtLaunch(live: Bool, regionsRead: Bool, remembered: Bool?) -> Bool {
-        barUpAtLaunch(live: live, regionsRead: regionsRead, remembered: remembered)
-    }
-    /// Whether the pages get the room under a status in a top corner (`statusInCorner`): where the bar isn't up, the
-    /// regions report one, and the window is taller than wide, as only the open Duo upright is with its status in a corner.
-    /// A turn on its side keeps reporting the upright's corner for about 0.75 s after the window is wide, and the room
-    /// that came and went with it in that time left Home's column where it was laid out in the turn (#548).
-    static func statusCorner(barUp: Bool, regions: ReservedRegions, size: CGSize) -> Bool {
-        !barUp && size.height > size.width && regions.statusInCorner(width: size.width)
-    }
-    /// The row's top in the band: a 44 pt row centred on y 48, the middle of the status as measured on the two build 38 device
-    /// readouts of the open Duo upright (y 27 to 69 in both).
+    /// The chat header row's top on the Duo's vertical strip poses (`ChatHeader.messagesSide`, centred on y 48).
     static let bandRowTop: CGFloat = 26
-    static let bandRowHeight: CGFloat = 44
-    /// What the row leaves clear at the band's trailing end, from the window's trailing edge: the status's left edge at
-    /// its widest in the two build 38 device readouts (476; the other 553), less 25 for one more indicator (Location, an alarm,
-    /// Focus) and an 8 pt gap. The row ends at 443 on the 669 pt window.
-    static let statusReserve: CGFloat = 226
-    /// How far a row of the bar ends short of its trailing end, for its last control to end where UIKit ends its own
-    /// trailing navigation item (`SystemBarItems`, window space): beside the status up in the band, and moved with it when
-    /// another app's Live Activity widens it (#554); beside the strip closed (#555). Negative where that is past the bar's
-    /// side inset (closed: 4 pt short of the strip, where the inset left 16). `fallback` until the item has been read.
-    static func rowTrailingClear(windowWidth: CGFloat, safeTrailing: CGFloat, sideInset: CGFloat, systemItemMaxX: CGFloat?,
-                                 fallback: CGFloat) -> CGFloat {
-        guard let x = systemItemMaxX else { return fallback }
-        return windowWidth - safeTrailing - sideInset - x
-    }
-
-    /// How far the bar moves up from its place under the safe area's top to stand in the band; 0 where it doesn't.
-    static func lift(barUp: Bool, safeTop: CGFloat) -> CGFloat {
-        barUp ? max(0, safeTop + barPadding(closed: false) - bandRowTop) : 0
-    }
 
     /// The room the probe last applied, for the readouts (the DEBUG geometry probe, and Screen layout on a test build),
     /// which redraw when it changes.
@@ -511,7 +350,7 @@ enum HomeTiles {
 
 /// Home's fold up the window through a launch's first second (#720). The system reports the fold a beat after the
 /// window, and until then Home laid its tiles out three to a row, then slid them to two. Until the regions are read,
-/// Home lays out in the fold last seen for this window's shape (`SystemBarItems.shapeKey`), as the top bar does with its
+/// Home lays out in the fold last seen for this window's shape (`DuoPoseRules.shapeKey`) while the live regions arrive,
 /// own (`TopBarRoom.barUpAtLaunch`); once they are, in the live ones. A shape never seen, or last seen with no fold up
 /// it, has nothing kept: the live regions, as before. Home's own key, apart from the top bar's.
 enum HomeLaunchFold {
@@ -527,7 +366,7 @@ enum HomeLaunchFold {
     }
 
     /// A fold worth keeping for a window of `size`: one up it, its full height, inside it. A read made while the window
-    /// still stood at the size remembered from the last launch (`SystemBarItems.settled`) doesn't fit that size and isn't
+    /// still stood at the size remembered from the last launch (`DuoDeviceMemory`) doesn't fit that size and isn't
     /// kept under its shape.
     static func fits(_ fold: CGRect, in size: CGSize) -> Bool {
         fold.height >= fold.width && abs(fold.height - size.height) < 1 && fold.minX > 0 && fold.maxX < size.width
@@ -968,33 +807,6 @@ enum KanbanChips {
 
 extension EnvironmentValues {
     @Entry var reservedRegions = ReservedRegions()
-    /// The window's status stands in a top corner (`ReservedRegions.statusInCorner`: the open Duo upright), worked out once
-    /// at the root (`StatusCornerEnvironment`), so the tab roots that give the top bar's row its room read one value that
-    /// almost never changes rather than the window's geometry (#516).
-    @Entry var statusInCorner = false
-    /// How far the top bar stands up from its place, into the status band (`TopBarRoom.barUp`: the open Duo upright); 0
-    /// everywhere else. Worked out once at the root with `statusInCorner`.
-    @Entry var barLift: CGFloat = 0
-}
-
-/// Puts `statusInCorner` and `barLift` into the environment from the window's regions, size and safe area. The bar
-/// standing up in the band replaces the corner's room (#516): one or the other, never both.
-struct StatusCornerEnvironment: ViewModifier {
-    @Environment(\.reservedRegions) private var regions
-    @Environment(\.windowGeometry) private var windowGeometry
-    func body(content: Content) -> some View {
-        let g = windowGeometry
-        let live = TopBarRoom.barUp(regions: regions, size: g.bounds.size, safeTop: g.safeArea.top)
-        #if os(iOS)
-        let key = SystemBarItems.shapeKey(size: g.bounds.size, safeTop: g.safeArea.top, safeTrailing: g.safeArea.trailing)
-        let up = TopBarRoom.barUpAtLaunch(live: live, regionsRead: !regions.reported.isEmpty, remembered: SystemBarItems.shared.up(for: key))
-        #else
-        let up = live
-        #endif
-        content
-            .environment(\.statusInCorner, TopBarRoom.statusCorner(barUp: up, regions: regions, size: g.bounds.size))
-            .environment(\.barLift, TopBarRoom.lift(barUp: up, safeTop: g.safeArea.top))
-    }
 }
 
 /// Reads the window's reserved regions at the root and publishes them (window space) through
@@ -1042,84 +854,4 @@ struct ReservedRegionsReader<Content: View>: View {
     #endif
 }
 
-#if os(iOS)
-/// #789: the message field's level with the keyboard up, as a distance above the keyboard's top,
-/// written by the composer's field (`ComposerView`) and read by the closed column (`MorphTopBar`), which stands More at the
-/// keyboard's top less this. The composer and the bar are siblings (the bar is an overlay of the pages' stack), so it's a
-/// shared value, not a preference. Kept per window shape and text size, and across launches, so a launch's first rise
-/// has it; a change while the keyboard stays (the field grows to more lines) moves the column with the bar's own curve.
-/// A rise that starts with no level for its key keeps none for the whole rise (the column stays merged, nothing moves
-/// mid-rise or as it settles): the level noted during it is kept and stored at once, and shown from the keyboard's fall
-/// (`keyboardFell`), so the next rise has it.
-@MainActor @Observable final class ColumnFieldLevel {
-    static let shared = ColumnFieldLevel()
-    /// The field's middle above the keyboard's top, in points, by `key`.
-    private(set) var lifts: [String: CGFloat]
-    /// Levels noted during a rise that started with none for their key: stored, not shown until the keyboard falls.
-    @ObservationIgnored private var held: [String: CGFloat] = [:]
-    @ObservationIgnored private let defaults: UserDefaults
-    private static let storeKey = "vory.columnFieldLift.1"
 
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        let stored = defaults.dictionary(forKey: Self.storeKey) as? [String: Double] ?? [:]
-        lifts = stored.mapValues { CGFloat($0) }
-    }
-
-    /// A window shape (`SystemBarItems.shapeKey`) and a text size.
-    nonisolated static func key(shape: String, typeSize: String) -> String { shape + " " + typeSize }
-
-    func lift(for key: String) -> CGFloat? { lifts[key] }
-
-    /// Whether a level is noted for `key` but not shown yet (a first rise's, until the keyboard falls).
-    func isHeld(_ key: String) -> Bool { held[key] != nil }
-
-    /// The field's middle and the keyboard's top, both window space, with the keyboard up and the card on show: kept as
-    /// their distance, to the point. Nothing for a distance of none or less. A key with no level shown yet holds it
-    /// until the keyboard falls; a key with one moves it now.
-    func note(fieldMid: CGFloat, keyboardTop: CGFloat, key: String) {
-        let lift = (keyboardTop - fieldMid).rounded()
-        guard lift > 0 else { return }
-        if lifts[key] == nil {
-            guard held[key] != lift else { return }
-            held[key] = lift
-        } else {
-            guard lifts[key] != lift else { return }
-            withAnimation(.snappy(duration: 0.22)) { lifts[key] = lift }
-        }
-        defaults.set(lifts.merging(held) { _, new in new }.mapValues { Double($0) }, forKey: Self.storeKey)
-    }
-
-    /// The keyboard is down: the levels held through their first rise are shown, for the rises after it.
-    func keyboardFell() {
-        guard !held.isEmpty else { return }
-        lifts.merge(held) { _, new in new }
-        held = [:]
-    }
-
-    /// The composer's two reports, the field's frame (window space) and the keyboard's top (nil while the keyboard is
-    /// down or the card is at rest), in whichever order they come: each is kept, and the last to come gives the pair to
-    /// note, so the level is noted whether the field settles before the keyboard's overlap is reported or after it.
-    struct Reports {
-        private(set) var field: CGRect?
-        private(set) var keyboardTop: CGFloat?
-
-        /// The field's frame changed: the pair to note, if the keyboard's top is known.
-        mutating func field(_ frame: CGRect) -> (fieldMid: CGFloat, keyboardTop: CGFloat)? {
-            field = frame.height > 0 ? frame : nil
-            return pair
-        }
-
-        /// The keyboard's top changed: the pair to note, if the field's frame is known.
-        mutating func keyboard(top: CGFloat?) -> (fieldMid: CGFloat, keyboardTop: CGFloat)? {
-            keyboardTop = top
-            return pair
-        }
-
-        private var pair: (fieldMid: CGFloat, keyboardTop: CGFloat)? {
-            guard let field, let keyboardTop else { return nil }
-            return (field.midY, keyboardTop)
-        }
-    }
-}
-#endif

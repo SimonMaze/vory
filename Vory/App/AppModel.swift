@@ -110,6 +110,25 @@ final class AppModel {
     var approvalConfirm: ApprovalConfirm?
     var activationError: String?
     var selectedTab: AppTab = .chats
+
+    /// Resolves the initial tab before the first `TabView` mounts so `UITabBarController` lands
+    /// directly on the user's chosen launch tab with zero post-first-layout selection flip.
+    nonisolated static func initialLaunchTab(
+        defaults: UserDefaults = .standard,
+        hiddenTabs: Set<AppTab> = [.kanban]
+    ) -> AppTab {
+        var layoutRaw = defaults.string(forKey: TabLayout.storageKey)
+        if !defaults.bool(forKey: TabLayout.homeFirstAppliedKey) {
+            layoutRaw = TabLayout.default.encoded
+        }
+        let raw = defaults.string(forKey: "launchTab") ?? AppTab.chats.rawValue
+        if let tab = AppTab(rawValue: raw),
+           TabLayout.parse(layoutRaw).visible().contains(tab),
+           !hiddenTabs.contains(tab) {
+            return tab
+        }
+        return .chats
+    }
     /// The Chats tab's detail path: the chat (or group chat) open beside the list on a wide
     /// window, pushed over the list on a narrow one. Held here, not in a view, so folding the
     /// Duo or resizing an iPad window (the split view collapsing or expanding) keeps the open
@@ -318,12 +337,12 @@ final class AppModel {
     /// Of those, group chats: they keep their own header, and the morph bar steps aside.
     var roomsOnScreen = 0
     /// Whether the pages make room for the bar along their edge right now.
-    var tabBarReserved: Bool { !tabBarHidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0) }
+    var tabBarReserved: Bool { !isDuo && !tabBarHidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0) }
     /// `tabBarReserved` with no keyboard up: the room the bar takes at rest. A chat's message bar rests above it and rides
     /// the keyboard from there (#777), so its rest place doesn't switch as the keyboard comes and goes.
     var tabBarReservedAtRest: Bool {
         let hidden = (selectedTab == .chats && chatsPathOpen && !wideLayout) || (tabBarHiders[selectedTab] ?? 0) > 0
-        return !hidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0)
+        return !isDuo && !hidden && !(selectedTab == .chats && !wideLayout && chatsOnScreen > 0)
     }
 
     init() {
@@ -344,6 +363,13 @@ final class AppModel {
         // since none of them can be this process's.
         DemoLeftovers.sweepAtLaunch()
         #if os(iOS)
+        selectedTab = Self.initialLaunchTab(defaults: .standard, hiddenTabs: [.kanban])
+        if DuoDeviceMemory.shared.isRemembered {
+            let launchGeo = DuoDeviceMemory.shared.launchGeometry()
+            if launchGeo.seeded, VoryTabBar.statusStrip(launchGeo.safeArea) != nil {
+                tabBarVertical = true
+            }
+        }
         // A context this phone last sent may still name the demo, which went with the app (#502): sent afresh once the
         // Watch link is up.
         WatchSync.shared.launched(store: store)

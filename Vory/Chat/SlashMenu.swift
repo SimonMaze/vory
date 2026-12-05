@@ -132,6 +132,18 @@ enum SlashMenu {
             // What the gateway keeps to another surface (the terminal, Settings, a messaging
             // platform, or out of its own menu) is left out, unless the app runs it itself.
             if m?.desktop != nil, local == nil { continue }
+            // When `desktop_subcommands` is present, offer only those listed subcommands.
+            if local == nil, let subcommands = m?.desktopSubcommands {
+                var seenSub = Set<String>()
+                for rawSub in subcommands {
+                    let sub = rawSub.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let subKey = sub.lowercased()
+                    guard !subKey.isEmpty, seenSub.insert(subKey).inserted else { continue }
+                    rows.append(Row(item: Item(kind: .command, name: "\(name) \(sub)", detail: pair.description, runsOnPick: false),
+                                    usage: 0, unusedBundled: false))
+                }
+                continue
+            }
             // A command the catalog describes with no argument runs as it is; one it does not
             // describe (a quick command, an older gateway) is put in the field to be sure.
             let runs = local ?? (m != nil && m?.argumentMode == nil)
@@ -150,7 +162,9 @@ enum SlashMenu {
         // catalog lists under its own name only.
         let aliasOf = (catalog.canon?[query] ?? catalog.canon?["/" + query]).map(key)
         let scored: [(row: Row, score: Int)] = rows.compactMap { row in
-            if let aliasOf, aliasOf != query, key(row.item.name) == aliasOf { return (row, 0) }
+            let rowKey = key(row.item.name)
+            let baseKey = rowKey.split(separator: " ").first.map(String.init) ?? rowKey
+            if let aliasOf, aliasOf != query, rowKey == aliasOf || baseKey == aliasOf { return (row, 0) }
             return score(name: row.item.name, detail: row.item.detail, query: query).map { (row, $0) }
         }
         return scored.sorted { a, b in

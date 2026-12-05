@@ -56,11 +56,10 @@ final class SearchUnderBarUITests: XCTestCase {
         return out
     }
 
-    /// The capsules shown now, without the readout's "stripPitch" entry (a length the closed Duo's column uses, written as
-    /// a 1 pt rect at the origin, not a capsule).
+    /// The capsules shown now (`debug.morphframes`).
     private func caps() -> [String: CGRect] {
         let r = element("debug.morphframes")
-        return r.exists ? Self.capsules(in: (r.value as? String) ?? "").filter { $0.key != "stripPitch" } : [:]
+        return r.exists ? Self.capsules(in: (r.value as? String) ?? "") : [:]
     }
 
     private func describe(_ c: [String: CGRect]) -> String { c.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ") }

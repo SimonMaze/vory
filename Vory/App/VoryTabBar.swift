@@ -13,10 +13,6 @@ import VoryCore
 struct VoryTabBar: View {
     @Environment(AppModel.self) private var model
     var tabs: [AppModel.AppTab]
-    /// Horizontal along the bottom (every phone, the open Duo held upright), or a vertical
-    /// strip on a side edge where the system lays its own bars that way (the closed iPhone
-    /// Duo, the open Duo in landscape): the same capsule and circles, stacked.
-    var axis: Axis = .horizontal
     var compose: () -> Void
     /// The full New Message sheet (bots, project, files).
     var composeFull: () -> Void = {}
@@ -33,6 +29,7 @@ struct VoryTabBar: View {
     private func run(_ action: ComposeAction) {
         switch action {
         case .quick: compose()
+        case .voice: voice(nil)
         case .sheet: composeFull()
         case .none: break
         }
@@ -66,31 +63,6 @@ struct VoryTabBar: View {
     /// 34 pt on phones with a home indicator, 0 on a home-button phone (iPhone SE), which iOS 26
     /// still runs on, and whatever the window has after a fold or a resize.
     @Environment(\.windowGeometry) private var windowGeometry
-    /// The lens's tint down a strip depends on it (`lensTint`).
-    @Environment(\.colorScheme) private var colorScheme
-    /// The lens's dark tint down a strip, by the look (#796). In the light look 0.22 lets the selected icon's accent read on
-    /// it. In the dark look the clear lens draws lighter than the bar around it, and while held it lenses the names under it
-    /// into a faint copy below them, so the white name stood on too light a patch for the held contrast audit: it takes
-    /// one step above the least darker tint that passes there.
-    static let lensTintLight: Double = 0.22
-    static let lensTintDark: Double = 0.26
-    private var lensTint: Double {
-        guard colorScheme == .dark else { return Self.lensTintLight }
-        #if DEBUG
-        if let tried = Self.lensDarkTried { return tried }
-        #endif
-        return Self.lensTintDark
-    }
-    #if DEBUG
-    /// DEBUG only, never in a release build (#796): a dark tint to try, from `lens-dark-tint.txt` in the app's Caches,
-    /// written there by a test run to find the least strength the held audit passes at. Read once; no file, no change.
-    static let lensDarkTried: Double? = {
-        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
-              let text = try? String(contentsOf: caches.appendingPathComponent("lens-dark-tint.txt"), encoding: .utf8),
-              let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)), value >= 0, value <= 1 else { return nil }
-        return value
-    }()
-    #endif
     /// How far the capsule hangs into the home-indicator area: the full 13 pt when there is one.
     /// Without one the capsule would hang off the screen, so it hangs by what is there (nothing on
     /// an SE) and keeps the rest as a gap above the screen edge instead.
@@ -100,22 +72,8 @@ struct VoryTabBar: View {
     nonisolated static func reservedHeight(safeBottom: CGFloat) -> CGFloat { 56 - overhang(safeBottom: safeBottom) + max(0, 13 - safeBottom) }
     /// The same, for this window as it is now.
     static func reservedHeight(in geometry: WindowGeometry) -> CGFloat { reservedHeight(safeBottom: geometry.safeArea.bottom) }
-    /// What a vertical strip takes from the window's width when the bar stands beside it (a strip
-    /// too narrow to hold it): the capsule plus a margin each side.
-    static let reservedWidth: CGFloat = 56 + 2 * 10
-    /// The system's strip items, measured on the closed iPhone Duo: 50 pt wide, their centre
-    /// line 48 pt in from the window's edge, 10 pt between groups. Ours stand on that line and keep that gap. On the
-    /// closed Duo the capsule and the circles are 48 pt wide, as the search button's glass under them is (#694); on any
-    /// other vertical bar the capsule is 50 and the circles 42.
+    /// Minimum side safe-area width of a Duo status strip (`statusStrip`, `StripItemsFinder`, `ChatHeader`).
     static let stripItemWidth: CGFloat = 50
-    static let stripCentreFromEdge: CGFloat = 48
-    static let stripGroupGap: CGFloat = 10
-    /// The foot slot the closed Duo's column leaves free on every tab (#591, 2026-11-02). Chats fills
-    /// it with the system's own search button, as Messages does there; on the other tabs it stays empty, so the voice and
-    /// Compose circles stand at the same place on every tab. 38 pt is the room from the column's foot to the top of the
-    /// search button's glass, measured on the closed Duo (#694). The column keeps one group gap over its foot besides, so
-    /// the Compose circle ends one gap above that glass, as the circles and the capsule stand one gap apart.
-    static let stripSearchSlot: CGFloat = 38
     /// The side of a status strip like the Duo's (closed, or open on its side: the safe area 84 on one side, 0 on the
     /// other): one side deep enough for the strip's items, the other none. Nil anywhere else, an iPhone held sideways among
     /// them (its Dynamic Island's inset on both sides) (#542).
@@ -133,64 +91,21 @@ struct VoryTabBar: View {
     /// the vertical strip instead. If the iPhone's portrait lock is ever lifted, a phone on its side
     /// would get this capped, centred bar too, as an iPad does: look at it then.
     static let maxHorizontalLength: CGFloat = 440 - 2 * 21
-    /// Down a strip the bar is compact, like the system's vertical bars: icons only at rest (every
-    /// name shows under its icon only while the lens is dragged), 42 pt across, so it fits beside
-    /// the navigation items the strip already holds.
-    private let verticalAcross: CGFloat = 42
-    /// Each slot's length down a strip at rest: icons only, tightly spaced, as the system's side bar stands (#796).
-    private let verticalSlot: CGFloat = 42
-    /// While the lens is held down a strip, the bar grows as the system's does (#796): each slot as tall as a slot along
-    /// the bottom (the 56 pt capsule less its insets), so a name fits under its icon at full size, and the capsule this
-    /// much wider. The capsule keeps its resting place in the layout and its bottom edge: it grows over the page, to each
-    /// side and upward, never toward the mic circle under it, which it would merge with in the glass container.
-    private let verticalSlotExpanded: CGFloat = 48
-    private let expandedWidthFactor: CGFloat = 1.5
     /// The name's row under each icon: one line of the 10 pt bold label, kept on every slot whether the name shows or not.
     static let nameRow: CGFloat = 12
-    /// The resting capsule's length down a strip.
-    private var verticalCapsuleLength: CGFloat { CGFloat(max(1, tabs.count)) * verticalSlot + inset * 2 }
-    /// Down a strip, the bar is expanded while the lens is held.
-    private var expanded: Bool { axis == .vertical && (dragX != nil || Self.heldForTest) }
-    #if DEBUG
-    /// UI tests of #796 (`TabHeldAudit796UITests`): with `-vory-test-bar-held`, a side bar stands as if its lens were held
-    /// on the selected tab (expanded, every name shown), so the accessibility audit can read the bar held.
-    static let heldForTest = ProcessInfo.processInfo.arguments.contains("-vory-test-bar-held")
-    #else
-    static let heldForTest = false
-    #endif
-    /// For the capsule's glass to morph between its resting and expanded shapes (`glassEffectID`).
-    @Namespace private var glassSpace
-    /// The closed Duo's column (#694): the circles and the capsule are as wide as the search button's glass under them
-    /// (`TopBarRoom.columnSide`, 48), so the column reads as one. The capsule's slots keep their length down the strip and
-    /// are 40 across. Any other vertical bar is as it was.
-    private var closedColumn: Bool { axis == .vertical && TopBarRoom.closedStrip(barsVertical: true, size: windowGeometry.bounds.size) }
-    private var circleSize: CGFloat { axis == .vertical ? (closedColumn ? TopBarRoom.columnSide : 42) : barHeight }
-    /// The capsule's width down a strip: one slot and the inset each side, or the column's side on the closed Duo.
-    private var verticalCapsuleWidth: CGFloat { closedColumn ? TopBarRoom.columnSide : verticalAcross + inset * 2 }
+    private var circleSize: CGFloat { barHeight }
 
     var body: some View {
-        let gap = axis == .horizontal ? circleGap : Self.stripGroupGap
-        GlassEffectContainer(spacing: gap) {
-            // Along the bottom: the capsule, then the circles. Down a strip (#800): Compose, then Mic, then the capsule, top
-            // to bottom, the tabs at the foot of the stack as the system's side bar stands its tabs under its other items.
-            let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: gap)) : AnyLayout(VStackLayout(spacing: gap))
-            layout {
-                if axis == .vertical {
-                    composeCircle
-                    if showVoice { voiceCircle }
-                    capsule
-                } else {
-                    capsule
-                    if showVoice { voiceCircle }
-                    composeCircle
-                }
+        GlassEffectContainer(spacing: circleGap) {
+            HStack(spacing: circleGap) {
+                capsule
+                if showVoice { voiceCircle }
+                composeCircle
             }
-            // #800: the circles slide up and back with the held capsule's growth, in the capsule's own curve.
-            .animation(.snappy(duration: 0.2), value: expanded)
         }
         // Capped before the shield is drawn round it, so the shield is the capped bar's and a touch
         // beside it reaches the page, as beside the bar on an iPhone.
-        .frame(maxWidth: axis == .horizontal ? Self.maxHorizontalLength : nil)
+        .frame(maxWidth: Self.maxHorizontalLength)
         // The bar's own shape takes the touches that miss its buttons: in the gaps between the
         // capsule and the circles, or at the glass's edge, they reached the page behind and
         // opened the row there (feedback on (18): "I can tap it when touching the nav bar"). One
@@ -199,19 +114,12 @@ struct VoryTabBar: View {
         // shapes, not a strip: beside the bar the list still answers. The same shape keeps the
         // page's glass still under the bar (`BarShield`, #344).
         .barShieldShape(catches: true, margin: Self.touchMargin)
-        .padding(axis == .horizontal ? .horizontal : .vertical, axis == .horizontal ? sideMargin : 0)
+        .padding(.horizontal, sideMargin)
         // Along the bottom: reserve only the part above the home-indicator area, like the
-        // system bar group; the capsule itself is drawn overflowing into it. Down a strip: the
-        // strip's width, the stack kept to its top like the system's.
-        .frame(width: axis == .vertical ? Self.stripItemWidth : nil, height: axis == .horizontal ? Self.reservedHeight(in: windowGeometry) : nil,
-               alignment: axis == .horizontal ? .top : .top)
+        // system bar group; the capsule itself is drawn overflowing into it.
+        .frame(height: Self.reservedHeight(in: windowGeometry), alignment: .top)
         .animation(.snappy(duration: 0.25), value: showVoice)
     }
-
-    /// #800: down a strip, the held capsule finds room by lifting the circles that stand above it. Its place in the layout
-    /// follows its held length, so the stack, kept to its foot, lifts Compose and Mic by the growth and lowers them after;
-    /// the tabs aren't laid out again. The held capsule's length down a strip:
-    private var verticalCapsuleExpandedLength: CGFloat { CGFloat(max(1, tabs.count)) * verticalSlotExpanded + inset * 2 }
 
     /// Voice: one tap is a fresh chat with the current bot, straight into voice mode; held, it offers the bots (#237). With
     /// four tabs at most the capsule keeps 49 pt slots on the narrowest phone. Off in Settings > Appearance, it is not there
@@ -222,7 +130,7 @@ struct VoryTabBar: View {
                 Button { voice(p.name) } label: { Label(p.label, systemImage: "person.fill") }
             }
         } label: {
-            Image(systemName: "mic.fill").font(.system(size: axis == .vertical ? 19 : 22, weight: .medium))
+            Image(systemName: "mic.fill").font(.system(size: 22, weight: .medium))
                 .frame(width: circleSize, height: circleSize)
                 .glassEffect(.regular.interactive(), in: .circle)
         } primaryAction: {
@@ -244,7 +152,7 @@ struct VoryTabBar: View {
         Button { run(ComposeAction.tap(tapRaw)) } label: {
             // Centred on the square, not the glyph: the pencil hangs off its top-right
             // corner. Measured from a simulator screenshot (the square sat 2.5 pt low).
-            Image(systemName: "square.and.pencil").font(.system(size: axis == .vertical ? 20 : 23, weight: .medium))
+            Image(systemName: "square.and.pencil").font(.system(size: 23, weight: .medium))
                 .offset(x: 0, y: -2.5)
                 .frame(width: circleSize, height: circleSize)
                 .glassEffect(.regular.interactive(), in: .circle)
@@ -265,21 +173,20 @@ struct VoryTabBar: View {
 
     private var capsule: some View {
         GeometryReader { geo in
-            // The slots run along the capsule's length (x along the bottom, y down a strip).
-            let length = axis == .horizontal ? geo.size.width : geo.size.height
-            let thickness = axis == .horizontal ? geo.size.height : geo.size.width
+            let length = geo.size.width
+            let thickness = geo.size.height
             let slotAlong = max(1, (length - inset * 2) / CGFloat(max(1, tabs.count)))
             let slotAcross = thickness - inset * 2
-            let slotWidth = axis == .horizontal ? slotAlong : slotAcross
-            let slotHeight = axis == .horizontal ? slotAcross : slotAlong
+            let slotWidth = slotAlong
+            let slotHeight = slotAcross
             let selectedIndex = CGFloat(tabs.firstIndex(of: model.selectedTab) ?? 0)
-            let dragging = dragX != nil || (axis == .vertical && Self.heldForTest)
+            let dragging = dragX != nil
             let lensAlong: CGFloat = {
                 guard let x = dragX else { return inset + selectedIndex * slotAlong }
                 return min(max(inset, x - slotAlong / 2), length - inset - slotAlong)
             }()
-            let lensX = axis == .horizontal ? lensAlong : inset
-            let lensY = axis == .horizontal ? inset : lensAlong
+            let lensX = lensAlong
+            let lensY = inset
             ZStack(alignment: .topLeading) {
                 // The lens: clear glass under the selected slot, or wherever the finger holds it
                 // (grown a little while lifted). Under the icons at rest so the selected one stays
@@ -287,10 +194,7 @@ struct VoryTabBar: View {
                 GlassEffectContainer {
                     Capsule().fill(.clear)
                         .frame(width: slotWidth, height: slotHeight)
-                        // Down a strip the lens is tinted a little dark, so the selected icon's accent reads on it, and a
-                        // little darker in the dark look (`lensTint`, #796).
-                        .glassEffect(axis == .vertical ? Glass.clear.tint(Color.black.opacity(lensTint)).interactive() : .clear.interactive(),
-                                     in: .capsule)
+                        .glassEffect(.clear.interactive(), in: .capsule)
                 }
                 .scaleEffect(dragging ? 1.12 : 1)
                 .offset(x: lensX, y: lensY)
@@ -320,19 +224,8 @@ struct VoryTabBar: View {
             .gesture(barGesture(slotAlong: slotAlong), including: gestureMask)
             .onChange(of: touching) { _, on in if !on { DispatchQueue.main.async { dragGone() } } }
         }
-        // Down a strip, the capsule as drawn: resting, or expanded while the lens is held (#796).
-        .frame(width: axis == .vertical ? verticalCapsuleWidth * (expanded ? expandedWidthFactor : 1) : nil,
-               height: axis == .horizontal ? barHeight
-                   : CGFloat(max(1, tabs.count)) * (expanded ? verticalSlotExpanded : verticalSlot) + inset * 2)
+        .frame(height: barHeight)
         .glassEffect(.regular, in: .capsule)
-        .glassEffectID(axis == .vertical ? "capsule" : nil, in: glassSpace)
-        .animation(.snappy(duration: 0.2), value: expanded)
-        // Down a strip, the layout keeps the resting capsule's width: the expanded one is drawn over the page to each side,
-        // kept to its bottom edge. Its length in the layout is the held length (#800), so the circles above it lift. Along
-        // the bottom this is the same frame.
-        .frame(width: axis == .vertical ? verticalCapsuleWidth : nil,
-               height: axis == .horizontal ? barHeight
-                   : (expanded ? verticalCapsuleExpandedLength : verticalCapsuleLength), alignment: .bottom)
         // The system's own feedback, one for the whole drag (#796; a new generator was made at each tab it passed): a
         // light tap as the lens lifts, and a selection tick at each tab it passes, not at the drop.
         .sensoryFeedback(.impact(weight: .light), trigger: dragX != nil) { was, now in !was && now }
@@ -342,8 +235,7 @@ struct VoryTabBar: View {
     }
 
     private func iconRow(slotWidth: CGFloat, slotHeight: CGFloat, dragging: Bool) -> some View {
-        let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-        return layout {
+        HStack(spacing: 0) {
             ForEach(tabs, id: \.self) { tab in
                 slot(tab, dragging: dragging).frame(width: slotWidth, height: slotHeight)
             }
@@ -352,16 +244,10 @@ struct VoryTabBar: View {
     }
 
     /// One tab: its icon over its name. Along the bottom every tab shows its name, at rest and
-    /// while the lens is dragged, as the system's bottom bar does. Down a strip the icons stand
-    /// alone at rest and every name shows only while the lens is dragged, as the system's side
-    /// bars do: there the whole capsule grows while the lens is held (`sideContent`, #796). What a
-    /// slot is for VoiceOver and the audit is the same on both.
+    /// while the lens is dragged, as the system's bottom bar does.
     @ViewBuilder private func slot(_ tab: AppModel.AppTab, dragging: Bool) -> some View {
         let selected = (hoverTab ?? model.selectedTab) == tab
-        let labelled = axis == .horizontal || dragging
-        Group {
-            if axis == .vertical { sideContent(tab, dragging: dragging) } else { bottomContent(tab, labelled: labelled) }
-        }
+        bottomContent(tab, labelled: true)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(Color.primary)
         .overlay(alignment: .top) {
@@ -383,28 +269,6 @@ struct VoryTabBar: View {
         }
     }
 
-    /// Down a strip (#796), as the system's side bar: the icon alone at rest, the selected one in the accent; while the
-    /// lens is held the slot is taller and the name shows under its icon at full size, and the tab under the lens is the
-    /// one whose icon is in the accent. Every name is in the label color, the one under the lens too: small accent text
-    /// on the lens's tint fell short of contrast in light mode (the held audit). No name is drawn at rest, so none is
-    /// there for the contrast audit to read.
-    @ViewBuilder private func sideContent(_ tab: AppModel.AppTab, dragging: Bool) -> some View {
-        let lit = (dragging ? (hoverTab ?? model.selectedTab) : model.selectedTab) == tab
-        VStack(spacing: 2) {
-            icon(for: tab, size: 21)
-                .frame(height: 24)
-                .foregroundStyle(lit ? Color.accentColor : Color.primary)
-            if dragging {
-                // Bold, as along the bottom, and at full size: the expanded slot fits the longest name whole.
-                Text(tab.title).font(.system(size: 10, weight: .bold))
-                    .lineLimit(1)
-                    .foregroundStyle(Color.primary)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.18), value: dragging)
-    }
-
     /// Along the bottom: every tab's icon over its name, at rest and while the lens is dragged, as the system's bottom
     /// bar does (as before #796's side bar changes).
     @ViewBuilder private func bottomContent(_ tab: AppModel.AppTab, labelled: Bool) -> some View {
@@ -421,13 +285,7 @@ struct VoryTabBar: View {
                             // The label color, not the accent, which fell short of contrast on the glass in dark mode. The
                             // icons take it too (below), so the lens alone marks the selected tab.
                             .foregroundStyle(Color.primary)
-                            // Down a strip the name may shrink further than along the bottom: its room is narrower there.
-                            .lineLimit(1).minimumScaleFactor(axis == .vertical ? 0.7 : 0.8)
-                            // Down a strip, 2 pt in from each side of the slot: the lens's copy of the names is masked to
-                            // the lens less its rim (36.8 pt on the closed column), and a name as wide as the slot
-                            // (Settings) lost its first and last letters there (#796). The name fits by its scale factor;
-                            // at 0.8 Settings still didn't, and was cut short.
-                            .padding(.horizontal, axis == .vertical ? 2 : 0)
+                            .lineLimit(1).minimumScaleFactor(0.8)
                             .transition(.opacity)
                     }
                 }
@@ -444,14 +302,14 @@ struct VoryTabBar: View {
             .onChanged { v in
                 if pressStart == nil { pressStart = Date() }
                 let held = Date().timeIntervalSince(pressStart ?? Date()) > 0.22
-                let slid = abs(axis == .horizontal ? v.translation.width : v.translation.height) > 8
+                let slid = abs(v.translation.width) > 8
                 guard dragX != nil || held || slid else { return }
                 if dragX == nil {
                     // The lens lifts: the drag is one animation interval for the hitch metrics (`Smooth`), to its drop or
                     // its cancel. Its tap and the tick at each tab it passes are the capsule's `sensoryFeedback`.
                     Smooth.begin("tabDrag")
                 }
-                let along = axis == .horizontal ? v.location.x : v.location.y
+                let along = v.location.x
                 dragX = along
                 if let tab = tab(at: along, slotAlong: slotAlong), tab != (hoverTab ?? model.selectedTab) {
                     hoverTab = tab
@@ -462,7 +320,7 @@ struct VoryTabBar: View {
             }
             .onEnded { v in
                 Smooth.end("tabDrag")
-                let along = axis == .horizontal ? v.location.x : v.location.y
+                let along = v.location.x
                 let dropped = dragX != nil
                 dragX = nil
                 pressStart = nil
@@ -555,7 +413,7 @@ struct HidesTabBar: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear {
-                guard countedOn == nil, model.selectedTab != .chats else { return }
+                guard countedOn == nil, !model.isDuo, model.selectedTab != .chats else { return }
                 countedOn = model.selectedTab
                 model.tabBarHiders[model.selectedTab, default: 0] += 1
             }
@@ -572,8 +430,6 @@ struct HidesTabBar: ViewModifier {
 /// while deeper pops the stack the way a swipe back would, animated.
 struct TabRoot: ViewModifier {
     @Environment(AppModel.self) private var model
-    @Environment(\.statusInCorner) private var statusInCorner
-    @Environment(\.windowGeometry) private var windowGeometry
     /// The page's pull-to-refresh state when its `.reloadable` is applied outside this marker
     /// (Bots, Files): by environment then, by preference when it sits inside (Home, Projects,
     /// the Board, Status, Sessions, Tasks). The bar's title capsule hosts the wheel either way;
@@ -581,14 +437,16 @@ struct TabRoot: ViewModifier {
     @Environment(PullRefreshState.self) private var pullAround: PullRefreshState?
     @State private var pullBelow: PullRefreshState?
     var tab: AppModel.AppTab
-    private func publishPull() { model.pullStates[tab] = pullBelow ?? pullAround }
+    private func publishPull() { guard !model.isDuo else { return }; model.pullStates[tab] = pullBelow ?? pullAround }
     func body(content: Content) -> some View {
         content
             // The bar draws this page's actions (`barTab`); the page leaves its own out.
             .environment(\.barTab, tab)
             // Every root page shares the Chats page's heading (2026-10-12); the pull-to-
             // refresh wheel sits beside it on the pages that can refresh.
-            .pageHeading(tab.title, on: !model.wideLayout && !MorphTopBar.on)
+            .pageHeading(tab.title, on: !model.wideLayout && !MorphTopBar.active(model))
+            // On the Duo, every root tab carries the shared vertical strip items (Search, Bot, Compose) or upright Compose.
+            .duoRootToolbar(tab: tab)
             // Out of the accessibility tree while another tab is up. RootView hides the whole
             // page, but that flag sits outside the navigation stack, a UIKit container the flag
             // does not pass through: Home's blocks, bots and chat rows stayed in the Chats
@@ -597,25 +455,34 @@ struct TabRoot: ViewModifier {
             // The page's pull-to-refresh state, for the bar's title capsule to host its wheel.
             .onPreferenceChange(PullRefreshKey.self) { r in Task { @MainActor in pullBelow = r.state; publishPull() } }
             .onChange(of: pullAround.map(ObjectIdentifier.init), initial: true) { _, _ in publishPull() }
-            // Under the morph prototype the bar draws the title: the stack's own (large by
-            // default on a root) goes, as it does on Chats, so no root shows two.
-            .navigationBarTitleDisplayMode(MorphTopBar.active(model) ? .inline : .automatic)
-            .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
-            // An empty bar collapses (on the Duo the search drawer rode up under the capsules):
-            // an invisible item keeps the bar at its height under the prototype.
-            .toolbar { if MorphTopBar.active(model) { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
-            // Where nothing of the system's keeps a band under the bar's row (the closed Duo, the open Duo upright), the
-            // stack starts under the row (#340).
-            .background(TopBarRoomProbe(tab: tab, room: TopBarRoom.inset(barsVertical: model.tabBarVertical, statusInCorner: statusInCorner,
-                                                               barOn: MorphTopBar.active(model), rowBottom: MorphState.shared.rootRowBottom,
-                                                               paneSafeTop: windowGeometry.paneSafeTop)).frame(width: 0, height: 0))
-            // "At root" is set by the probe below: on a swipe back SwiftUI's onAppear fires as
-            // the pop begins, and the bar's capsules came back over the pushed page before it
-            // had moved (2026-10-12: "swiping back on other pages is broken"). The probe
-            // waits for an interactive pop to finish (and stays put if it is cancelled).
-            .onDisappear { model.tabAtRoot[tab] = false }
+            // Registers this tab's stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
+            .background(TopBarRoomProbe(tab: tab, room: 0).frame(width: 0, height: 0))
             .background(PopToRootProbe(tab: tab))
-            .background(RootArrivalProbe(tab: tab, active: MorphTopBar.active(model), popOne: model.popOne[tab, default: 0]) { model.tabAtRoot[tab] = true })
+            // Non-Duo MorphTopBar chrome & arrival probe only; on Duo, `.pageHeading`, `.duoRootToolbar`,
+            // and `DuoChatsRootBarBridge` own the stock bar and root tracking with no extra child VC.
+            .modifier(TabRootMorphChrome(tab: tab, morphActive: MorphTopBar.active(model), isDuo: model.isDuo))
+    }
+}
+
+/// Applies `MorphTopBar`-only navigation bar modifiers and `RootArrivalProbe` on non-Duo iPhones and iPad;
+/// no-op on iPhone Duo so stock `.pageHeading` + `.duoRootToolbar` match `ChatListView` without stacking
+/// an extra empty `.toolbar`, `.automatic` title mode, or `RootArrivalProbe` child controller.
+private struct TabRootMorphChrome: ViewModifier {
+    @Environment(AppModel.self) private var model
+    var tab: AppModel.AppTab
+    var morphActive: Bool
+    var isDuo: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if isDuo {
+            content
+        } else {
+            content
+                .navigationBarTitleDisplayMode(morphActive ? .inline : .automatic)
+                .toolbar(removing: morphActive ? .title : nil)
+                .toolbar { if morphActive { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
+                .onDisappear { model.tabAtRoot[tab] = false }
+                .background(RootArrivalProbe(tab: tab, active: morphActive, popOne: model.popOne[tab, default: 0]) { model.tabAtRoot[tab] = true })
+        }
     }
 }
 
@@ -719,7 +586,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// A page's own-bar marker came or went: it can arrive with the page's first layout, after
         /// the push started, or with its content (the Board's chooser comes with its boards).
         @objc private func markerChanged() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             settleSoon(nav)
         }
 
@@ -741,7 +608,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
                 Perf.stamp("root probe: arrived at once (\(why))"); RootArrivalProbe.last = "at once (\(why))"
                 arrived?()
             }
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             if let c = nav.transitionCoordinator { follow(c, in: nav) } else { settle(nav) }
         }
 
@@ -750,7 +617,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// counts: a full-screen cover or a window move also takes a root out of view, and read as
         /// a push it would send the bar away over no page. Anything else settles.
         fileprivate func pageWillHide(_ page: UIViewController?, animated: Bool, coordinator c: UIViewControllerTransitionCoordinator?) {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             let inStack = c.map { isInStack($0, nav) } ?? false
             // A push (the page coming in sits deeper than the one going): its record, for the tests
             // (the geometry probe's banner) and the log. A push without a coordinator records too.
@@ -766,7 +633,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
 
         /// The root is being uncovered: a pop back to it starts (one inside this stack only).
         fileprivate func rootWillShow(coordinator c: UIViewControllerTransitionCoordinator?) {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             if let c, isInStack(c, nav) { follow(c, in: nav) } else { settleSoon(nav) }
         }
 
@@ -788,7 +655,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
 
         /// The root's appearance has settled either way (a cancelled pop ends covered again).
         fileprivate func rootSettled() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             settleSoon(nav)
         }
 
@@ -894,7 +761,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// back) or narrowed again (the bar's Back takes over). The bar's state comes from
         /// `MorphState.showTab` as it reappears.
         func chromeForWidth() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             for vc in nav.viewControllers.dropFirst() { active && !ownsBar(vc, in: nav) ? hideChrome(of: vc) : showChrome(of: vc) }
         }
 
@@ -1070,21 +937,6 @@ struct TopBarRoomProbe: UIViewControllerRepresentable {
             guard nav.additionalSafeAreaInsets.top != room else { return }
             nav.additionalSafeAreaInsets.top = room
         }
-    }
-}
-
-/// A group chat on the Chats stack on the closed Duo (`TopBarRoom.closedStrip`, #591): the stack has no room there (the
-/// list keeps its own), so the group's header keeps its place under the top bar's row with a top margin of that room.
-struct ClosedChatsRoom: ViewModifier {
-    @Environment(AppModel.self) private var model
-    @Environment(\.windowGeometry) private var windowGeometry
-    @Environment(\.statusInCorner) private var statusInCorner
-
-    func body(content: Content) -> some View {
-        let closed = TopBarRoom.closedStrip(barsVertical: model.tabBarVertical, size: windowGeometry.bounds.size)
-        content.safeAreaPadding(.top, closed ? TopBarRoom.inset(barsVertical: model.tabBarVertical, statusInCorner: statusInCorner,
-                                                               barOn: MorphTopBar.active(model), rowBottom: MorphState.shared.rootRowBottom,
-                                                               paneSafeTop: windowGeometry.paneSafeTop) : 0)
     }
 }
 

@@ -178,7 +178,7 @@ final class Fold669UITests: XCTestCase {
         pause(1.5)
         let tall = dock.frame
         let roomUnder = rest.maxY - fold.maxY
-        let topBar = ["chat.back", "chat.titlePill", "chat.more"].map(any).filter { $0.exists && $0.frame.height > 0 }.map { $0.frame.maxY }.max() ?? 0
+        let topBar = ["BackButton", "chat.back", "chat.titlePill", "chat.more"].map(any).filter { $0.exists && $0.frame.height > 0 }.map { $0.frame.maxY }.max() ?? 0
         log("tall: the dock \(tall), height \(Int(tall.height)), the room under the fold \(Int(roomUnder)), its bottom \(tall.maxY) against the rest's \(rest.maxY), its top \(tall.minY) against the top bar's bottom \(topBar)")
         printDockButtons(tall, fold: fold, state: "tall")
         hold("\(tag)-tall")

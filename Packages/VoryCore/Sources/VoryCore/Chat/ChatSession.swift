@@ -2034,6 +2034,39 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         systemLine("Model unchanged: \(modelName)", symbol: "cpu")
     }
 
+    /// Local refusal line for a slash command that the gateway marks off-limits on this surface
+    /// (`desktop` or `desktop_subcommands`), or nil when the command may run in the app.
+    nonisolated public static func localRefusalReason(name: String, arg: String?, meta: CommandsCatalog.Meta?) -> String? {
+        guard let meta else { return nil }
+        if let why = meta.desktop, why != "hidden" {
+            let reason: String
+            switch why {
+            case "terminal": reason = "it needs the terminal"
+            case "settings": reason = "use Settings instead"
+            case "composer-voice": reason = "use the mic button instead"
+            case "messaging": reason = "it belongs to the messaging setup"
+            default: reason = "it is not available in the app"
+            }
+            return "/\(name): \(reason)."
+        }
+        if let allowed = meta.desktopSubcommands {
+            let sub = arg?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
+            let allowedSet = Set(allowed.map { $0.lowercased() })
+            if let sub, allowedSet.contains(sub) { return nil }
+            let label = sub.map { "/\(name) \($0)" } ?? "/\(name)"
+            return "\(label): it needs the terminal."
+        }
+        return nil
+    }
+
+    /// Whether a `slash.exec` RPC error asks the client to retry through `command.dispatch`.
+    nonisolated public static func shouldFallbackToCommandDispatch(_ error: RPCError) -> Bool {
+        guard error.code == 4018 else { return false }
+        return error.message.hasPrefix("skill command: use command.dispatch")
+            || error.message.contains("use command.dispatch for /backup snapshot restore")
+            || error.message.contains("use command.dispatch for /snapshot restore")
+    }
+
     /// Slash commands, the way the terminal and the desktop run them: a few are the app's own
     /// (approve, stop, title, model…), the rest go to `slash.exec`, the gateway's general
     /// runner for built-ins, plugins and quick commands. `command.dispatch` only knows quick,
@@ -2078,17 +2111,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             return nil
         default: break
         }
-        // Commands the gateway marks as terminal-only (or Settings-only) are said so, not run.
-        if let meta = catalogCache?.commands?["/" + name], let why = meta.desktop, why != "hidden" {
-            let reason: String
-            switch why {
-            case "terminal": reason = "it needs the terminal"
-            case "settings": reason = "use Settings instead"
-            case "composer-voice": reason = "use the mic button instead"
-            case "messaging": reason = "it belongs to the messaging setup"
-            default: reason = "it is not available in the app"
-            }
-            systemLine("/\(name): \(reason).", symbol: "info.circle")
+        // Commands the gateway marks as terminal-only (or Settings-only, or outside desktop_subcommands) are said so, not run.
+        let meta = catalogCache?.commands?["/" + name] ?? catalogCache?.commands?[name]
+        if let refusal = Self.localRefusalReason(name: name, arg: arg, meta: meta) {
+            systemLine(refusal, symbol: "info.circle")
             return nil
         }
         do {
@@ -2100,7 +2126,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             if let w = r["warning"]?.stringValue, !w.isEmpty { out = out.isEmpty ? w : w + "\n\n" + out }
             systemLine(out.isEmpty ? "/\(name) done" : out)
             return nil
-        } catch let e as RPCError where e.code == 4018 && (e.message.hasPrefix("skill command: use command.dispatch") || e.message.contains("use command.dispatch for /snapshot restore")) {
+        } catch let e as RPCError where Self.shouldFallbackToCommandDispatch(e) {
             return await dispatchViaCommand(name: name, arg: arg, depth: depth)
         } catch let e as RPCError where e.code == RPCError.methodNotFound {
             return await dispatchViaCommand(name: name, arg: arg, depth: depth)

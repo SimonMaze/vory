@@ -48,7 +48,7 @@ final class StripA11yWalkUITests: XCTestCase {
             print("A11YW \(build) \(look) \(screen) \(i) | type \(n.elementType.rawValue) id '\(clean(n.identifier))' label '\(clean(n.label))' hittable \(hit)")
             i += 1
         }
-        let backs = nodes.filter { $0.label == "Back" }.count, options = nodes.filter { $0.label == "Chat options" }.count
+        let backs = nodes.filter { $0.identifier == "BackButton" || $0.label == "Back" }.count, options = nodes.filter { $0.label == "Chat options" }.count
         print("A11YS \(build) \(look) \(screen) | back \(backs) chatoptions \(options)")
         // A still per screen, `a11y-<build>-<look>-<screen>`, for the stills against the base (the 17 Pro's and the iPad's
         // bars unchanged; the closed strip with nothing of the root reader drawn).
@@ -75,8 +75,9 @@ final class StripA11yWalkUITests: XCTestCase {
         row.tap()
         guard byID("chat.more").waitForExistence(timeout: 20) else { print("A11YN \(build) \(look) | VOID: no chat.more 20 s after the tap"); return }
         readScreen("chat")
-        let back = byID("chat.back")
-        guard back.exists, back.isHittable else { print("A11YN \(build) \(look) | VOID: no hittable chat.back"); return }
+        let stockBack = app.buttons.matching(identifier: "BackButton").firstMatch
+        let back = stockBack.exists ? stockBack : byID("chat.back")
+        guard back.exists, back.isHittable else { print("A11YN \(build) \(look) | VOID: no hittable Back"); return }
         back.tap()
         guard row.waitForExistence(timeout: 10) else { print("A11YN \(build) \(look) | VOID: no list 10 s after Back"); return }
         readScreen("list2")

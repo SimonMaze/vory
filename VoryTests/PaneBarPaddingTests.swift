@@ -2,14 +2,12 @@ import CoreGraphics
 import Testing
 @testable import Vory
 
-/// The top bar's row in a pane (61): in Split View on the Duo on its side, Vory's pane has no status over it and almost
-/// no safe area at its top, and the row stood 4 pt under the window's edge, about 22 pt over the bar of the app beside
-/// it. A pane's row stands at least `paneRowTop` under its top, and the pages' room under the row moves with it. Every
-/// whole-screen window keeps its place, and so does an iPad pane under its status bar.
+/// Top bar padding in a Split View pane (61) and search-bar preservation over the floating bar (#648)
+/// for non-Duo iPhones and iPad panes.
 @Suite struct PaneBarPaddingTests {
     /// The padding as the bar works it out from the window (`WindowGeometry.paneSafeTop`).
-    private func padding(window: CGSize, screen: CGSize, safeTop: CGFloat, closed: Bool = false) -> CGFloat {
-        TopBarRoom.barPadding(closed: closed, paneSafeTop: TopBarRoom.isPane(window: window, screen: screen) ? safeTop : nil)
+    private func padding(window: CGSize, screen: CGSize, safeTop: CGFloat) -> CGFloat {
+        TopBarRoom.barPadding(paneSafeTop: TopBarRoom.isPane(window: window, screen: screen) ? safeTop : nil)
     }
 
     @Test func wholeScreenWindowsAreNotPanes() {
@@ -35,17 +33,11 @@ import Testing
         // reaches past 26, so 4.
         #expect(padding(window: CGSize(width: 410, height: 1180), screen: CGSize(width: 820, height: 1180), safeTop: 24) == 4)
         #expect(padding(window: CGSize(width: 320, height: 1180), screen: CGSize(width: 820, height: 1180), safeTop: 24) == 4)
-        // The Duo closed: 11 (#558); on its side and upright: 4.
-        #expect(padding(window: CGSize(width: 466, height: 678), screen: CGSize(width: 466, height: 678), safeTop: 0, closed: true) == 11)
-        #expect(padding(window: CGSize(width: 951, height: 669), screen: CGSize(width: 951, height: 669), safeTop: 0) == 4)
-        #expect(padding(window: CGSize(width: 669, height: 951), screen: CGSize(width: 669, height: 951), safeTop: 0) == 4)
-        // Without a pane the two-argument form is the old one.
-        #expect(TopBarRoom.barPadding(closed: true, paneSafeTop: nil) == TopBarRoom.barPadding(closed: true))
-        #expect(TopBarRoom.barPadding(closed: false, paneSafeTop: nil) == TopBarRoom.barPadding(closed: false))
+        #expect(TopBarRoom.barPadding(paneSafeTop: nil) == TopBarRoom.barPadding())
     }
 
     @Test func aPaneWithNoStatusOverItStandsItsRowLower() {
-        // The Duo on its side in Split View, Vory on the left: a pane about half the 951 pt screen, no safe area at top.
+        // A Split View pane with no safe area at its top stands its row at 26 pt from the top.
         let pane = padding(window: CGSize(width: 469, height: 669), screen: CGSize(width: 951, height: 669), safeTop: 0)
         #expect(pane == TopBarRoom.paneRowTop)
         #expect(pane == 26)
@@ -55,14 +47,22 @@ import Testing
         #expect(padding(window: CGSize(width: 469, height: 669), screen: CGSize(width: 951, height: 669), safeTop: 40) == 4)
     }
 
-    @Test func thePagesRoomMovesWithTheRow() {
-        // Beside the strip, a whole screen: the row's bottom (44) + 11 + the 8 pt gap, as before.
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: true, rowBottom: 44) == 63)
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: true, rowBottom: 44, paneSafeTop: nil) == 63)
-        // In the pane: 44 + 26 + 8, so the page starts 8 pt under the row (the row's bottom at 26 + 44 = 70).
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: true, rowBottom: 44, paneSafeTop: 0) == 78)
-        // No bar, or nothing measured: no room, pane or not.
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: false, rowBottom: 44, paneSafeTop: 0) == 0)
-        #expect(TopBarRoom.inset(barsVertical: true, statusInCorner: false, barOn: true, rowBottom: 0, paneSafeTop: 0) == 0)
+    @Test func standardPhoneKeepsNavigationBarWhileSearching() {
+        // #648: on a standard iPhone (17 Pro, SE), MorphTopBar stands over the system's navigation bar band,
+        // so search keeps the bar visible rather than sliding its Close button under the trailing capsule.
+        let phone = CGSize(width: 402, height: 874)
+        let floatingOnPhone = TopBarRoom.floatingBarOverBand(barOn: true, barsVertical: false, size: phone)
+        #expect(floatingOnPhone)
+        #expect(TopBarRoom.keepsBarWhileSearching(floatingBar: floatingOnPhone))
+
+        // On iPad or Duo (MorphTopBar off), the system's own search presentation behavior runs unchanged.
+        let ipad = CGSize(width: 820, height: 1180)
+        let floatingOnIPad = TopBarRoom.floatingBarOverBand(barOn: false, barsVertical: false, size: ipad)
+        #expect(!floatingOnIPad)
+        #expect(!TopBarRoom.keepsBarWhileSearching(floatingBar: floatingOnIPad))
+
+        let closedDuo = CGSize(width: 466, height: 678)
+        #expect(TopBarRoom.closedStrip(barsVertical: true, size: closedDuo))
+        #expect(!TopBarRoom.floatingBarOverBand(barOn: false, barsVertical: true, size: closedDuo))
     }
 }

@@ -14,13 +14,26 @@ final class StripCrawlUITests: XCTestCase {
     private var lines: [String] = []
     private var inPage: [String] = []
 
+    private let tabTitleByID: [String: String] = [
+        "chats": "Chats", "dashboard": "Home", "bots": "Bots", "settings": "Settings",
+        "files": "Files", "sessions": "Sessions", "cron": "Tasks", "kanban": "Board",
+        "approvals": "Approvals", "system": "System", "projects": "Projects", "status": "Status",
+    ]
     private func pause(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+    private func tabControl(_ id: String) -> XCUIElement {
+        let custom = any("tab.\(id)")
+        if custom.exists { return custom }
+        let title = tabTitleByID[id] ?? id
+        let inBar = app.tabBars.buttons[title].firstMatch
+        return inBar.exists ? inBar : app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+    }
 
     private func launch(tabs: [String]) throws {
         let e = ProcessInfo.processInfo.environment
+        let look = e["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
-        app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", "light",
+        app.launchArguments = ["-vory-demo", "-companionPromptShown", "YES", "-launchTab", "settings", "-colorSchemePreference", look,
                                "-restore.openChat", "none", "-vory-geometry-probe",
                                "-tabLayout", tabs.joined(separator: ","), "-tabLayout.homeFirstApplied", "YES"]
         app.launch()
@@ -151,7 +164,7 @@ final class StripCrawlUITests: XCTestCase {
 
         // Settings: every row one level down, judged, with a still of each page.
         try launch(tabs: first)
-        any("tab.settings").tap()
+        tabControl("settings").tap()
         pause(1)
         let rows = settingsRows()
         XCTAssertFalse(rows.isEmpty, "no Settings rows")
@@ -163,14 +176,14 @@ final class StripCrawlUITests: XCTestCase {
             if !goBack() {
                 lines.append("STRIP \(name) VOID no Back; relaunched")
                 try launch(tabs: first)
-                any("tab.settings").tap()
+                tabControl("settings").tap()
                 pause(1)
             }
             toTop()
         }
 
-        // A chat: Back and More stand in the strip there (the closed column), the comparison for the rest.
-        any("tab.chats").tap()
+        // A chat: stock Back and More stand in the vertical side strip, matching Settings pages.
+        tabControl("chats").tap()
         pause(1)
         let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND NOT (identifier BEGINSWITH 'chats.')",
                                                     "Packing list for the lake weekend")).firstMatch
@@ -188,7 +201,7 @@ final class StripCrawlUITests: XCTestCase {
         for group in [["dashboard", "bots"], ["files", "sessions"], ["cron", "kanban"], ["approvals", "system"], ["projects", "status"]] {
             try launch(tabs: ["chats"] + group + ["settings"])
             for tab in group {
-                let t = any("tab.\(tab)")
+                let t = tabControl(tab)
                 guard t.waitForExistence(timeout: 10), t.isHittable else { lines.append("STRIP tab.\(tab) VOID no tab"); continue }
                 t.tap()
                 pause(1.5)

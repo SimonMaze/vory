@@ -110,6 +110,43 @@ enum DuoComposeMenuModel {
     }
 }
 
+/// What happens after the first message (or voice mode) is started from the stock New Message
+/// compose sheet: close the sheet, wait for dismissal to finish, and push the new chat onto the
+/// current tab's own navigation stack without switching tabs.
+enum ComposeSheetCompletion: Equatable, Sendable {
+    case closeAndPushOnCurrentTab
+}
+
+enum DuoComposeSheetBehavior {
+    nonisolated static let afterFirstMessage: ComposeSheetCompletion = .closeAndPushOnCurrentTab
+}
+
+/// Request identifying an active stock New Message sheet presented over the current tab
+/// without ever changing `AppModel.selectedTab`.
+struct DuoComposeSheetRequest: Identifiable, Equatable, Sendable {
+    enum Mode: Equatable, Sendable {
+        case quick
+        case voice
+        case options
+    }
+    let id: UUID
+    let mode: Mode
+    let initialProfile: String?
+    let sourceTab: AppModel.AppTab
+
+    nonisolated init(
+        id: UUID = UUID(),
+        mode: Mode,
+        initialProfile: String? = nil,
+        sourceTab: AppModel.AppTab = .chats
+    ) {
+        self.id = id
+        self.mode = mode
+        self.initialProfile = initialProfile
+        self.sourceTab = sourceTab
+    }
+}
+
 /// Observable Duo-only state shared across root views without adding iOS-only stored fields to `AppModel`.
 @MainActor @Observable final class DuoState {
     static let shared = DuoState()
@@ -129,31 +166,187 @@ enum DuoComposeMenuModel {
         let id = UUID()
     }
     var tabSearchRequest: TabSearchRequest?
+    /// Active stock New Message sheet presented over whichever tab is currently selected (never switches tabs).
+    var composeSheet: DuoComposeSheetRequest?
+    /// A started chat or group chat waiting to push onto the originating tab's navigation stack.
+    enum ComposedDestination: Hashable {
+        case chat(ChatRoute)
+        case group(RoomRoute)
+    }
+    /// Concrete push route wrappers for Duo non-Chats `NavigationStack` destinations so each
+    /// `.navigationDestination(for:)` builds `ConversationView` / `RoomView` directly without a
+    /// `switch` (`_ConditionalContent`) wrapper or colliding with tab-local `ChatRoute` destinations.
+    struct ComposedChatRoute: Hashable {
+        let route: ChatRoute
+    }
+    struct ComposedRoomRoute: Hashable {
+        let route: RoomRoute
+    }
+    struct PendingComposePush: Equatable {
+        let tab: AppModel.AppTab
+        let destination: ComposedDestination
+    }
+    /// Staged by `NewChatSheet` on send / voice start and consumed in `.sheet(onDismiss:)` after the
+    /// sheet's dismissal transition finishes so modal dismissal and navigation push never overlap.
+    var pendingComposePush: PendingComposePush?
+    /// Active composed chat/group pushed onto each non-Chats tab's own `NavigationStack`.
+    var composedPushByTab: [AppModel.AppTab: ComposedDestination] = [:]
+    /// Per-tab `NavigationPath` container so mutating one tab's path never invalidates other tabs.
+    @MainActor @Observable final class TabPathBox {
+        var path = NavigationPath()
+    }
+    @ObservationIgnored private var tabPathBoxes: [AppModel.AppTab: TabPathBox] = [:]
+    @ObservationIgnored private var tabComposedDepth: [AppModel.AppTab: Int] = [:]
+
+    func pathBox(for tab: AppModel.AppTab) -> TabPathBox {
+        if let existing = tabPathBoxes[tab] { return existing }
+        let box = TabPathBox()
+        tabPathBoxes[tab] = box
+        return box
+    }
+
+    func pathBinding(for tab: AppModel.AppTab) -> Binding<NavigationPath> {
+        let box = pathBox(for: tab)
+        return Binding(
+            get: { box.path },
+            set: { newValue in
+                box.path = newValue
+                if let depth = self.tabComposedDepth[tab], newValue.count < depth {
+                    self.tabComposedDepth.removeValue(forKey: tab)
+                    self.composedPushByTab.removeValue(forKey: tab)
+                }
+            }
+        )
+    }
+
+    func appendComposed(_ destination: ComposedDestination, on tab: AppModel.AppTab) {
+        let box = pathBox(for: tab)
+        switch destination {
+        case .chat(let route):
+            box.path.append(ComposedChatRoute(route: route))
+        case .group(let route):
+            box.path.append(ComposedRoomRoute(route: route))
+        }
+        tabComposedDepth[tab] = box.path.count
+    }
+
+    func isAtRoot(tab: AppModel.AppTab) -> Bool {
+        pathBox(for: tab).path.isEmpty
+    }
 }
 
 extension AppModel {
     /// Whether this device runs Apple's stock Duo tab bar and navigation bars (`DuoState.shared.isDuo`).
     var isDuo: Bool { DuoState.shared.isDuo }
 
-    /// Navigates to Chats (recording `composeReturnTab` when leaving another tab) and starts a fresh chat.
+    private var activeComposeBot: String? {
+        let front = selectedTab == .bots ? composeProfile : nil
+        let candidate = front ?? runtime?.selectedProfile ?? listChipProfile
+        guard let candidate, !candidate.isEmpty else { return nil }
+        return candidate
+    }
+
+    /// Presents the stock New Message sheet directly over the current tab without changing `selectedTab`.
+    func presentComposeSheet(mode: DuoComposeSheetRequest.Mode, initialProfile: String? = nil) {
+        DuoState.shared.pendingComposePush = nil
+        DuoState.shared.composeSheet = DuoComposeSheetRequest(
+            mode: mode,
+            initialProfile: initialProfile,
+            sourceTab: selectedTab
+        )
+    }
+
+    /// Opens the stock New Message sheet pre-addressed to the active bot over the current tab (never switches tabs).
     func duoStartNewChat() {
+        presentComposeSheet(mode: .quick, initialProfile: activeComposeBot)
+    }
+
+    /// Opens the full New Message compose sheet (bots, project, first message, files) over the current tab.
+    func duoStartNewChatSheet() {
+        presentComposeSheet(mode: .options, initialProfile: nil)
+    }
+
+    /// Opens the stock New Message sheet in voice mode over the current tab (never switches tabs).
+    func duoStartVoiceChat(_ profile: String? = nil) {
+        let target = profile ?? activeComposeBot
+        presentComposeSheet(mode: .voice, initialProfile: target)
+    }
+
+    /// Non-Duo `VoryTabBar` quick-compose action: keeps non-Duo iPhones' quick-chat circle behavior unchanged.
+    func nonDuoStartNewChat() {
         if selectedTab != .bots || composeProfile == nil {
             duoLeaveForChats()
         }
         newChatRequest = UUID()
     }
 
-    /// Opens the full New Message compose sheet (bots, project, first message, files).
-    func duoStartNewChatSheet() {
-        duoLeaveForChats()
-        newChatSheetRequest = UUID()
-    }
-
-    /// Starts a fresh voice chat with `profile` (or the current/front bot when nil).
-    func duoStartVoiceChat(_ profile: String? = nil) {
+    /// Non-Duo `VoryTabBar` standalone mic-circle action: keeps non-Duo iPhones' voice circle behavior unchanged.
+    func nonDuoStartVoiceChat(_ profile: String? = nil) {
         let front = selectedTab == .bots ? composeProfile : nil
         duoLeaveForChats()
         voiceChatRequest = VoiceChatRequest(profile: profile ?? front)
+    }
+
+    /// Stages the chat or group chat started from the New Message sheet so it pushes onto `tab`'s
+    /// own navigation stack once the sheet finishes dismissing (never changing `selectedTab`).
+    func stageComposedStart(_ start: NewChatSheet.Start, on tab: AppModel.AppTab) {
+        let destination: DuoState.ComposedDestination
+        switch start {
+        case .chat(let profile, let text, let attachments, let cwd, let voice, let initialModel, let initialReasoning):
+            destination = .chat(ChatRoute(
+                storedID: nil,
+                title: nil,
+                profile: profile,
+                initialText: text,
+                initialAttachments: attachments,
+                cwd: cwd,
+                token: UUID(),
+                startVoice: voice,
+                initialModel: initialModel,
+                initialReasoning: initialReasoning
+            ))
+        case .group(let room, let text):
+            destination = .group(RoomRoute(room: room, initialText: text))
+        }
+        DuoState.shared.pendingComposePush = DuoState.PendingComposePush(tab: tab, destination: destination)
+    }
+
+    /// Runs after the New Message sheet finishes dismissing: pushes the staged chat or group onto
+    /// the originating tab's own navigation stack without changing `selectedTab`. On Chats, pushes
+    /// onto `chatPath` (or selects into the detail column in wide layout); on every other tab, pushes
+    /// onto that tab's stack via `DuoState.shared.composedPushByTab`.
+    func consumePendingComposePush() {
+        guard let pending = DuoState.shared.pendingComposePush else { return }
+        DuoState.shared.pendingComposePush = nil
+        if pending.tab == .chats {
+            switch pending.destination {
+            case .chat(let route):
+                if wideLayout {
+                    ChatNavigation.select(route, in: &chatPath)
+                    chatSelectionID = ChatNavigation.selectionID(of: route)
+                } else {
+                    ChatNavigation.push(route, onto: &chatPath)
+                }
+            case .group(let route):
+                if wideLayout {
+                    ChatNavigation.select(route, in: &chatPath)
+                    chatSelectionID = ChatNavigation.selectionID(of: route)
+                } else {
+                    ChatNavigation.push(route, onto: &chatPath)
+                }
+                NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
+            }
+        } else {
+            DuoState.shared.composedPushByTab[pending.tab] = pending.destination
+            #if os(iOS)
+            if isDuo {
+                DuoState.shared.appendComposed(pending.destination, on: pending.tab)
+            }
+            #endif
+            if case .group = pending.destination {
+                NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
+            }
+        }
     }
 
     /// Triggers search from the Duo vertical strip's Search button:
@@ -175,6 +368,59 @@ extension AppModel {
     private func duoLeaveForChats() {
         composeReturnTab = selectedTab == .chats ? nil : selectedTab
         selectedTab = .chats
+    }
+}
+
+/// Wraps a non-Chats tab's root stack: on iPhone Duo (`model.isDuo`), binds `NavigationStack(path:)`
+/// to `DuoState.shared.pathBinding(for: tab)` so composed chats push via stock `.navigationDestination(for:)`
+/// (matching Chats' stack push/pop lifecycle). Everywhere else (other iPhones, iPad, macOS), renders plain
+/// `NavigationStack` unchanged.
+struct DuoTabNavigationStack<Content: View>: View {
+    @Environment(AppModel.self) private var model
+    var tab: AppModel.AppTab
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        #if os(iOS)
+        if model.isDuo {
+            NavigationStack(path: DuoState.shared.pathBinding(for: tab)) {
+                content()
+                    .navigationDestination(for: DuoState.ComposedChatRoute.self) { composed in
+                        ConversationView(route: composed.route)
+                    }
+                    .navigationDestination(for: DuoState.ComposedRoomRoute.self) { composed in
+                        RoomView(room: composed.route.room, initialText: composed.route.initialText)
+                    }
+            }
+        } else {
+            NavigationStack {
+                content()
+            }
+        }
+        #else
+        NavigationStack {
+            content()
+        }
+        #endif
+    }
+}
+
+/// Pauses root-page bot animations (`\.botsLive`) on iPhone Duo while a destination is pushed
+/// over `tab`'s root stack, without affecting pushed destinations or invalidating the outer
+/// `NavigationStack` / toolbar modifiers. No-op on non-Duo iPhones, iPad, and macOS.
+struct DuoRootLiveScope: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.botsLive) private var tabLive
+    var tab: AppModel.AppTab
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        let rootLive = tabLive && (!model.isDuo || DuoState.shared.isAtRoot(tab: tab))
+        #else
+        let rootLive = tabLive
+        #endif
+        content
+            .environment(\.botsLive, rootLive)
     }
 }
 
@@ -623,33 +869,73 @@ struct DuoComposeToolbarButton: View {
 /// - Vertical strip poses (`model.tabBarVertical`): Search (`.topBarPinnedTrailing`), Bot (`.topBarLeading`),
 ///   Compose (`.topBarTrailing`, `.verticalPreferred`), sitting top-to-bottom above Apple's stock `TabView`.
 /// - Open Duo upright (`!model.tabBarVertical`): Compose in the horizontal top bar.
+/// - For non-Chats tabs on all iPhones (Duo and non-Duo), also hosts the `.navigationDestination(item:)`
+///   slot that pushes a chat/group started from the root Compose sheet onto this tab's own `NavigationStack`
+///   without changing `model.selectedTab`, plus Duo's pre-configured stock Back item and root bar bridge
+///   for clean strip handover and interactive tab-bar return.
 struct DuoRootToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
     var tab: AppModel.AppTab
     var includeLeadingBot: Bool = true
 
-    func body(content: Content) -> some View {
-        content.toolbar {
-            if model.isDuo {
-                if #available(iOS 27.1, *), model.tabBarVertical {
-                    ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
-                        DuoSearchToolbarButton {
-                            model.duoTriggerSearch(from: tab)
-                        }
-                    }
-                    .axisBehavior(.verticalPreferred)
+    private var composedDestination: Binding<DuoState.ComposedDestination?> {
+        Binding(
+            get: { DuoState.shared.composedPushByTab[tab] },
+            set: { newValue in
+                if let newValue {
+                    DuoState.shared.composedPushByTab[tab] = newValue
+                } else {
+                    DuoState.shared.composedPushByTab.removeValue(forKey: tab)
                 }
-                if model.tabBarVertical, includeLeadingBot {
-                    ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
-                        DuoProfileMenuButton()
-                    }
-                    .duoAxisVerticalPreferred(true)
-                }
-                ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
-                    DuoComposeToolbarButton()
-                }
-                .duoAxisVerticalPreferred(model.tabBarVertical)
             }
+        )
+    }
+
+    @MainActor @ToolbarContentBuilder private func stripToolbarItems() -> some ToolbarContent {
+        if model.isDuo {
+            if #available(iOS 27.1, *), model.tabBarVertical {
+                ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
+                    DuoSearchToolbarButton {
+                        model.duoTriggerSearch(from: tab)
+                    }
+                }
+                .axisBehavior(.verticalPreferred)
+            }
+            if model.tabBarVertical, includeLeadingBot {
+                ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
+                    DuoProfileMenuButton()
+                }
+                .duoAxisVerticalPreferred(true)
+            }
+            ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                DuoComposeToolbarButton()
+            }
+            .duoAxisVerticalPreferred(model.tabBarVertical)
+        }
+    }
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if tab == .chats {
+            content.toolbar { stripToolbarItems() }
+        } else if model.isDuo {
+            // Match ChatListView's exact modifier order: DuoChatsRootBarBridge, InteractivePopEnabler,
+            // then the strip .toolbar (concrete .navigationDestination registrations live outermost on
+            // DuoTabNavigationStack, matching ChatsSplitPage).
+            content
+                .background(DuoChatsRootBarBridge(active: !model.wideLayout, tab: tab))
+                .background(InteractivePopEnabler())
+                .toolbar { stripToolbarItems() }
+        } else {
+            content
+                .toolbar { stripToolbarItems() }
+                .navigationDestination(item: composedDestination) { destination in
+                    switch destination {
+                    case .chat(let route):
+                        ConversationView(route: route).pushedPage()
+                    case .group(let route):
+                        RoomView(room: route.room, initialText: route.initialText).pushedPage()
+                    }
+                }
         }
     }
 }
@@ -730,6 +1016,430 @@ struct DuoChatPrincipalHeader: View {
         .accessibilityAction(named: "Rename chat", onRename)
         .accessibilityAction(named: "Bot info", onProfile)
         .accessibilityIdentifier("chat.titlePill")
+    }
+}
+
+/// Stock sheet host presented over `MainTabView` for New Message compose on every tab without ever
+/// changing `AppModel.selectedTab`.
+/// Closing/canceling without sending leaves the user on the current tab with nothing pushed.
+/// Sending the first message (or starting Voice mode) closes the sheet and stages the new chat so
+/// `MainTabView`'s `.sheet(onDismiss:)` pushes it onto the current tab's own navigation stack once
+/// sheet dismissal finishes.
+struct DuoComposeSheetHost: View {
+    @Environment(AppModel.self) private var model
+    let request: DuoComposeSheetRequest
+
+    private var initialProjectID: String? {
+        guard let runtime = model.runtime else { return nil }
+        let filter = ChatListPrefs.shared.projectFilter
+        return filter.isEmpty || filter == "__none__" ? runtime.projects.activeID : filter
+    }
+
+    var body: some View {
+        Group {
+            if let runtime = model.runtime {
+                NewChatSheet(
+                    runtime: runtime,
+                    initialProjectID: initialProjectID,
+                    initialProfile: request.initialProfile,
+                    initialVoice: request.mode == .voice
+                ) { start in
+                    model.stageComposedStart(start, on: request.sourceTab)
+                }
+            } else {
+                ContentUnavailableView("No gateway selected", systemImage: "antenna.radiowaves.left.and.right.slash")
+            }
+        }
+        .sheetFrame()
+        .withAppModel()
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if DuoMotionProbe.isOn {
+                Color.clear.frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityElement()
+                    .accessibilityIdentifier("debug.motionprobe.tab")
+                    .accessibilityValue(model.selectedTab.rawValue)
+            }
+        }
+        #endif
+    }
+}
+
+/// Uses UIKit's stock `UIViewController.hidesBottomBarWhenPushed` on the pushed chat's navigation stack
+/// controller so the Duo's stock tab bar hides with the push and returns interactively alongside the pop
+/// (both Back tap and interactive swipe back), instead of SwiftUI's `.toolbar(.hidden, for: .tabBar)`
+/// which lags ~400 ms after the pop finishes.
+///
+/// When SwiftUI attaches this child controller after `UINavigationController.pushViewController` has
+/// already begun reading `hidesBottomBarWhenPushed`, a transition-coordinator fallback hides and restores
+/// `UITabBarController.setTabBarHidden(_:animated:)` inside `transitionCoordinator.animate(alongsideTransition:)`
+/// so both push and interactive swipe-back remain 100% locked to the transition (reverting on canceled swipes).
+struct DuoTabBarHider: UIViewControllerRepresentable {
+    var active: Bool
+
+    func makeUIViewController(context: Context) -> Controller { Controller(active: active) }
+    func updateUIViewController(_ c: Controller, context: Context) { c.setActive(active) }
+    static func dismantleUIViewController(_ c: Controller, coordinator: ()) { c.restoreOnDetach() }
+
+    static func nearestNavStackChild(from vc: UIViewController) -> (stackVC: UIViewController, nav: UINavigationController)? {
+        var cursor: UIViewController? = vc
+        while let current = cursor {
+            if let nav = current.parent as? UINavigationController {
+                return (current, nav)
+            }
+            cursor = current.parent
+        }
+        return nil
+    }
+
+    static func tabBarVisiblyOnScreen(_ tbc: UITabBarController) -> Bool {
+        if #available(iOS 18.0, *), tbc.isTabBarHidden { return false }
+        let bar = tbc.tabBar
+        guard let window = bar.window, !bar.isHidden, bar.alpha > 0.01, bar.layer.opacity > 0.01 else { return false }
+        let frame = bar.convert(bar.bounds, to: window)
+        return !frame.isEmpty && frame.intersects(window.bounds)
+    }
+
+    final class Controller: UIViewController {
+        private var active: Bool
+        private var didCoordinateHide = false
+        private var restoreScheduledForCoordinatorID: ObjectIdentifier?
+        private weak var coordinatedTBC: UITabBarController?
+        private weak var coordinatedNav: UINavigationController?
+
+        init(active: Bool) {
+            self.active = active
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func loadView() {
+            let v = UIView()
+            v.isUserInteractionEnabled = false
+            v.isHidden = true
+            view = v
+        }
+
+        func setActive(_ active: Bool) {
+            let wasActive = self.active
+            self.active = active
+            applyHidesBottomBar()
+            if wasActive, !active, didCoordinateHide {
+                restoreTabBarImmediately()
+            }
+        }
+
+        override func willMove(toParent parent: UIViewController?) {
+            super.willMove(toParent: parent)
+            if let parent {
+                applyHidesBottomBar(startingFrom: parent)
+            } else {
+                restoreOnDetach()
+            }
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            applyHidesBottomBar()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            applyHidesBottomBar()
+            guard active, let pair = DuoTabBarHider.nearestNavStackChild(from: self),
+                  pair.stackVC !== pair.nav.viewControllers.first,
+                  let tbc = pair.nav.tabBarController else { return }
+            coordinatedTBC = tbc
+            coordinatedNav = pair.nav
+            restoreScheduledForCoordinatorID = nil
+            if #available(iOS 18.0, *) {
+                let tc = pair.stackVC.transitionCoordinator ?? pair.nav.transitionCoordinator
+                let scheduled = tc?.animate(alongsideTransition: { [weak self, weak tbc] _ in
+                    guard let self, self.active, let tbc else { return }
+                    if DuoTabBarHider.tabBarVisiblyOnScreen(tbc),
+                       (tbc.tabBar.layer.animationKeys()?.isEmpty ?? true) {
+                        tbc.setTabBarHidden(true, animated: false)
+                        self.didCoordinateHide = true
+                    }
+                }, completion: { [weak self, weak tbc] ctx in
+                    if ctx.isCancelled, let self, self.didCoordinateHide {
+                        if let tbc, tbc.isTabBarHidden {
+                            tbc.setTabBarHidden(false, animated: false)
+                        }
+                        self.didCoordinateHide = false
+                    }
+                }) ?? false
+                if !scheduled, DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
+                    tbc.setTabBarHidden(true, animated: false)
+                    didCoordinateHide = true
+                }
+            }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            applyHidesBottomBar()
+            guard active, !didCoordinateHide,
+                  let pair = DuoTabBarHider.nearestNavStackChild(from: self),
+                  pair.stackVC !== pair.nav.viewControllers.first,
+                  let tbc = pair.nav.tabBarController else { return }
+            coordinatedTBC = tbc
+            coordinatedNav = pair.nav
+            if #available(iOS 18.0, *), DuoTabBarHider.tabBarVisiblyOnScreen(tbc) {
+                tbc.setTabBarHidden(true, animated: false)
+                didCoordinateHide = true
+            }
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            guard didCoordinateHide else { return }
+            let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+            let nav = pair?.nav ?? navigationController ?? coordinatedNav
+            let tbc = nav?.tabBarController ?? coordinatedTBC
+            let popping: Bool = {
+                if let pair {
+                    if pair.stackVC.isMovingFromParent { return true }
+                    if !pair.nav.viewControllers.contains(where: { $0 === pair.stackVC }) { return true }
+                    if pair.nav.viewControllers.count <= 1 { return true }
+                }
+                return isMovingFromParent || parent == nil
+            }()
+            guard popping, let tbc else { return }
+            restoreTabBar(using: tbc, tc: pair?.stackVC.transitionCoordinator ?? nav?.transitionCoordinator)
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            guard didCoordinateHide else { return }
+            let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+            let stillInStack = pair.map { p in p.nav.viewControllers.contains(where: { $0 === p.stackVC }) } ?? false
+            if !stillInStack {
+                restoreTabBarImmediately()
+            }
+        }
+
+        func restoreOnDetach() {
+            guard didCoordinateHide else { return }
+            let pair = DuoTabBarHider.nearestNavStackChild(from: self)
+            if let pair,
+               !pair.stackVC.isMovingFromParent,
+               pair.nav.viewControllers.contains(where: { $0 === pair.stackVC }) {
+                return
+            }
+            let nav = pair?.nav ?? navigationController ?? coordinatedNav
+            let tbc = nav?.tabBarController ?? coordinatedTBC
+            guard let tbc else {
+                didCoordinateHide = false
+                restoreScheduledForCoordinatorID = nil
+                return
+            }
+            let tc = pair?.stackVC.transitionCoordinator ?? nav?.transitionCoordinator
+            if tc == nil, restoreScheduledForCoordinatorID != nil {
+                return
+            }
+            restoreTabBar(using: tbc, tc: tc)
+        }
+
+        private func restoreTabBar(using tbc: UITabBarController, tc: (any UIViewControllerTransitionCoordinator)?) {
+            if #available(iOS 18.0, *) {
+                if let tc {
+                    let cid = ObjectIdentifier(tc)
+                    if restoreScheduledForCoordinatorID == cid { return }
+                    restoreScheduledForCoordinatorID = cid
+                    let scheduled = tc.animate(alongsideTransition: { [weak tbc] _ in
+                        if let tbc, tbc.isTabBarHidden {
+                            tbc.setTabBarHidden(false, animated: false)
+                        }
+                    }, completion: { [weak self, weak tbc] ctx in
+                        if self?.restoreScheduledForCoordinatorID == cid {
+                            self?.restoreScheduledForCoordinatorID = nil
+                        }
+                        if ctx.isCancelled {
+                            if let tbc, !tbc.isTabBarHidden {
+                                tbc.setTabBarHidden(true, animated: false)
+                            }
+                        } else {
+                            self?.didCoordinateHide = false
+                        }
+                    })
+                    if scheduled { return }
+                }
+                if tbc.isTabBarHidden {
+                    tbc.setTabBarHidden(false, animated: false)
+                }
+                didCoordinateHide = false
+                restoreScheduledForCoordinatorID = nil
+            } else {
+                didCoordinateHide = false
+                restoreScheduledForCoordinatorID = nil
+            }
+        }
+
+        private func restoreTabBarImmediately() {
+            if #available(iOS 18.0, *),
+               let tbc = coordinatedTBC ?? navigationController?.tabBarController ?? coordinatedNav?.tabBarController {
+                if tbc.isTabBarHidden {
+                    tbc.setTabBarHidden(false, animated: false)
+                }
+            }
+            didCoordinateHide = false
+            restoreScheduledForCoordinatorID = nil
+        }
+
+        private func applyHidesBottomBar(startingFrom vc: UIViewController? = nil) {
+            guard let pair = DuoTabBarHider.nearestNavStackChild(from: vc ?? self),
+                  pair.stackVC !== pair.nav.viewControllers.first else { return }
+            if pair.stackVC.hidesBottomBarWhenPushed != active {
+                pair.stackVC.hidesBottomBarWhenPushed = active
+            }
+        }
+    }
+}
+
+/// Attached to the Chats root view (and non-Chats Duo tab roots when pushing a composed chat) so
+/// pushing a chat on single-column Duo immediately marks the pushed destination with
+/// `hidesBottomBarWhenPushed = true`, restores the stock tab bar alongside pop transitions if the
+/// fallback hid `UITabBarController.isTabBarHidden`, and (in DEBUG when `-vory-motion-probe` is on)
+/// hooks the navigation controller's push and pop transition coordinators for `DuoMotionProbe`.
+struct DuoChatsRootBarBridge: UIViewControllerRepresentable {
+    var active: Bool
+    /// When set (non-Chats tabs), activates only while a composed chat/group is pushed on `tab`
+    /// so ordinary tab pushes (e.g. Settings rows, Bot detail) keep the stock tab bar visible.
+    var tab: AppModel.AppTab? = nil
+
+    func makeUIViewController(context: Context) -> Controller { Controller(active: active, tab: tab) }
+    func updateUIViewController(_ c: Controller, context: Context) {
+        c.active = active
+        c.appTab = tab
+    }
+
+    final class Controller: UIViewController {
+        var active: Bool
+        var appTab: AppModel.AppTab?
+        private var sawPushedChild = false
+
+        init(active: Bool, tab: AppModel.AppTab? = nil) {
+            self.active = active
+            self.appTab = tab
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func loadView() {
+            let v = UIView()
+            v.isUserInteractionEnabled = false
+            v.isHidden = true
+            view = v
+        }
+
+        private func handlesCurrentPush() -> Bool {
+            guard active else { return false }
+            if let appTab {
+                return DuoState.shared.composedPushByTab[appTab] != nil
+            }
+            return true
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            guard handlesCurrentPush(), let pair = DuoTabBarHider.nearestNavStackChild(from: self) else { return }
+            let nav = pair.nav
+            guard nav.viewControllers.count > 1, let pushed = nav.topViewController, pushed !== pair.stackVC else { return }
+            sawPushedChild = true
+            if !pushed.hidesBottomBarWhenPushed {
+                pushed.hidesBottomBarWhenPushed = true
+            }
+            #if DEBUG
+            if DuoMotionProbe.isOn {
+                DuoMotionProbe.beginTransition(
+                    direction: .push,
+                    nav: nav,
+                    tbc: nav.tabBarController,
+                    window: view.window ?? nav.viewIfLoaded?.window
+                )
+            }
+            #endif
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            guard active || DuoState.shared.isDuo,
+                  let pair = DuoTabBarHider.nearestNavStackChild(from: self) else { return }
+            let nav = pair.nav
+            let returningToRoot = nav.viewControllers.count <= 1 || nav.topViewController === pair.stackVC
+            guard returningToRoot else { return }
+
+            if pair.stackVC.hidesBottomBarWhenPushed {
+                pair.stackVC.hidesBottomBarWhenPushed = false
+            }
+
+            let tc = pair.stackVC.transitionCoordinator ?? nav.transitionCoordinator
+            if #available(iOS 18.0, *), let tbc = nav.tabBarController, tbc.isTabBarHidden {
+                let scheduled = tc?.animate(alongsideTransition: { [weak tbc] _ in
+                    if let tbc, tbc.isTabBarHidden {
+                        tbc.setTabBarHidden(false, animated: false)
+                    }
+                }, completion: { [weak tbc] ctx in
+                    if ctx.isCancelled, let tbc, !tbc.isTabBarHidden {
+                        tbc.setTabBarHidden(true, animated: false)
+                    }
+                }) ?? false
+                if !scheduled, tbc.isTabBarHidden {
+                    tbc.setTabBarHidden(false, animated: false)
+                }
+            }
+
+            guard sawPushedChild else { return }
+            let resetScheduled = tc?.animate(alongsideTransition: nil) { [weak self] ctx in
+                if !ctx.isCancelled {
+                    self?.sawPushedChild = false
+                }
+            } ?? false
+            if !resetScheduled {
+                sawPushedChild = false
+            }
+            #if DEBUG
+            if DuoMotionProbe.isOn {
+                DuoMotionProbe.beginTransition(
+                    direction: .pop,
+                    nav: nav,
+                    tbc: nav.tabBarController,
+                    window: view.window ?? nav.viewIfLoaded?.window
+                )
+            }
+            #endif
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard active || DuoState.shared.isDuo,
+                  let pair = DuoTabBarHider.nearestNavStackChild(from: self) else { return }
+            let nav = pair.nav
+            guard nav.transitionCoordinator == nil,
+                  nav.viewControllers.count <= 1 || nav.topViewController === pair.stackVC else { return }
+            if pair.stackVC.hidesBottomBarWhenPushed {
+                pair.stackVC.hidesBottomBarWhenPushed = false
+            }
+            if #available(iOS 18.0, *), let tbc = nav.tabBarController, tbc.isTabBarHidden {
+                tbc.setTabBarHidden(false, animated: false)
+            }
+            if let appTab, AppModel.shared.tabAtRoot[appTab] != true {
+                AppModel.shared.tabAtRoot[appTab] = true
+            }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            guard let appTab, DuoState.shared.isDuo,
+                  let pair = DuoTabBarHider.nearestNavStackChild(from: self) else { return }
+            let nav = pair.nav
+            if nav.transitionCoordinator == nil, nav.viewControllers.count > 1,
+               AppModel.shared.tabAtRoot[appTab] != false {
+                AppModel.shared.tabAtRoot[appTab] = false
+            }
+        }
     }
 }
 
@@ -886,6 +1596,565 @@ struct DuoChatPrincipalHeader: View {
     struct Readout: UIViewRepresentable {
         func makeUIView(context: Context) -> ReadoutView { ReadoutView() }
         func updateUIView(_ uiView: ReadoutView, context: Context) {}
+    }
+}
+
+/// DEBUG-only transition and keyboard-expansion timing probe (`-vory-motion-probe`).
+/// Records:
+/// 1. For push and pop (Back tap and interactive swipe) on closed Duo: transition `start` and `end`,
+///    plus the first timestamp when destination strip items and (for pop) the stock tab bar are visible.
+///    Exposed on a 1 pt accessibility readout (`debug.motionprobe`).
+/// 2. For reply bar expansion: keyboard notification start/duration/curve alongside the bar's own
+///    expansion animation start/duration/curve and pill/card heights.
+///    Exposed on a 1 pt accessibility readout (`debug.kbexpand`).
+/// Completely excluded from Release builds (`relgrep` verifies zero hits).
+@MainActor enum DuoMotionProbe {
+    nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-motion-probe")
+
+    enum Direction: Sendable {
+        case push
+        case pop
+    }
+
+    struct MotionRecord: Equatable, Sendable {
+        var caseName: String
+        var start: TimeInterval
+        var end: TimeInterval
+        var firstItems: TimeInterval?
+        var firstTabBar: TimeInterval?
+        var tabBarExpected: Bool
+        var cancelled: Bool
+
+        nonisolated var formatted: String {
+            let relEnd = max(0, end - start)
+            let itemsStr = firstItems.map { String(format: "%.3f", max(0, $0 - start)) } ?? "missing"
+            let tabBarStr: String
+            if tabBarExpected {
+                tabBarStr = firstTabBar.map { String(format: "%.3f", max(0, $0 - start)) } ?? "missing"
+            } else {
+                tabBarStr = firstTabBar.map { String(format: "%.3f", max(0, $0 - start)) } ?? "hidden"
+            }
+            return String(
+                format: "%@|start=0.000|end=%.3f|items=%@|tabbar=%@|canceled=%@",
+                caseName,
+                relEnd,
+                itemsStr,
+                tabBarStr,
+                cancelled ? "true" : "false"
+            )
+        }
+    }
+
+    struct PushDetailRecord: Equatable, Sendable {
+        var start: TimeInterval
+        var firstNavItemSet: TimeInterval?
+        var firstBarLayout: TimeInterval?
+
+        nonisolated var formatted: String {
+            let navSetStr = firstNavItemSet.map { String(format: "%.3f", max(0, $0 - start)) } ?? "missing"
+            let barLayoutStr = firstBarLayout.map { String(format: "%.3f", max(0, $0 - start)) } ?? "missing"
+            return "push-detail|navItemSet=\(navSetStr)|barLayout=\(barLayoutStr)"
+        }
+    }
+
+    struct KeyboardExpandRecord: Equatable, Sendable {
+        var seq: Int = 0
+        var kbStart: TimeInterval = 0
+        var kbDuration: TimeInterval = 0
+        var kbCurve: Int = -1
+        var kbHeight: CGFloat = 0
+        var barStart: TimeInterval = 0
+        var barDuration: TimeInterval = 0
+        var barCurve: Int = -1
+        var pillHeight: CGFloat = 0
+        var cardHeight: CGFloat = 0
+
+        nonisolated var deltaMs: Double {
+            abs(barStart - kbStart) * 1000.0
+        }
+
+        nonisolated var formatted: String {
+            guard seq > 0 else { return "none" }
+            return String(
+                format: "seq=%d|kbStart=%.4f|kbDur=%.4f|kbCurve=%d|barStart=%.4f|barDur=%.4f|barCurve=%d|deltaMs=%.2f|pillH=%.1f|cardH=%.1f|kbH=%.1f",
+                seq,
+                kbStart,
+                kbDuration,
+                kbCurve,
+                barStart,
+                barDuration,
+                barCurve,
+                deltaMs,
+                Double(pillHeight),
+                Double(cardHeight),
+                Double(kbHeight)
+            )
+        }
+    }
+
+    @MainActor private final class DisplayLinkProxy: NSObject {
+        weak var owner: TransitionTracker?
+        init(owner: TransitionTracker) { self.owner = owner }
+        @objc func tick(_ link: CADisplayLink) {
+            owner?.sample(now: CACurrentMediaTime())
+        }
+    }
+
+    @MainActor private final class TransitionTracker {
+        let direction: Direction
+        var caseName: String
+        let startTime: TimeInterval
+        var endTime: TimeInterval?
+        var firstItemsTime: TimeInterval?
+        var firstTabBarTime: TimeInterval?
+        var firstNavItemSetTime: TimeInterval?
+        var firstBarLayoutTime: TimeInterval?
+        var cancelled = false
+        weak var window: UIWindow?
+        weak var tbc: UITabBarController?
+        weak var nav: UINavigationController?
+        weak var destinationVC: UIViewController?
+        private var displayLink: CADisplayLink?
+        private let postEndTail: TimeInterval = 1.0
+
+        init(
+            direction: Direction,
+            caseName: String,
+            startTime: TimeInterval,
+            window: UIWindow?,
+            tbc: UITabBarController?,
+            nav: UINavigationController?
+        ) {
+            self.direction = direction
+            self.caseName = caseName
+            self.startTime = startTime
+            self.window = window
+            self.tbc = tbc
+            self.nav = nav
+            if direction == .push, let nav, nav.viewControllers.count > 1 {
+                self.destinationVC = nav.topViewController
+            }
+            let proxy = DisplayLinkProxy(owner: self)
+            let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+            link.add(to: .main, forMode: .common)
+            self.displayLink = link
+        }
+
+        func sample(now: TimeInterval) {
+            guard let window else {
+                stop()
+                return
+            }
+            let scan = StripItemsFinder.scanStrip(in: window)
+            if direction == .push {
+                if destinationVC == nil, let nav, nav.viewControllers.count > 1 {
+                    destinationVC = nav.topViewController
+                }
+                if firstNavItemSetTime == nil,
+                   DuoMotionProbe.destinationTrailingItemsSet(on: nav, destinationVC: destinationVC) {
+                    firstNavItemSetTime = now
+                }
+                if firstBarLayoutTime == nil,
+                   DuoMotionProbe.navigationBarLaidOutTrailing(in: nav?.navigationBar, controls: scan.controls) {
+                    firstBarLayoutTime = now
+                }
+            }
+            if firstItemsTime == nil, DuoMotionProbe.destinationItemsPresent(direction: direction, controls: scan.controls) {
+                firstItemsTime = now
+            }
+            if direction == .pop, firstTabBarTime == nil, DuoMotionProbe.tabBarPresent(in: window, tbc: tbc, controls: scan.controls) {
+                firstTabBarTime = now
+            }
+            publish()
+            if let end = endTime {
+                let doneItems = firstItemsTime != nil
+                let doneTabBar = (direction == .push) || (firstTabBarTime != nil)
+                let doneDetail = (direction != .push) || (firstNavItemSetTime != nil && firstBarLayoutTime != nil)
+                if (doneItems && doneTabBar && doneDetail) || (now - end >= postEndTail) {
+                    stop()
+                }
+            }
+        }
+
+        func finish(cancelled: Bool) {
+            self.cancelled = cancelled
+            let now = CACurrentMediaTime()
+            // Sample synchronously right at transition end before stamping endTime so controls
+            // already present when the transition finishes record `<= end`.
+            if !cancelled {
+                sample(now: now)
+                if direction == .pop {
+                    DuoMotionProbe.recordsByCase.removeValue(forKey: "push")
+                    DuoMotionProbe.pushDetail = nil
+                }
+            }
+            endTime = max(now, startTime)
+            publish()
+            let doneItems = cancelled || firstItemsTime != nil
+            let doneTabBar = cancelled || (direction == .push) || (firstTabBarTime != nil)
+            let doneDetail = cancelled || (direction != .push) || (firstNavItemSetTime != nil && firstBarLayoutTime != nil)
+            if doneItems && doneTabBar && doneDetail {
+                stop()
+            }
+        }
+
+        func publish() {
+            let record = MotionRecord(
+                caseName: caseName,
+                start: startTime,
+                end: endTime ?? CACurrentMediaTime(),
+                firstItems: firstItemsTime,
+                firstTabBar: firstTabBarTime,
+                tabBarExpected: direction == .pop,
+                cancelled: cancelled
+            )
+            DuoMotionProbe.recordsByCase[caseName] = record
+            if direction == .push {
+                DuoMotionProbe.pushDetail = PushDetailRecord(
+                    start: startTime,
+                    firstNavItemSet: firstNavItemSetTime,
+                    firstBarLayout: firstBarLayoutTime
+                )
+            }
+        }
+
+        func stop() {
+            displayLink?.invalidate()
+            displayLink = nil
+            if DuoMotionProbe.activeTracker === self {
+                DuoMotionProbe.activeTracker = nil
+            }
+        }
+    }
+
+    private static var recordsByCase: [String: MotionRecord] = [:]
+    private static var pushDetail: PushDetailRecord?
+    private static var activeTracker: TransitionTracker?
+    private static var trackedCoordinatorID: ObjectIdentifier?
+    private static var keyboardRecord = KeyboardExpandRecord()
+
+    static func reset() {
+        activeTracker?.stop()
+        activeTracker = nil
+        trackedCoordinatorID = nil
+        recordsByCase.removeAll()
+        pushDetail = nil
+        keyboardRecord = KeyboardExpandRecord()
+    }
+
+    static func beginTransition(
+        direction: Direction,
+        nav: UINavigationController?,
+        tbc: UITabBarController?,
+        window: UIWindow?
+    ) {
+        guard isOn else { return }
+        let tc = nav?.transitionCoordinator ?? nav?.topViewController?.transitionCoordinator
+        if let tc {
+            let oid = ObjectIdentifier(tc)
+            if trackedCoordinatorID == oid { return }
+            trackedCoordinatorID = oid
+        }
+        activeTracker?.stop()
+
+        let resolvedWindow = window ?? nav?.viewIfLoaded?.window ?? tbc?.viewIfLoaded?.window
+        let resolvedTBC = tbc ?? nav?.tabBarController ?? resolvedWindow.flatMap { findTabBarController(in: $0) }
+        let interactive = tc?.initiallyInteractive ?? tc?.isInteractive ?? false
+        let caseName: String
+        switch direction {
+        case .push:
+            caseName = "push"
+            pushDetail = nil
+            recordsByCase.removeValue(forKey: "pop-back")
+            recordsByCase.removeValue(forKey: "pop-swipe")
+        case .pop:
+            caseName = interactive ? "pop-swipe" : "pop-back"
+        }
+
+        let start = CACurrentMediaTime()
+        let tracker = TransitionTracker(
+            direction: direction,
+            caseName: caseName,
+            startTime: start,
+            window: resolvedWindow,
+            tbc: resolvedTBC,
+            nav: nav
+        )
+        activeTracker = tracker
+        tracker.sample(now: start)
+
+        if let tc {
+            tc.animate(alongsideTransition: { _ in
+                if direction == .pop, tc.isInteractive || tc.initiallyInteractive, tracker.caseName != "pop-swipe" {
+                    tracker.caseName = "pop-swipe"
+                }
+                tracker.sample(now: CACurrentMediaTime())
+            }, completion: { ctx in
+                if direction == .pop, ctx.initiallyInteractive, tracker.caseName != "pop-swipe" {
+                    tracker.caseName = "pop-swipe"
+                }
+                tracker.finish(cancelled: ctx.isCancelled)
+                if let oid = trackedCoordinatorID, oid == ObjectIdentifier(tc) {
+                    trackedCoordinatorID = nil
+                }
+            })
+        } else {
+            tracker.finish(cancelled: false)
+        }
+    }
+
+    static func recordKeyboardExpand(
+        kbStart: TimeInterval,
+        kbDuration: TimeInterval,
+        kbCurve: Int,
+        kbHeight: CGFloat,
+        barStart: TimeInterval,
+        barDuration: TimeInterval,
+        barCurve: Int
+    ) {
+        guard isOn else { return }
+        keyboardRecord.seq += 1
+        keyboardRecord.kbStart = kbStart
+        keyboardRecord.kbDuration = kbDuration
+        keyboardRecord.kbCurve = kbCurve
+        keyboardRecord.kbHeight = kbHeight
+        keyboardRecord.barStart = barStart
+        keyboardRecord.barDuration = barDuration
+        keyboardRecord.barCurve = barCurve
+    }
+
+    static func recordComposerHeight(_ height: CGFloat, collapsed: Bool) {
+        guard isOn, height > 0 else { return }
+        if collapsed {
+            keyboardRecord.pillHeight = height
+        } else {
+            keyboardRecord.cardHeight = max(keyboardRecord.cardHeight, height)
+        }
+    }
+
+    static func motionReadout() -> String {
+        let order = ["push", "pop-back", "pop-swipe"]
+        var lines: [String] = []
+        for key in order {
+            if let rec = recordsByCase[key] {
+                lines.append(rec.formatted)
+            }
+        }
+        for (key, rec) in recordsByCase where !order.contains(key) {
+            lines.append(rec.formatted)
+        }
+        if let pushDetail {
+            lines.append(pushDetail.formatted)
+        }
+        return lines.isEmpty ? "none" : lines.joined(separator: "\n")
+    }
+
+    static func keyboardReadout() -> String {
+        keyboardRecord.formatted
+    }
+
+    private static func destinationTrailingItemsSet(
+        on nav: UINavigationController?,
+        destinationVC: UIViewController?
+    ) -> Bool {
+        let target: UIViewController?
+        if let destinationVC {
+            target = destinationVC
+        } else if let nav, nav.viewControllers.count > 1 {
+            target = nav.topViewController
+        } else {
+            target = nil
+        }
+        guard let item = target?.navigationItem else { return false }
+        if let right = item.rightBarButtonItems, !right.isEmpty { return true }
+        if item.trailingItemGroups.contains(where: { !$0.barButtonItems.isEmpty }) { return true }
+        if let pinned = item.pinnedTrailingGroup, !pinned.barButtonItems.isEmpty { return true }
+        return false
+    }
+
+    private static func navigationBarLaidOutTrailing(
+        in navBar: UINavigationBar?,
+        controls: [StripItemsFinder.FoundControl]
+    ) -> Bool {
+        if controls.contains(where: { $0.item.id == "chat.more" || $0.item.label == "Chat options" }) {
+            return true
+        }
+        guard let navBar else { return false }
+        return viewTreeHasLaidOutMore(navBar, depth: 0)
+    }
+
+    private static func viewTreeHasLaidOutMore(_ view: UIView, depth: Int) -> Bool {
+        guard depth < 20, !view.isHidden else { return false }
+        let id = (view.accessibilityIdentifier ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = (view.accessibilityLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if (id == "chat.more" || label == "Chat options"),
+           view.bounds.width >= 10, view.bounds.height >= 10 {
+            return true
+        }
+        for sub in view.subviews {
+            if viewTreeHasLaidOutMore(sub, depth: depth + 1) { return true }
+        }
+        return false
+    }
+
+    private static func destinationItemsPresent(direction: Direction, controls: [StripItemsFinder.FoundControl]) -> Bool {
+        let items = controls.map(\.item)
+        switch direction {
+        case .push:
+            let hasBack = items.contains {
+                $0.id == "BackButton" || $0.id == "chat.back" || $0.label == "Back"
+            }
+            let hasMore = items.contains {
+                $0.id == "chat.more" || $0.label == "Chat options"
+            }
+            return hasBack && hasMore
+        case .pop:
+            let hasSearch = items.contains { $0.id == "chats.search" || $0.label == "Search" }
+            let hasBot = items.contains { $0.id == "chats.profile" || $0.label.hasPrefix("Bot:") }
+            let hasCompose = items.contains { $0.id == "chats.new" || $0.label == "New Chat" }
+            return hasSearch && hasBot && hasCompose
+        }
+    }
+
+    private static func tabBarPresent(
+        in window: UIWindow,
+        tbc: UITabBarController?,
+        controls: [StripItemsFinder.FoundControl]
+    ) -> Bool {
+        guard let tbc = tbc ?? findTabBarController(in: window) else { return false }
+        guard DuoTabBarHider.tabBarVisiblyOnScreen(tbc) else { return false }
+        let titles: Set<String> = ["Home", "Chats", "Bots", "Settings", "Files", "Sessions", "Tasks", "Board", "Approvals", "System", "Projects", "Status"]
+        let tabHits = controls.filter { titles.contains($0.item.label) }
+        return tabHits.count >= 2
+    }
+
+    private static func findTabBarController(in window: UIWindow) -> UITabBarController? {
+        guard let root = window.rootViewController else { return nil }
+        var queue: [UIViewController] = [root]
+        var seen = 0
+        while !queue.isEmpty, seen < 64 {
+            seen += 1
+            let vc = queue.removeFirst()
+            if let tbc = vc as? UITabBarController { return tbc }
+            queue.append(contentsOf: vc.children)
+        }
+        return nil
+    }
+
+    /// Attached to `ConversationView` only when `-vory-motion-probe` is enabled so both push and pop
+    /// transitions are hooked directly from the pushed view controller's transition coordinator.
+    struct DestinationObserver: UIViewControllerRepresentable {
+        func makeUIViewController(context: Context) -> Controller { Controller() }
+        func updateUIViewController(_ uiViewController: Controller, context: Context) {}
+
+        final class Controller: UIViewController {
+            override func loadView() {
+                let v = UIView()
+                v.isUserInteractionEnabled = false
+                v.isHidden = true
+                view = v
+            }
+
+            override func viewWillAppear(_ animated: Bool) {
+                super.viewWillAppear(animated)
+                guard let pair = DuoTabBarHider.nearestNavStackChild(from: self) else { return }
+                if pair.nav.viewControllers.count > 1 {
+                    DuoMotionProbe.beginTransition(
+                        direction: .push,
+                        nav: pair.nav,
+                        tbc: pair.nav.tabBarController,
+                        window: view.window ?? pair.nav.viewIfLoaded?.window
+                    )
+                }
+            }
+
+            override func viewWillDisappear(_ animated: Bool) {
+                super.viewWillDisappear(animated)
+                guard let pair = DuoTabBarHider.nearestNavStackChild(from: self) else { return }
+                let popping = pair.stackVC.isMovingFromParent
+                    || !pair.nav.viewControllers.contains(where: { $0 === pair.stackVC })
+                    || pair.nav.viewControllers.count <= 1
+                if popping {
+                    DuoMotionProbe.beginTransition(
+                        direction: .pop,
+                        nav: pair.nav,
+                        tbc: pair.nav.tabBarController,
+                        window: view.window ?? pair.nav.viewIfLoaded?.window
+                    )
+                }
+            }
+        }
+    }
+
+    final class MotionReadoutView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.motionprobe" } set {} }
+        override var accessibilityLabel: String? { get { "Debug motion probe" } set {} }
+        override var accessibilityValue: String? {
+            get { DuoMotionProbe.motionReadout() }
+            set {}
+        }
+    }
+
+    struct MotionReadout: UIViewRepresentable {
+        func makeUIView(context: Context) -> MotionReadoutView { MotionReadoutView() }
+        func updateUIView(_ uiView: MotionReadoutView, context: Context) {}
+    }
+
+    final class KeyboardReadoutView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.kbexpand" } set {} }
+        override var accessibilityLabel: String? { get { "Debug keyboard expand probe" } set {} }
+        override var accessibilityValue: String? {
+            get { DuoMotionProbe.keyboardReadout() }
+            set {}
+        }
+    }
+
+    struct KeyboardReadout: UIViewRepresentable {
+        func makeUIView(context: Context) -> KeyboardReadoutView { KeyboardReadoutView() }
+        func updateUIView(_ uiView: KeyboardReadoutView, context: Context) {}
+    }
+
+    final class TabReadoutView: UIView {
+        var tabRaw: String = ""
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.motionprobe.tab" } set {} }
+        override var accessibilityLabel: String? { get { "Debug selected tab" } set {} }
+        override var accessibilityValue: String? {
+            get { tabRaw }
+            set {}
+        }
+    }
+
+    struct TabReadout: UIViewRepresentable {
+        var tab: AppModel.AppTab
+        func makeUIView(context: Context) -> TabReadoutView {
+            let v = TabReadoutView()
+            v.tabRaw = tab.rawValue
+            return v
+        }
+        func updateUIView(_ uiView: TabReadoutView, context: Context) {
+            uiView.tabRaw = tab.rawValue
+        }
     }
 }
 #endif

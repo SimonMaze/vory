@@ -438,6 +438,25 @@ struct ComposerTextView: UIViewRepresentable {
     /// has a window (a field inserted with the card has none yet), and a field that's already first responder with no
     /// keyboard (back from the background) resigns and becomes it again, without `focused` passing through false.
     var refocus = 0
+    /// Duo only: true while the unified surface is visually collapsed to its one-row pill, keeping
+    /// the text view mounted so tapping the pill calls `becomeFirstResponder()` immediately without
+    /// exposing a duplicate accessibility element. Always false on non-Duo iPhones and the iPad.
+    var hiddenForPill = false
+    /// Duo only: enables pill accessibility hiding and window-move refocus when `focused` is true.
+    /// False on non-Duo iPhones and the iPad so they keep 74's exact behavior.
+    var duoKeyboardSync = false
+
+    /// Accessibility identifier applied to `PasteTextView`. On the Duo (`duoKeyboardSync == true`) while
+    /// the field stays mounted under the collapsed pill (`hiddenForPill == true`), the identifier is
+    /// cleared so the hidden field does not duplicate `composer.pill`. On non-Duo iPhones and the iPad
+    /// (`duoKeyboardSync == false`), `accessibilityID` is always kept as in 74.
+    nonisolated static func effectiveAccessibilityID(
+        duoKeyboardSync: Bool,
+        hiddenForPill: Bool,
+        accessibilityID: String?
+    ) -> String? {
+        duoKeyboardSync && hiddenForPill ? nil : accessibilityID
+    }
 
     static let acceptedTypes: [UTType] = [.image, .movie, .pdf, .audio, .plainText, .text, .fileURL, .data]
 
@@ -457,7 +476,12 @@ struct ComposerTextView: UIViewRepresentable {
         // Return adds a line (the key says return), unless the setting makes it send.
         v.returnKeyType = returnSends ? .send : .default
         v.enablesReturnKeyAutomatically = returnSends
-        v.accessibilityIdentifier = accessibilityID
+        if duoKeyboardSync {
+            v.accessibilityIdentifier = Self.effectiveAccessibilityID(duoKeyboardSync: true, hiddenForPill: hiddenForPill, accessibilityID: accessibilityID)
+            v.accessibilityElementsHidden = hiddenForPill
+        } else {
+            v.accessibilityIdentifier = accessibilityID
+        }
         // What VoiceOver calls the field: its placeholder is a hint, not its name (the audit's "no description").
         v.accessibilityLabel = "Message"
         v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -471,6 +495,11 @@ struct ComposerTextView: UIViewRepresentable {
 
     func updateUIView(_ v: PasteTextView, context: Context) {
         context.coordinator.parent = self
+        if duoKeyboardSync {
+            let targetID = Self.effectiveAccessibilityID(duoKeyboardSync: true, hiddenForPill: hiddenForPill, accessibilityID: accessibilityID)
+            if v.accessibilityIdentifier != targetID { v.accessibilityIdentifier = targetID }
+            if v.accessibilityElementsHidden != hiddenForPill { v.accessibilityElementsHidden = hiddenForPill }
+        }
         // 59: "Dictate" while the bar offers it; the action reads the latest closure through the coordinator.
         if (v.accessibilityCustomActions?.isEmpty == false) != (onDictate != nil) {
             v.accessibilityCustomActions = onDictate == nil ? nil : [
@@ -642,10 +671,30 @@ final class PasteTextView: UITextView {
     let placeholderLabel = UILabel()
     weak var coordinator: ComposerTextView.Coordinator?
 
+    /// Pure rule for `didMoveToWindow()`: on non-Duo iPhones and the iPad (`duoKeyboardSync == false`),
+    /// only an explicit `wantsKeyboard` request (74's rule) brings the keyboard back; on the Duo
+    /// (`duoKeyboardSync == true`), a focused field that is not yet first responder also brings it back.
+    nonisolated static func shouldBringKeyboardOnWindowMove(
+        wantsKeyboard: Bool,
+        duoKeyboardSync: Bool,
+        focused: Bool,
+        isFirstResponder: Bool
+    ) -> Bool {
+        wantsKeyboard || (duoKeyboardSync && focused && !isFirstResponder)
+    }
+
     /// 60: a keyboard request made before the field had a window is met as soon as it has one.
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, let coordinator, coordinator.wantsKeyboard { coordinator.bringKeyboard(self) }
+        if window != nil, let coordinator,
+           Self.shouldBringKeyboardOnWindowMove(
+               wantsKeyboard: coordinator.wantsKeyboard,
+               duoKeyboardSync: coordinator.parent.duoKeyboardSync,
+               focused: coordinator.parent.focused,
+               isFirstResponder: isFirstResponder
+           ) {
+            coordinator.bringKeyboard(self)
+        }
     }
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {

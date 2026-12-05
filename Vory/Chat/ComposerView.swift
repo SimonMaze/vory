@@ -92,6 +92,16 @@ struct ComposerView: View {
     @State private var holding = false
     /// 59: a finger is on the pill's placeholder (its button's pressed state): the pill grows to `pressScale`.
     @State private var pressing = false
+    /// Duo only: whether the keyboard-synced card expansion is open (driven by UIKit's keyboardWillShow/Hide
+    /// notifications with the keyboard's exact duration and curve, plus a short fallback for hardware keyboards).
+    @State private var keyboardExpanded = false
+    /// Duo only: active SwiftUI animation derived from the latest keyboard notification so bar growth matches keyboard motion.
+    @State private var expandAnimation: Animation = .spring(duration: 0.25, bounce: 0)
+    /// Duo only: pending hardware-keyboard fallback task when `focused` toggles without a software keyboard notification.
+    @State private var keyboardFallbackTask: Task<Void, Never>?
+    /// True only on the iPhone Duo (`DuoState.shared.isDuo`, identical to `AppModel.isDuo` without requiring
+    /// `@Environment(AppModel.self)` in onboarding/sheet/preview hosts). Non-Duo iPhones and the iPad keep 74's composer.
+    private var duoReplyBar: Bool { DuoState.shared.isDuo }
     #endif
     /// 60: a request to bring the keyboard back to the field (`ComposerTextView.refocus`), raised on the return from the
     /// background and when a rebuilt chat gets its cursor back. Never raised on the Mac.
@@ -164,7 +174,9 @@ struct ComposerView: View {
     /// need words, so they never open over the pill; the + panel opens above the pill as above the card.
     private var collapsed: Bool {
         #if os(iOS)
-        ReplyBarRules.collapses(.init(chatsOwn: newMessage == nil && !readOnlyBar, focused: focused, textEmpty: text.isEmpty,
+        ReplyBarRules.collapses(.init(chatsOwn: newMessage == nil && !readOnlyBar,
+                                      focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: duoReplyBar, focused: focused, keyboardExpanded: keyboardExpanded),
+                                      textEmpty: text.isEmpty,
                                       staged: !chat.staged.isEmpty, quoted: !quote.isEmpty, editing: chat.editingID != nil,
                                       listOpen: !menuItems.isEmpty || menuLoading || !mentionSuggestions.isEmpty,
                                       longTextOffer: longTextOffer, holdNote: holdNote != nil,
@@ -466,14 +478,25 @@ struct ComposerView: View {
     private var composerStack: some View {
         VStack(spacing: 8) {
             #if os(iOS)
-            Group {
-                // A hold keeps the pill in the tree: its recognizer is on the pill's placeholder, and leaving the tree mid-hold
-                // would lose the release. The latched bar is the mic tapped; the card is the rest.
-                if collapsed || holding { pill }
-                else if dictation.isListening, newMessage == nil, !readOnlyBar { latchedBar }
-                else { card.transition(.opacity) }
+            if duoReplyBar {
+                // Duo only: a hold keeps the unified surface in pill mode (preserving its gesture recognizer);
+                // latched mic dictation uses `latchedBar`; otherwise one persistent surface morphs between pill
+                // and card in lockstep with the keyboard.
+                if dictation.isListening, !holding, newMessage == nil, !readOnlyBar {
+                    latchedBar
+                } else {
+                    composerSurface
+                }
+            } else {
+                Group {
+                    // A hold keeps the pill in the tree: its recognizer is on the pill's placeholder, and leaving the tree mid-hold
+                    // would lose the release. The latched bar is the mic tapped; the card is the rest.
+                    if collapsed || holding { pill }
+                    else if dictation.isListening, newMessage == nil, !readOnlyBar { latchedBar }
+                    else { card.transition(.opacity) }
+                }
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .snappy(duration: 0.12), value: collapsed)
             }
-            .animation(reduceMotion ? .easeInOut(duration: 0.15) : .snappy(duration: 0.12), value: collapsed)
             #else
             // The Mac keeps the card, as before 59.
             card
@@ -577,6 +600,57 @@ struct ComposerView: View {
             ComposerAwayFocus.activated()
             if !chat.isDraft, ComposerAwayFocus.take(for: chat) { focused = true; refocus += 1 }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            guard duoReplyBar, focused else { return }
+            keyboardFallbackTask?.cancel()
+            keyboardFallbackTask = nil
+            let kbStart = CACurrentMediaTime()
+            let spec = ReplyBarKeyboardMotion.parse(userInfo: note.userInfo)
+            let anim = ReplyBarKeyboardMotion.animation(duration: spec.duration, curveRaw: spec.curveRaw, reduceMotion: reduceMotion)
+            expandAnimation = anim
+            if !keyboardExpanded {
+                let barStart = CACurrentMediaTime()
+                #if DEBUG
+                if DuoMotionProbe.isOn, newMessage == nil, !chat.isDraft {
+                    DuoMotionProbe.recordKeyboardExpand(
+                        kbStart: kbStart,
+                        kbDuration: spec.duration,
+                        kbCurve: spec.curveRaw,
+                        kbHeight: spec.endHeight,
+                        barStart: barStart,
+                        barDuration: spec.duration,
+                        barCurve: spec.curveRaw
+                    )
+                }
+                #endif
+                withAnimation(anim) { keyboardExpanded = true }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            guard duoReplyBar else { return }
+            keyboardFallbackTask?.cancel()
+            keyboardFallbackTask = nil
+            let spec = ReplyBarKeyboardMotion.parse(userInfo: note.userInfo)
+            let anim = ReplyBarKeyboardMotion.animation(duration: spec.duration, curveRaw: spec.curveRaw, reduceMotion: reduceMotion)
+            expandAnimation = anim
+            if keyboardExpanded {
+                withAnimation(anim) { keyboardExpanded = false }
+            }
+        }
+        .onChange(of: focused) { _, isFocused in
+            guard duoReplyBar else { return }
+            keyboardFallbackTask?.cancel()
+            keyboardFallbackTask = nil
+            let delayMs = isFocused ? 120 : (windowGeometry.keyboardOverlap <= 0 ? 0 : 180)
+            let anim = ReplyBarKeyboardMotion.fallbackAnimation(reduceMotion: reduceMotion)
+            keyboardFallbackTask = Task { @MainActor in
+                if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
+                guard !Task.isCancelled else { return }
+                guard focused == isFocused, keyboardExpanded != isFocused else { return }
+                expandAnimation = anim
+                withAnimation(anim) { keyboardExpanded = isFocused }
+            }
+        }
         #endif
         #if os(macOS)
         // A new chat on the Mac (⌘N, the list's button, an intent) opens with the cursor in
@@ -598,9 +672,25 @@ struct ComposerView: View {
         .sheet(isPresented: $showHistory) { HistorySheet(history: chat.composerHistory) { text = $0 }.sheetFrame().withAppModel().modelConfirmationCover() }
     }
 
-    /// The field itself (its own view: the body's one expression grew past what the compiler
-    /// types in reasonable time).
-    private var textField: some View {
+    /// Underlying platform text view; on the Duo keeps the field mounted while collapsed so tapping the pill
+    /// triggers `becomeFirstResponder()` immediately without waiting for a view swap.
+    @ViewBuilder private var textFieldControl: some View {
+        #if os(iOS)
+        ComposerTextView(text: $text, placeholder: newMessage?.placeholder ?? "Type / for commands", focused: $focused, maxLines: visibleLines,
+                         accessibilityID: newMessage != nil ? "newchat.text" : "composer.text",
+                         onSend: { Task { await send() } },
+                         onPasteData: { data, name, type in stagePasted(data, name: name, type: type) },
+                         onArrow: { moveSelection($0) || recallHistory($0) },
+                         onReturn: { takeOnReturn() },
+                         returnSends: returnSends,
+                         menuOpen: !menuItems.isEmpty || menuLoading,
+                         onTab: { completeOnTab() },
+                         onEscape: { dismissMenu() },
+                         onDictate: newMessage == nil && !readOnlyBar ? { dictation.start() } : nil,
+                         refocus: refocus,
+                         hiddenForPill: duoReplyBar && (collapsed || holding),
+                         duoKeyboardSync: duoReplyBar)
+        #else
         ComposerTextView(text: $text, placeholder: newMessage?.placeholder ?? "Type / for commands", focused: $focused, maxLines: visibleLines,
                          accessibilityID: newMessage != nil ? "newchat.text" : "composer.text",
                          onSend: { Task { await send() } },
@@ -613,6 +703,13 @@ struct ComposerView: View {
                          onEscape: { dismissMenu() },
                          onDictate: newMessage == nil && !readOnlyBar ? { dictation.start() } : nil,
                          refocus: refocus)
+        #endif
+    }
+
+    /// The field itself (its own view: the body's one expression grew past what the compiler
+    /// types in reasonable time).
+    private var textField: some View {
+        textFieldControl
             .padding(.horizontal, 4).padding(.top, 2)
             .frame(minHeight: 30)
             .task(id: chat.profile) { if !group { catalog = await chat.commandsCatalog() } }
@@ -729,11 +826,101 @@ struct ComposerView: View {
     }
 
     #if os(iOS)
+    /// Duo-only: unified composer surface that keeps `ComposerTextView` mounted at one structural slot across
+    /// both pill and card states so tapping the pill immediately triggers `becomeFirstResponder()` while
+    /// visual expansion waits for UIKit's keyboard animation and runs with its exact duration and curve.
+    private var composerSurface: some View {
+        let isPill = collapsed || holding
+        let showTextField = !isPill && !dictation.isListening
+        return VStack(alignment: .leading, spacing: isPill ? 0 : 6) {
+            if !isPill {
+                if !chat.staged.isEmpty { thumbnails }
+                if chat.editingID != nil { editStrip }
+                if !quote.isEmpty { quoteStrip }
+                if let holdNote {
+                    Text(holdNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 6)
+                        .accessibilityIdentifier("composer.holdNote")
+                        .transition(.opacity)
+                }
+                if !mentionSuggestions.isEmpty {
+                    mentionList
+                    Divider()
+                }
+                if longTextOffer {
+                    HStack(spacing: 10) {
+                        Image(systemName: "doc.text").foregroundStyle(.secondary)
+                        Text("That's a lot of text.").font(.subheadline)
+                        Spacer(minLength: 0)
+                        Button("Keep") { withAnimation(.snappy) { longTextOffer = false } }.font(.subheadline)
+                        Button("Attach as file") { attachTextAsFile() }.font(.subheadline.weight(.semibold)).buttonStyle(.glassProminent)
+                    }
+                    .padding(.horizontal, 6).padding(.vertical, 4)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                if dictation.isListening {
+                    DictationWaveform(dictation: dictation)
+                        .padding(.horizontal, 6).padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
+                }
+            }
+            textField
+                .disabled(newMessage?.enabled == false)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("composerStack")) } action: {
+                    if !isPill { fieldFrame = $0 }
+                }
+                .frame(height: showTextField ? nil : 0, alignment: .top)
+                .clipped()
+                .opacity(showTextField ? 1 : 0)
+                .allowsHitTesting(showTextField)
+                .accessibilityHidden(!showTextField)
+            if isPill {
+                pillRow
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    if !group {
+                        attachMenu.layoutPriority(1).disabled(newMessage?.enabled == false)
+                            .modifier(BarMatch(id: "attach", space: barSpace, on: !reduceMotion))
+                        modelChip
+                    }
+                    Spacer(minLength: 0)
+                    contextRing
+                    trailingControl.layoutPriority(1)
+                }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            }
+        }
+        .padding(.horizontal, isPill ? 7 : 10)
+        .padding(.top, isPill ? 3 : 10)
+        .padding(.bottom, isPill ? 3 : 8)
+        .glassEffect(.regular.tint(dropTargeted ? Color.vory.opacity(0.35) : nil), in: .rect(cornerRadius: isPill ? 26 : 22))
+        .glassEffectID("dock", in: namespace)
+        .scaleEffect(isPill && !reduceMotion && (pressing || holding) ? ReplyBarRules.pressScale : 1)
+        .animation(.snappy(duration: 0.1), value: pressing || holding)
+        .animation(expandAnimation, value: isPill)
+        #if DEBUG
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            if DuoMotionProbe.isOn, newMessage == nil, !chat.isDraft {
+                DuoMotionProbe.recordComposerHeight(h, collapsed: isPill)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isPill, Self.pillFitOn {
+                Color.clear.frame(width: 1, height: 1).accessibilityElement().accessibilityIdentifier("debug.pillFit")
+                    .accessibilityValue("\(pillFitWidth <= pillFitRoom ? "fits" : "truncates") w=\(Int(pillFitWidth.rounded(.up))) room=\(Int(pillFitRoom.rounded(.down)))")
+            }
+        }
+        #endif
+    }
+
     /// 59: the bar at rest, one row: +, the placeholder (a tap focuses the field, a hold dictates), the mic, and voice
     /// mode (the reply's stop while one runs). The same glass as the card, by the same id, so the dock morphs between
     /// them. While a hold dictates, the row fades and the hold row is drawn over it in the same glass, so the finger, the
     /// placeholder and its recognizer stay where they were.
-    private var pill: some View {
+    private var pillRow: some View {
         ZStack {
             HStack(alignment: .center, spacing: 8) {
                 attachMenu.layoutPriority(1)
@@ -754,6 +941,10 @@ struct ComposerView: View {
             .accessibilityHidden(holding)
             if holding { holdBar }
         }
+    }
+
+    private var pill: some View {
+        pillRow
         .padding(.horizontal, 7).padding(.vertical, 3)
         .glassEffect(.regular, in: .capsule)
         .glassEffectID("dock", in: namespace)

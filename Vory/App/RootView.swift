@@ -108,6 +108,14 @@ struct RootView: View {
             if LiveActivityCountProbe.isOn { LiveActivityCountProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
             // `-vory-pop-probe`: interactive-pop state of the navigation controller holding the open chat, for UI tests.
             if PopProbe.isOn { PopProbe.Readout().frame(width: 1, height: 1).allowsHitTesting(false) }
+            // `-vory-motion-probe`: push/pop transition and reply-bar/keyboard timing readouts, for UI tests.
+            if DuoMotionProbe.isOn {
+                DuoMotionProbe.MotionReadout().frame(width: 1, height: 1).allowsHitTesting(false)
+                DuoMotionProbe.KeyboardReadout().frame(width: 1, height: 1).allowsHitTesting(false)
+                if DuoState.shared.composeSheet == nil {
+                    DuoMotionProbe.TabReadout(tab: model.selectedTab).frame(width: 1, height: 1).allowsHitTesting(false)
+                }
+            }
         }
         #endif
         #if DEBUG
@@ -377,14 +385,23 @@ struct MainTabView: View {
             // The selected tab was removed from the layout: fall back to Chats instead of a blank pane.
             if !now.contains(model.selectedTab) { model.selectedTab = .chats }
         }
+        // Stock New Message sheet presented over whichever tab is active without ever changing `selectedTab`.
+        // Pushing the started chat waits until `onDismiss` (after sheet dismissal finishes) so transitions never overlap.
+        .sheet(item: Bindable(DuoState.shared).composeSheet, onDismiss: {
+            DispatchQueue.main.async {
+                model.consumePendingComposePush()
+            }
+        }) { request in
+            DuoComposeSheetHost(request: request).withAppModel()
+        }
     }
 
-    /// The compose circle: a chat with the bot whose page is in front, otherwise a new chat on Chats.
-    private func compose() { model.duoStartNewChat() }
-    private func composeFull() { model.duoStartNewChatSheet() }
-    /// The mic circle: a fresh chat with the bot named under it, else the bot whose page is in
-    /// front, else the selected one, straight into voice mode (#237).
-    private func voiceChat(_ profile: String?) { model.duoStartVoiceChat(profile) }
+    /// The non-Duo compose circle: quick chat with the front/current bot on Chats; long-press / options sheet
+    /// opens New Message as a stock sheet over the current tab without switching tabs.
+    private func compose() { model.nonDuoStartNewChat() }
+    private func composeFull() { model.presentComposeSheet(mode: .options, initialProfile: nil) }
+    /// The non-Duo mic circle: a fresh chat with the bot named under it, else the front/selected bot, straight into voice mode (#237).
+    private func voiceChat(_ profile: String?) { model.nonDuoStartVoiceChat(profile) }
 
     @ViewBuilder private func content(for tab: AppModel.AppTab) -> some View {
         switch tab {
@@ -394,14 +411,14 @@ struct MainTabView: View {
         case .bots: BotsView()
         case .files: FilesView()
         case .settings: SettingsView()
-        case .sessions: NavigationStack { SessionsView().navigationTitle("Sessions").tabRoot(.sessions) }
-        case .cron: NavigationStack { CronView().navigationTitle("Scheduled Tasks").tabRoot(.cron) }
-        case .kanban: NavigationStack { KanbanView().tabRoot(.kanban) }
-        case .approvals: NavigationStack { ApprovalsView().navigationTitle("Approvals").tabRoot(.approvals) }
-        case .system: NavigationStack { SystemView().navigationTitle("System").tabRoot(.system) }
-        case .dashboard: NavigationStack { DashboardView().tabRoot(.dashboard) }
-        case .projects: NavigationStack { ProjectsView().tabRoot(.projects) }
-        case .status: NavigationStack { StatusView().tabRoot(.status) }
+        case .sessions: DuoTabNavigationStack(tab: .sessions) { SessionsView().navigationTitle("Sessions").tabRoot(.sessions) }
+        case .cron: DuoTabNavigationStack(tab: .cron) { CronView().navigationTitle("Scheduled Tasks").tabRoot(.cron) }
+        case .kanban: DuoTabNavigationStack(tab: .kanban) { KanbanView().tabRoot(.kanban) }
+        case .approvals: DuoTabNavigationStack(tab: .approvals) { ApprovalsView().navigationTitle("Approvals").tabRoot(.approvals) }
+        case .system: DuoTabNavigationStack(tab: .system) { SystemView().navigationTitle("System").tabRoot(.system) }
+        case .dashboard: DuoTabNavigationStack(tab: .dashboard) { DashboardView().tabRoot(.dashboard) }
+        case .projects: DuoTabNavigationStack(tab: .projects) { ProjectsView().tabRoot(.projects) }
+        case .status: DuoTabNavigationStack(tab: .status) { StatusView().tabRoot(.status) }
         }
     }
 }
@@ -1058,7 +1075,12 @@ enum StripItemsFinder {
                 addRoot(tbc.viewIfLoaded)
                 if let hostView = tbc.viewIfLoaded?.superview, hostView !== window {
                     for sibling in hostView.subviews where sibling !== tbc.viewIfLoaded {
-                        if sibling is StripItemsReadoutView || sibling is DuoStripImageProbe.ReadoutView { continue }
+                        if sibling is StripItemsReadoutView
+                            || sibling is DuoStripImageProbe.ReadoutView
+                            || sibling is PopProbe.ReadoutView
+                            || sibling is DuoMotionProbe.MotionReadoutView
+                            || sibling is DuoMotionProbe.KeyboardReadoutView
+                            || sibling is DuoMotionProbe.TabReadoutView { continue }
                         addRoot(sibling)
                     }
                 }
@@ -1107,7 +1129,12 @@ enum StripItemsFinder {
         // Separate vertical-bar / overlay containers directly in the window (outside front.view).
         let frontView = front.viewIfLoaded
         for sub in window.subviews where sub !== frontView {
-            if sub is StripItemsReadoutView || sub is DuoStripImageProbe.ReadoutView { continue }
+            if sub is StripItemsReadoutView
+                || sub is DuoStripImageProbe.ReadoutView
+                || sub is PopProbe.ReadoutView
+                || sub is DuoMotionProbe.MotionReadoutView
+                || sub is DuoMotionProbe.KeyboardReadoutView
+                || sub is DuoMotionProbe.TabReadoutView { continue }
             addRoot(sub)
         }
 
@@ -1401,6 +1428,9 @@ enum StripItemsFinder {
                   !(view is StripItemsReadoutView),
                   !(view is DuoStripImageProbe.ReadoutView),
                   !(view is PopProbe.ReadoutView),
+                  !(view is DuoMotionProbe.MotionReadoutView),
+                  !(view is DuoMotionProbe.KeyboardReadoutView),
+                  !(view is DuoMotionProbe.TabReadoutView),
                   visitedObjects.insert(oid).inserted else { return 0 }
 
             viewsWalked += 1

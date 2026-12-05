@@ -216,7 +216,7 @@ struct ChatListView: View {
         }
     }
 
-    private var content: some View {
+    private var listWithChrome: some View {
             Group {
                 if let runtime {
                     list(runtime)
@@ -260,24 +260,7 @@ struct ChatListView: View {
             .pageHeading(selecting ? (selection.isEmpty ? "Select Chats" : "\(selection.count) Selected") : "Chats", on: !MorphTopBar.active(model))
             #endif
             #if os(iOS)
-            // The morph prototype draws the list's controls over the page (MorphTopBar): the bar
-            // stays, empty (its title removed, its items below skipped), so the rows keep the
-            // bar's room and the search drawer. Hiding the bar here made the pushed chat's own
-            // hidden bar come back (the system title and back button drew over the prototype).
-            .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
-            // Out of the accessibility tree while another tab is up (#326; TabRoot does the
-            // same for the other roots, inside their stacks where the flag is honoured).
-            .accessibilityHidden(model.selectedTab != .chats)
-            // An empty bar collapses (the Duo's search drawer rode up under the capsules): an
-            // invisible item keeps it at its height under the prototype.
-            .toolbar { if MorphTopBar.active(model) { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
-            // Registers the Chats stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
-            .background(TopBarRoomProbe(tab: .chats, room: 0).frame(width: 0, height: 0))
-            .onChange(of: model.focusSearchRequest, initial: true) { _, r in
-                guard r != nil else { return }
-                model.focusSearchRequest = nil
-                searchPresented = true
-            }
+            .modifier(ChatsIOSBarChrome(inSplitColumn: detailPath != nil, searchPresented: $searchPresented))
             #endif
             .background(InteractivePopEnabler())
             // The stack's path is watched by whoever owns it (ChatsSplitPage for the model's
@@ -293,83 +276,13 @@ struct ChatListView: View {
             .onChange(of: model.popToRoot[.chats]) { _, _ in path.wrappedValue = NavigationPath() }
             // A tap on the Chats tab while it is selected also brings the list back to the top.
             .onChange(of: model.tabReselected[.chats]) { _, _ in scrollToTop += 1 }
-            .toolbar {
-                if selecting {
-                    // Select mode outlives a page switch now that the Mac keeps this page mounted;
-                    // its Done and actions stand in the bar only while the page is on show. Under
-                    // the morph bar they are the bar's own (`AppModel.chatsSelect`): here they sat
-                    // under its capsules, out of reach (#408).
-                    if pageShown, !MorphTopBar.active(model) {
-                    ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
-                    ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
-                    }
-                } else {
-                #if os(macOS)
-                // Only while the Chats page is the one on show: the Mac keeps this page mounted
-                // behind the other pages, and its items must not stand in their toolbar.
-                if pageShown {
-                ToolbarItem(placement: .topBarLeading) { profileMenu }
-                // Two buttons, the same size, that fit over the list at its narrowest: a button
-                // each for refresh, new bot, sort and filters ran past the column's edge and sat
-                // over the chat beside it, and moved about as the window was resized.
-                ToolbarItem(placement: .primaryAction) { viewMenu }
-                ToolbarItem(placement: .primaryAction) { voiceMenu }
-                ToolbarItem(placement: .primaryAction) { composeMenu }
-                }
-                #else
-                if model.isDuo {
-                    // iPhone Duo (CODE-STOCKTABS):
-                    // - Vertical strip (top to bottom): Search (pinnedTrailing), Bot (leading), Compose (trailing, verticalPreferred),
-                    //   then Apple's stock TabView at the foot.
-                    // - Chats horizontal top right: Filter (trailing, horizontalOnly), where Search was in the probe.
-                    if #available(iOS 27.1, *), model.tabBarVertical, detailPath == nil {
-                        ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
-                            DuoSearchToolbarButton { searchPresented = true }
-                        }
-                        .axisBehavior(.verticalPreferred)
-                    }
-                    ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
-                        DuoProfileMenuButton()
-                    }
-                    .duoAxisVerticalPreferred(model.tabBarVertical && detailPath == nil)
-                    ToolbarItem(id: DuoStripItemID.chatsFilter, placement: .topBarTrailing) {
-                        Menu { viewSortRow; viewFilterRow } label: {
-                            Label(filtering ? "Filters (on)" : "Filter",
-                                  systemImage: filtering || prefs.sortKey != "recent"
-                                      ? "line.3.horizontal.decrease.circle.fill"
-                                      : "line.3.horizontal.decrease.circle")
-                        }
-                        .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
-                        .accessibilityLabel(filtering ? "Filters (on)" : "Filter")
-                        .accessibilityIdentifier("chats.view")
-                    }
-                    .duoAxisHorizontalOnly(true)
-                    if detailPath == nil {
-                        ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
-                            DuoComposeToolbarButton()
-                        }
-                        .duoAxisVerticalPreferred(model.tabBarVertical)
-                    }
-                } else {
-                    ToolbarItem(placement: .topBarLeading) { if !MorphTopBar.active(model) { profileMenu } }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        if !MorphTopBar.active(model) {
-                        if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
-                        if model.wideLayout {
-                            Menu { viewSortRow; viewFilterRow } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
-                                .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
-                                .accessibilityLabel("View")
-                                .accessibilityIdentifier("chats.view")
-                        } else {
-                            sortMenu
-                            filterMenu
-                        }
-                        }
-                    }
-                }
-                #endif
-                }
-            }
+            .toolbar { chatsToolbar() }
+    }
+
+    /// The list's compose/action handlers and sheets, split out of `content` so Swift's type
+    /// checker evaluates each modifier chain independently on both iOS and macOS.
+    private var listWithSheets: some View {
+        listWithChrome
             // Compose: one tap is a fresh chat with the current bot, straight in (a tester:
             // "I shouldn't have to name it or choose appearance"); a long press is the
             // Messages-style sheet (To: bots, project, first message, files).
@@ -423,6 +336,10 @@ struct ChatListView: View {
                 }
             }
             .onChange(of: searchText) { _, q in Task { await search(q) } }
+    }
+
+    private var content: some View {
+        listWithSheets
             #if os(macOS)
             .refreshable { await refresh() }
             // Chat › Refresh Chats (⌘R).
@@ -480,6 +397,130 @@ struct ChatListView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This removes the session and its transcript from the gateway.") }
     }
+
+    /// The list's navigation bar items, kept in their own builder so `ChatListView.content` stays
+    /// well within Swift's type-checker budget on both iOS and macOS.
+    @MainActor @ToolbarContentBuilder
+    private func chatsToolbar() -> some ToolbarContent {
+        if selecting {
+            // Select mode outlives a page switch now that the Mac keeps this page mounted;
+            // its Done and actions stand in the bar only while the page is on show. Under
+            // the morph bar they are the bar's own (`AppModel.chatsSelect`): here they sat
+            // under its capsules, out of reach (#408).
+            #if os(iOS)
+            if pageShown, !MorphTopBar.active(model) {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+            } else if MorphTopBar.active(model) {
+                ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) }
+            }
+            #else
+            if pageShown, !MorphTopBar.active(model) {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+            }
+            #endif
+        } else {
+            #if os(macOS)
+            // Only while the Chats page is the one on show: the Mac keeps this page mounted
+            // behind the other pages, and its items must not stand in their toolbar.
+            if pageShown {
+                ToolbarItem(placement: .topBarLeading) { profileMenu }
+                // Two buttons, the same size, that fit over the list at its narrowest: a button
+                // each for refresh, new bot, sort and filters ran past the column's edge and sat
+                // over the chat beside it, and moved about as the window was resized.
+                ToolbarItem(placement: .primaryAction) { viewMenu }
+                ToolbarItem(placement: .primaryAction) { voiceMenu }
+                ToolbarItem(placement: .primaryAction) { composeMenu }
+            }
+            #else
+            if model.isDuo {
+                // iPhone Duo (CODE-STOCKTABS):
+                // - Vertical strip (top to bottom): Search (pinnedTrailing), Bot (leading), Compose (trailing, verticalPreferred),
+                //   then Apple's stock TabView at the foot.
+                // - Chats horizontal top right: Filter (trailing, horizontalOnly), where Search was in the probe.
+                if #available(iOS 27.1, *), model.tabBarVertical, detailPath == nil {
+                    ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
+                        DuoSearchToolbarButton { searchPresented = true }
+                    }
+                    .axisBehavior(.verticalPreferred)
+                }
+                ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
+                    DuoProfileMenuButton()
+                }
+                .duoAxisVerticalPreferred(model.tabBarVertical && detailPath == nil)
+                ToolbarItem(id: DuoStripItemID.chatsFilter, placement: .topBarTrailing) {
+                    Menu { viewSortRow; viewFilterRow } label: {
+                        Label(filtering ? "Filters (on)" : "Filter",
+                              systemImage: filtering || prefs.sortKey != "recent"
+                                  ? "line.3.horizontal.decrease.circle.fill"
+                                  : "line.3.horizontal.decrease.circle")
+                    }
+                    .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                    .accessibilityLabel(filtering ? "Filters (on)" : "Filter")
+                    .accessibilityIdentifier("chats.view")
+                }
+                .duoAxisHorizontalOnly(true)
+                if detailPath == nil {
+                    ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                        DuoComposeToolbarButton()
+                    }
+                    .duoAxisVerticalPreferred(model.tabBarVertical)
+                }
+            } else if MorphTopBar.active(model) {
+                // An empty bar collapses (the Duo's search drawer rode up under the capsules): an
+                // invisible item keeps it at its height under the prototype.
+                ToolbarItem(placement: .principal) {
+                    Color.clear.frame(width: 1, height: 44).accessibilityHidden(true)
+                }
+            } else {
+                ToolbarItem(placement: .topBarLeading) { profileMenu }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
+                    if model.wideLayout {
+                        Menu { viewSortRow; viewFilterRow } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                            .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                            .accessibilityLabel("View")
+                            .accessibilityIdentifier("chats.view")
+                    } else {
+                        sortMenu
+                        filterMenu
+                    }
+                }
+            }
+            #endif
+        }
+    }
+
+    #if os(iOS)
+    /// iOS root bar chrome for `ChatListView`, kept in its own modifier so `ChatListView.content`
+    /// stays well within Swift's type-checker budget.
+    private struct ChatsIOSBarChrome: ViewModifier {
+        @Environment(AppModel.self) private var model
+        var inSplitColumn: Bool
+        @Binding var searchPresented: Bool
+
+        func body(content: Content) -> some View {
+            content
+                // The morph prototype draws the list's controls over the page (MorphTopBar): the bar
+                // stays, empty (its title removed, its items below skipped), so the rows keep the
+                // bar's room and the search drawer. Hiding the bar here made the pushed chat's own
+                // hidden bar come back (the system title and back button drew over the prototype).
+                .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
+                // Out of the accessibility tree while another tab is up (#326; TabRoot does the
+                // same for the other roots, inside their stacks where the flag is honoured).
+                .accessibilityHidden(model.selectedTab != .chats)
+                // Registers the Chats stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
+                .background(TopBarRoomProbe(tab: .chats, room: 0).frame(width: 0, height: 0))
+                .onChange(of: model.focusSearchRequest, initial: true) { _, r in
+                    guard r != nil else { return }
+                    model.focusSearchRequest = nil
+                    searchPresented = true
+                }
+                .background(DuoChatsRootBarBridge(active: model.isDuo && !inSplitColumn && !model.wideLayout))
+        }
+    }
+    #endif
 
     /// The compose circle's tap: a fresh chat with the current bot, in the project the list is
     /// narrowed to, with nothing to fill in first.

@@ -137,11 +137,11 @@ extension View {
 
     /// Pull to refresh on the phone (Vory's own, the wheel beside the title: `PullRefresh`); a
     /// Refresh button in the toolbar (⌘R) on the Mac.
-    @ViewBuilder func reloadable(_ action: @escaping @MainActor () async -> Void) -> some View {
+    @ViewBuilder func reloadable(ownWheel: Bool = true, _ action: @escaping @MainActor () async -> Void) -> some View {
         #if os(macOS)
         modifier(MacReloadable(action: action))
         #else
-        pullRefresh(ownWheel: true, action)
+        pullRefresh(ownWheel: ownWheel, action)
         #endif
     }
 }

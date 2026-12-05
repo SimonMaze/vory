@@ -62,7 +62,7 @@ struct SettingsView: View {
     @ScaledMetric(relativeTo: .body) private var pickerFace: CGFloat = 24
 
     var body: some View {
-        NavigationStack {
+        DuoTabNavigationStack(tab: .settings) {
             SettingsList {
                 // A gateway of the person's own only (#494): dismissed in the demo, it never showed for theirs.
                 if search.isEmpty, !setupCardDone, model.runtime.map({ !$0.isEphemeral }) == true, model.push.registeredAt == nil {

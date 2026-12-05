@@ -516,7 +516,7 @@ import UIKit
                 ))
                 #expect(
                     abs(deltaFrac) <= 0.03,
-                    "\(lookName) tab '\(m.tab.rawValue)' (\(m.symbolName), \(m.pointSize)pt) mean=\(String(format: "%.2f", m.meanPt))pt is \(String(format: "%+.2f%%", deltaPct)) from 12-tab median \(String(format: "%.2f", median))pt (must be within ±3.0%)"
+                    "\(lookName) tab '\(m.tab.rawValue)' (\(m.symbolName), \(m.pointSize)pt) mean=\(String(format: "%.2f", m.meanPt))pt is \(String(format: "%+.2f%%", deltaPct)) from 12-tab median \(String(format: "%.2f", median))pt (must be within +/-3.0%)"
                 )
             }
         }
@@ -816,5 +816,247 @@ import UIKit
         #expect(phoneRoot.navigationItem.backButtonTitle == nil)
         #expect(phoneRoot.navigationItem.backButtonDisplayMode == .default)
     }
+
+    @MainActor
+    @Test func duoComposeSheetNeverChangesSelectedTabOnAnyTab() throws {
+        let prevSheet = DuoState.shared.composeSheet
+        let prevPending = DuoState.shared.pendingComposePush
+        let prevPushes = DuoState.shared.composedPushByTab
+        defer {
+            DuoState.shared.composeSheet = prevSheet
+            DuoState.shared.pendingComposePush = prevPending
+            DuoState.shared.composedPushByTab = prevPushes
+        }
+
+        #expect(DuoComposeSheetBehavior.afterFirstMessage == .closeAndPushOnCurrentTab)
+
+        let model = AppModel()
+        model.composeProfile = "gizmo"
+
+        for tab in [AppModel.AppTab.dashboard, .chats, .bots, .settings] {
+            model.selectedTab = tab
+            model.composeReturnTab = nil
+            model.chatPath = NavigationPath()
+            DuoState.shared.composeSheet = nil
+            DuoState.shared.pendingComposePush = nil
+            DuoState.shared.composedPushByTab = [:]
+
+            // Opening Compose (tap, options, voice) keeps selectedTab unchanged and captures sourceTab.
+            model.duoStartNewChat()
+            #expect(model.selectedTab == tab)
+            #expect(model.composeReturnTab == nil)
+            let quickReq = try #require(DuoState.shared.composeSheet)
+            #expect(quickReq.mode == .quick)
+            #expect(quickReq.sourceTab == tab)
+            if tab == .bots {
+                #expect(quickReq.initialProfile == "gizmo")
+            }
+
+            // Canceling without sending consumes nothing and pushes nothing.
+            DuoState.shared.composeSheet = nil
+            model.consumePendingComposePush()
+            #expect(model.selectedTab == tab)
+            #expect(DuoState.shared.composedPushByTab.isEmpty)
+            #expect(model.chatPath.isEmpty)
+
+            model.duoStartNewChatSheet()
+            #expect(model.selectedTab == tab)
+            #expect(model.composeReturnTab == nil)
+            let optReq = try #require(DuoState.shared.composeSheet)
+            #expect(optReq.mode == .options)
+            #expect(optReq.initialProfile == nil)
+            #expect(optReq.sourceTab == tab)
+
+            DuoState.shared.composeSheet = nil
+            model.duoStartVoiceChat("atlas")
+            #expect(model.selectedTab == tab)
+            #expect(model.composeReturnTab == nil)
+            let voiceReq = try #require(DuoState.shared.composeSheet)
+            #expect(voiceReq.mode == .voice)
+            #expect(voiceReq.initialProfile == "atlas")
+            #expect(voiceReq.sourceTab == tab)
+
+            // Sending stages the push until sheet dismissal completes (no overlapping push).
+            model.stageComposedStart(
+                .chat(profile: "atlas", text: "Hello from \(tab.rawValue)", attachments: [], cwd: nil, voice: false, model: nil, reasoning: nil),
+                on: tab
+            )
+            #expect(DuoState.shared.pendingComposePush?.tab == tab)
+            #expect(DuoState.shared.composedPushByTab[tab] == nil)
+            #expect(model.chatPath.isEmpty)
+
+            // After dismissal finishes, the chat pushes onto the originating tab without changing selectedTab.
+            model.consumePendingComposePush()
+            #expect(DuoState.shared.pendingComposePush == nil)
+            #expect(model.selectedTab == tab)
+            if tab == .chats {
+                #expect(model.chatPath.count == 1)
+                #expect(DuoState.shared.composedPushByTab[.chats] == nil)
+            } else {
+                #expect(model.chatPath.isEmpty)
+                let pushed = try #require(DuoState.shared.composedPushByTab[tab])
+                guard case .chat(let route) = pushed else {
+                    Issue.record("Expected chat route pushed on \(tab.rawValue)")
+                    return
+                }
+                #expect(route.profile == "atlas")
+                #expect(route.initialText == "Hello from \(tab.rawValue)")
+                #expect(!route.startVoice)
+                #expect(route.token != nil)
+
+                // Voice mode from Compose follows the same push rule once started, with a distinct token.
+                let firstToken = route.token
+                model.stageComposedStart(
+                    .chat(profile: "atlas", text: "", attachments: [], cwd: nil, voice: true, model: nil, reasoning: nil),
+                    on: tab
+                )
+                model.consumePendingComposePush()
+                #expect(model.selectedTab == tab)
+                let voicePushed = try #require(DuoState.shared.composedPushByTab[tab])
+                guard case .chat(let voiceRoute) = voicePushed else {
+                    Issue.record("Expected voice chat route pushed on \(tab.rawValue)")
+                    return
+                }
+                #expect(voiceRoute.startVoice)
+                #expect(voiceRoute.profile == "atlas")
+                #expect(voiceRoute.token != firstToken)
+            }
+        }
+    }
+
+    @MainActor
+    @Test func duoTabBarHiderUsesStockHidesBottomBarWhenPushed() {
+        let root = UIViewController()
+        let nav = UINavigationController(rootViewController: root)
+        let tbc = UITabBarController()
+        tbc.viewControllers = [nav]
+        tbc.loadViewIfNeeded()
+
+        let dest = UIViewController()
+        dest.loadViewIfNeeded()
+        let hider = DuoTabBarHider.Controller(active: true)
+        dest.addChild(hider)
+        dest.view.addSubview(hider.view)
+        hider.didMove(toParent: dest)
+
+        nav.pushViewController(dest, animated: false)
+        hider.didMove(toParent: dest)
+        #expect(dest.hidesBottomBarWhenPushed == true)
+
+        hider.setActive(false)
+        #expect(dest.hidesBottomBarWhenPushed == false)
+
+        hider.setActive(true)
+        #expect(dest.hidesBottomBarWhenPushed == true)
+    }
+
+    @Test func replyBarKeyboardMotionParsesNotificationMetadataAndCurves() {
+        // Duo-only keyboard-synced reply bar motion metadata parsing and SwiftUI curve mapping.
+        let userInfo: [AnyHashable: Any] = [
+            UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.25),
+            UIResponder.keyboardAnimationCurveUserInfoKey: NSNumber(value: 7),
+            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: 387, width: 466, height: 291)),
+        ]
+        let spec = ReplyBarKeyboardMotion.parse(userInfo: userInfo)
+        #expect(abs(spec.duration - 0.25) < 0.0001)
+        #expect(spec.curveRaw == 7)
+        #expect(abs(spec.endHeight - 291) < 0.1)
+
+        let fallback = ReplyBarKeyboardMotion.parse(userInfo: nil)
+        #expect(abs(fallback.duration - 0.25) < 0.0001)
+        #expect(fallback.curveRaw == 7)
+        #expect(fallback.endHeight == 0)
+
+        for curve in [0, 1, 2, 3, 7, 99] {
+            _ = ReplyBarKeyboardMotion.animation(duration: 0.25, curveRaw: curve, reduceMotion: false)
+            _ = ReplyBarKeyboardMotion.animation(duration: 0.25, curveRaw: curve, reduceMotion: true)
+        }
+        _ = ReplyBarKeyboardMotion.fallbackAnimation(reduceMotion: false)
+        _ = ReplyBarKeyboardMotion.fallbackAnimation(reduceMotion: true)
+    }
+
+    @Test func composerKeyboardSyncGatedToDuoOnly() {
+        // 1. Collapse focus rule: Duo reads keyboardExpanded; non-Duo iPhones and iPad follow focused directly (74 rule).
+        let duoFocusedBeforeKeyboard = ReplyBarRules.collapses(.init(
+            focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: true, focused: true, keyboardExpanded: false)
+        ))
+        #expect(duoFocusedBeforeKeyboard == true)
+
+        let duoExpandedWithKeyboard = ReplyBarRules.collapses(.init(
+            focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: true, focused: true, keyboardExpanded: true)
+        ))
+        #expect(duoExpandedWithKeyboard == false)
+
+        let nonDuoFocusedBeforeKeyboard = ReplyBarRules.collapses(.init(
+            focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: false, focused: true, keyboardExpanded: false)
+        ))
+        #expect(nonDuoFocusedBeforeKeyboard == false)
+
+        let nonDuoUnfocusedEvenIfKeyboardExpanded = ReplyBarRules.collapses(.init(
+            focused: ReplyBarKeyboardMotion.effectiveFocused(isDuo: false, focused: false, keyboardExpanded: true)
+        ))
+        #expect(nonDuoUnfocusedEvenIfKeyboardExpanded == true)
+
+        // 2. PasteTextView.didMoveToWindow rule: Duo brings keyboard when focused && !isFirstResponder;
+        //    non-Duo iPhones and iPad bring keyboard only on explicit wantsKeyboard (74 rule).
+        #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: true, focused: true, isFirstResponder: false) == true)
+        #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: true, focused: true, isFirstResponder: true) == false)
+        #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: true, focused: false, isFirstResponder: false) == false)
+        #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: true, duoKeyboardSync: true, focused: false, isFirstResponder: false) == true)
+
+        #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: false, duoKeyboardSync: false, focused: true, isFirstResponder: false) == false)
+        #expect(PasteTextView.shouldBringKeyboardOnWindowMove(wantsKeyboard: true, duoKeyboardSync: false, focused: false, isFirstResponder: false) == true)
+
+        // 3. Pill accessibility ID rule: Duo hides the mounted field's ID under the collapsed pill;
+        //    non-Duo iPhones and iPad always keep accessibilityID (74 rule).
+        #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: true, hiddenForPill: true, accessibilityID: "composer.text") == nil)
+        #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: true, hiddenForPill: false, accessibilityID: "composer.text") == "composer.text")
+        #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: false, hiddenForPill: true, accessibilityID: "composer.text") == "composer.text")
+        #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: false, hiddenForPill: false, accessibilityID: "composer.text") == "composer.text")
+        #expect(ComposerTextView.effectiveAccessibilityID(duoKeyboardSync: false, hiddenForPill: false, accessibilityID: nil) == nil)
+    }
+
+    #if DEBUG
+    @Test func duoMotionProbeFormatsRecordsAccurately() {
+        let push = DuoMotionProbe.MotionRecord(
+            caseName: "push",
+            start: 100.0,
+            end: 100.350,
+            firstItems: 100.017,
+            firstTabBar: nil,
+            tabBarExpected: false,
+            cancelled: false
+        )
+        #expect(push.formatted == "push|start=0.000|end=0.350|items=0.017|tabbar=hidden|canceled=false")
+
+        let pop = DuoMotionProbe.MotionRecord(
+            caseName: "pop-swipe",
+            start: 200.0,
+            end: 200.410,
+            firstItems: 200.120,
+            firstTabBar: 200.033,
+            tabBarExpected: true,
+            cancelled: false
+        )
+        #expect(pop.formatted == "pop-swipe|start=0.000|end=0.410|items=0.120|tabbar=0.033|canceled=false")
+
+        let kb = DuoMotionProbe.KeyboardExpandRecord(
+            seq: 1,
+            kbStart: 300.0000,
+            kbDuration: 0.25,
+            kbCurve: 7,
+            kbHeight: 291,
+            barStart: 300.0002,
+            barDuration: 0.25,
+            barCurve: 7,
+            pillHeight: 50,
+            cardHeight: 96
+        )
+        #expect(kb.deltaMs < 1.0)
+        #expect(kb.formatted.contains("seq=1|"))
+        #expect(kb.formatted.contains("kbDur=0.2500|kbCurve=7|"))
+        #expect(kb.formatted.contains("barDur=0.2500|barCurve=7|"))
+    }
+    #endif
     #endif
 }

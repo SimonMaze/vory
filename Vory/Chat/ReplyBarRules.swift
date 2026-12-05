@@ -2,6 +2,8 @@ import CoreGraphics
 import Foundation
 
 #if os(iOS)
+import SwiftUI
+import UIKit
 /// 59: the reply bar's rules, apart from its views so the unit tests reach them (`ReplyBarRulesTests`). At rest, with
 /// nothing to show but the placeholder, the composer is a one-row pill; tapped, it becomes the card it always was as the
 /// keyboard comes up, and goes back to the pill when the keyboard goes with the field empty. A press held on the pill's
@@ -171,6 +173,59 @@ enum ReplyBarRules {
     enum DictationSource { case mic, hold }
     static func sendsAtOnce(_ source: DictationSource, sendAfterDictation: Bool) -> Bool {
         source == .mic && sendAfterDictation
+    }
+}
+
+/// Duo-only: maps UIKit's keyboard notification animation metadata (`duration`, `curve`) into a SwiftUI
+/// `Animation` so the reply bar expands and collapses in one locked motion with the keyboard.
+/// Non-Duo iPhones and the iPad keep 74's focus-driven pill/card swap (`effectiveFocused`).
+enum ReplyBarKeyboardMotion {
+    struct Spec: Equatable, Sendable {
+        var duration: TimeInterval
+        var curveRaw: Int
+        var endHeight: CGFloat
+    }
+
+    /// Selects the focus input passed to `ReplyBarRules.collapses`: on the iPhone Duo (`isDuo == true`),
+    /// collapse follows `keyboardExpanded` so the bar morphs in lockstep with the keyboard; on non-Duo
+    /// iPhones and the iPad (`isDuo == false`), collapse follows `focused` directly (74's rule).
+    nonisolated static func effectiveFocused(isDuo: Bool, focused: Bool, keyboardExpanded: Bool) -> Bool {
+        isDuo ? keyboardExpanded : focused
+    }
+
+    nonisolated static func parse(userInfo: [AnyHashable: Any]?) -> Spec {
+        let rawDuration = (userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+        let duration = rawDuration > 0 ? rawDuration : 0.25
+        let curveRaw = (userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue ?? 7
+        let endFrame = (userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+        return Spec(duration: duration, curveRaw: curveRaw, endHeight: max(0, endFrame.height))
+    }
+
+    nonisolated static func animation(duration: TimeInterval, curveRaw: Int, reduceMotion: Bool) -> Animation {
+        let clamped = max(0.05, duration)
+        if reduceMotion {
+            return .easeInOut(duration: min(clamped, 0.2))
+        }
+        switch curveRaw {
+        case UIView.AnimationCurve.easeIn.rawValue:
+            return .easeIn(duration: clamped)
+        case UIView.AnimationCurve.easeOut.rawValue:
+            return .easeOut(duration: clamped)
+        case UIView.AnimationCurve.linear.rawValue:
+            return .linear(duration: clamped)
+        case UIView.AnimationCurve.easeInOut.rawValue:
+            return .easeInOut(duration: clamped)
+        case 7:
+            // UIKit's iOS keyboard spring curve (rawValue 7): critically damped spring sharing
+            // the keyboard's exact notification duration.
+            return .spring(duration: clamped, bounce: 0)
+        default:
+            return .timingCurve(0.25, 0.1, 0.25, 1.0, duration: clamped)
+        }
+    }
+
+    nonisolated static func fallbackAnimation(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.25, bounce: 0)
     }
 }
 #endif

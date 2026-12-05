@@ -413,7 +413,7 @@ struct HidesTabBar: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear {
-                guard countedOn == nil, model.selectedTab != .chats else { return }
+                guard countedOn == nil, !model.isDuo, model.selectedTab != .chats else { return }
                 countedOn = model.selectedTab
                 model.tabBarHiders[model.selectedTab, default: 0] += 1
             }
@@ -437,7 +437,7 @@ struct TabRoot: ViewModifier {
     @Environment(PullRefreshState.self) private var pullAround: PullRefreshState?
     @State private var pullBelow: PullRefreshState?
     var tab: AppModel.AppTab
-    private func publishPull() { model.pullStates[tab] = pullBelow ?? pullAround }
+    private func publishPull() { guard !model.isDuo else { return }; model.pullStates[tab] = pullBelow ?? pullAround }
     func body(content: Content) -> some View {
         content
             // The bar draws this page's actions (`barTab`); the page leaves its own out.
@@ -455,22 +455,34 @@ struct TabRoot: ViewModifier {
             // The page's pull-to-refresh state, for the bar's title capsule to host its wheel.
             .onPreferenceChange(PullRefreshKey.self) { r in Task { @MainActor in pullBelow = r.state; publishPull() } }
             .onChange(of: pullAround.map(ObjectIdentifier.init), initial: true) { _, _ in publishPull() }
-            // Under the morph prototype the bar draws the title: the stack's own (large by
-            // default on a root) goes, as it does on Chats, so no root shows two.
-            .navigationBarTitleDisplayMode(MorphTopBar.active(model) ? .inline : .automatic)
-            .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
-            // An empty bar collapses (on the Duo the search drawer rode up under the capsules):
-            // an invisible item keeps the bar at its height under the prototype.
-            .toolbar { if MorphTopBar.active(model) { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
             // Registers this tab's stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
             .background(TopBarRoomProbe(tab: tab, room: 0).frame(width: 0, height: 0))
-            // "At root" is set by the probe below: on a swipe back SwiftUI's onAppear fires as
-            // the pop begins, and the bar's capsules came back over the pushed page before it
-            // had moved (2026-10-12: "swiping back on other pages is broken"). The probe
-            // waits for an interactive pop to finish (and stays put if it is cancelled).
-            .onDisappear { model.tabAtRoot[tab] = false }
             .background(PopToRootProbe(tab: tab))
-            .background(RootArrivalProbe(tab: tab, active: MorphTopBar.active(model), popOne: model.popOne[tab, default: 0]) { model.tabAtRoot[tab] = true })
+            // Non-Duo MorphTopBar chrome & arrival probe only; on Duo, `.pageHeading`, `.duoRootToolbar`,
+            // and `DuoChatsRootBarBridge` own the stock bar and root tracking with no extra child VC.
+            .modifier(TabRootMorphChrome(tab: tab, morphActive: MorphTopBar.active(model), isDuo: model.isDuo))
+    }
+}
+
+/// Applies `MorphTopBar`-only navigation bar modifiers and `RootArrivalProbe` on non-Duo iPhones and iPad;
+/// no-op on iPhone Duo so stock `.pageHeading` + `.duoRootToolbar` match `ChatListView` without stacking
+/// an extra empty `.toolbar`, `.automatic` title mode, or `RootArrivalProbe` child controller.
+private struct TabRootMorphChrome: ViewModifier {
+    @Environment(AppModel.self) private var model
+    var tab: AppModel.AppTab
+    var morphActive: Bool
+    var isDuo: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if isDuo {
+            content
+        } else {
+            content
+                .navigationBarTitleDisplayMode(morphActive ? .inline : .automatic)
+                .toolbar(removing: morphActive ? .title : nil)
+                .toolbar { if morphActive { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
+                .onDisappear { model.tabAtRoot[tab] = false }
+                .background(RootArrivalProbe(tab: tab, active: morphActive, popOne: model.popOne[tab, default: 0]) { model.tabAtRoot[tab] = true })
+        }
     }
 }
 
@@ -574,7 +586,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// A page's own-bar marker came or went: it can arrive with the page's first layout, after
         /// the push started, or with its content (the Board's chooser comes with its boards).
         @objc private func markerChanged() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             settleSoon(nav)
         }
 
@@ -596,7 +608,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
                 Perf.stamp("root probe: arrived at once (\(why))"); RootArrivalProbe.last = "at once (\(why))"
                 arrived?()
             }
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             if let c = nav.transitionCoordinator { follow(c, in: nav) } else { settle(nav) }
         }
 
@@ -605,7 +617,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// counts: a full-screen cover or a window move also takes a root out of view, and read as
         /// a push it would send the bar away over no page. Anything else settles.
         fileprivate func pageWillHide(_ page: UIViewController?, animated: Bool, coordinator c: UIViewControllerTransitionCoordinator?) {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             let inStack = c.map { isInStack($0, nav) } ?? false
             // A push (the page coming in sits deeper than the one going): its record, for the tests
             // (the geometry probe's banner) and the log. A push without a coordinator records too.
@@ -621,7 +633,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
 
         /// The root is being uncovered: a pop back to it starts (one inside this stack only).
         fileprivate func rootWillShow(coordinator c: UIViewControllerTransitionCoordinator?) {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             if let c, isInStack(c, nav) { follow(c, in: nav) } else { settleSoon(nav) }
         }
 
@@ -643,7 +655,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
 
         /// The root's appearance has settled either way (a cancelled pop ends covered again).
         fileprivate func rootSettled() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             settleSoon(nav)
         }
 
@@ -749,7 +761,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// back) or narrowed again (the bar's Back takes over). The bar's state comes from
         /// `MorphState.showTab` as it reappears.
         func chromeForWidth() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             for vc in nav.viewControllers.dropFirst() { active && !ownsBar(vc, in: nav) ? hideChrome(of: vc) : showChrome(of: vc) }
         }
 

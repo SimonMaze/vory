@@ -28,7 +28,7 @@ struct ConversationView: View {
     /// the bar steps aside for the keyboard, and a reserve that went with it moved the dock ahead of the keyboard (#777).
     /// The dock rides the keyboard's inset up from this rest place instead (`ReplyBarRules.dockDistance`).
     /// On the Duo, Apple's stock TabView handles its own bottom inset, so custom reserve is 0.
-    private var barReserve: CGFloat { model.tabBarReservedAtRest && !model.tabBarVertical && !model.isDuo ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    private var barReserve: CGFloat { !model.isDuo && !model.tabBarVertical && model.tabBarReservedAtRest ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
     /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
     /// and More, and hides the stock bottom tab bar.
     private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }
@@ -137,17 +137,23 @@ struct ConversationView: View {
     @Namespace private var glassNamespace
     @Environment(\.dismiss) private var dismiss
 
+    /// Resolves an already-open chat synchronously on frame 0 so returning to or opening a warm chat
+    /// never flashes a loading state or mutates toolbar items mid-push.
+    private var resolvedChat: ChatSession? {
+        chat ?? route.storedID.flatMap { model.runtime?.chatForStored($0) }
+    }
+
     var body: some View {
         let _ = Perf.tick("conversation-body")
         Group {
-            if let chat {
+            if let chat = resolvedChat {
                 framed(chat)
                     #if os(iOS)
-                    // The page's own bar (below) gives the page a top inset of its own there (24 pt on its side, which
-                    // moved the header and the thread down; the window's own top is 0, the status in the strip): the
-                    // chat lays out as with the bar hidden.
-                    .ignoresSafeArea(.container, edges: model.tabBarVertical ? .top : [])
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { paneMinX = $0; paneMeasured = true }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in
+                        guard wide else { return }
+                        if paneMinX != x { paneMinX = x }
+                        if !paneMeasured { paneMeasured = true }
+                    }
                     #endif
                     .handsOff(chat)
                     #if !os(iOS)
@@ -242,18 +248,22 @@ struct ConversationView: View {
             }
         }
         #if os(iOS)
-        // On the iPhone Duo in every pose (`model.isDuo`), declare the navigation bar, tab bar visibility,
-        // and stock toolbar items on the outer destination view (outside `if let chat`) with matching
-        // `DuoStripItemID` identifiers and `.duoAxisVerticalPreferred(model.tabBarVertical)`.
+        // Applied on the outer destination container so safe-area edges never flip mid-push while `open()` resolves.
+        .ignoresSafeArea(.container, edges: model.tabBarVertical ? .top : [])
+        // On the iPhone Duo in every pose (`model.isDuo`), declare the navigation bar and stock toolbar items
+        // on the outer destination view (outside `if let chat`) with matching `DuoStripItemID` identifiers and
+        // `.duoAxisVerticalPreferred(model.tabBarVertical)`.
+        // Tab bar visibility on single-column Duo poses (`!wide`) is driven by UIKit's stock `hidesBottomBarWhenPushed`
+        // (`DuoTabBarHider`) instead of SwiftUI's `.toolbar(.hidden, for: .tabBar)` so the tab bar hides with the push
+        // and returns interactively alongside the pop (including swipe back) with no post-pop delay or strip re-layout.
         // On single-column Duo poses (`!wide`: closed Duo and open Duo upright), keep UIKit's own system
         // back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
         // owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
         // On wide Duo (`wide`, inside `ChatDetailStack` which hides the system back button beside the list),
         // only provide a `.topBarLeading` Back item when the sidebar is hidden (`VerticalChatBar.showsBack`).
         // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before.
-        .navigationTitle(model.isDuo ? "" : (pageShown ? (chat?.title ?? route.title ?? "") : model.selectedTab.title))
+        .navigationTitle(model.isDuo ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
         .toolbar(model.isDuo ? .visible : .hidden, for: .navigationBar)
-        .toolbar(model.isDuo && !wide ? .hidden : .visible, for: .tabBar)
         .toolbar {
             if model.isDuo {
                 if wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
@@ -264,23 +274,39 @@ struct ConversationView: View {
                     }
                     .duoAxisVerticalPreferred(model.tabBarVertical)
                 }
-                if duoUpright, let chat {
+                if duoUpright {
                     ToolbarItem(placement: .principal) {
-                        DuoChatPrincipalHeader(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true })
+                        if let activeChat = resolvedChat {
+                            DuoChatPrincipalHeader(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true })
+                        } else {
+                            Text(route.title ?? "Chat")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                        }
                     }
                 }
                 ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
-                    DuoMoreToolbarButton(disabled: chat == nil) {
-                        if let chat {
-                            ChatMenuItems(chat: chat, onProfile: { showProfile = true }, onRename: { renaming = true },
+                    DuoMoreToolbarButton(disabled: false) {
+                        if let activeChat = resolvedChat {
+                            ChatMenuItems(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true },
                                           onContext: { showContext = true }, onNewChat: { Task { await newChat() } },
-                                          onClose: { model.runtime?.closeChat(chat); dismiss() })
+                                          onClose: { model.runtime?.closeChat(activeChat); dismiss() })
+                        } else {
+                            Text("Opening chat…")
                         }
                     }
                 }
                 .duoAxisVerticalPreferred(model.tabBarVertical)
             }
         }
+        .background(DuoTabBarHider(active: model.isDuo && !wide))
+        #if DEBUG
+        .background {
+            if DuoMotionProbe.isOn {
+                DuoMotionProbe.DestinationObserver()
+            }
+        }
+        #endif
         #endif
         // Like Messages: inside a conversation the composer owns the bottom edge.
         .hidesTabBar()
@@ -631,7 +657,7 @@ struct ConversationView: View {
         else { replacingDraft = DraftReplacement(text: text, id: id) }
     }
     private func takeIntoComposer(_ text: String, _ id: String?) {
-        guard let chat else { return }
+        guard let chat = resolvedChat else { return }
         if let id {
             // Not while a reply runs: the gateway can't take a turn back then, so the banner says to stop it first.
             guard chat.beginEdit(id) else {
@@ -1358,10 +1384,17 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
     /// stock `"BackButton"` identifier) plus `backButtonTitle` and `.minimal` display mode keeps the stock
     /// chevron-only rendering, bar morphing, and interactive swipe-back intact while exposing the spoken label.
     static func ensureStockBackLabel(on nav: UINavigationController) {
+        let inTransition = nav.transitionCoordinator != nil
         for vc in nav.viewControllers {
             let item = vc.navigationItem
             if let existing = item.backBarButtonItem,
                objc_getAssociatedObject(existing, &duoStockBackKey) == nil {
+                continue
+            }
+            // Avoid mutating an already-configured stock back item or the incoming top controller's
+            // navigation item while a push/pop transition is in flight, which can force UIKit to
+            // rebuild navigation bar strip items mid-handover.
+            if inTransition, item.backBarButtonItem != nil || vc === nav.topViewController {
                 continue
             }
             let rawTitle = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -36,7 +36,7 @@ import XCTest
 ///      - Runs `performAccessibilityAudit` on Chats root and open chat, failing ONLY on touched bar/strip elements.
 ///
 /// Note: Open Duo upright (`669×951`) and open Duo side/book (`951×669`) poses are NOT tested here because posture does
-/// not survive the bridge's simulator boot; they are listed in `REPORT.md` as Matt's device checks.
+/// not survive a fresh simulator boot; these checks need a real device.
 @MainActor
 final class DuoStockTabsUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -61,11 +61,11 @@ final class DuoStockTabsUITests: XCTestCase {
         app.buttons.matching(identifier: "BackButton").firstMatch
     }
 
-    private func assertStockBackXCUIElementLabel(_ back: XCUIElement, stage: String) {
+    private func assertStockBackXCUIElementLabel(_ back: XCUIElement, stage: String, allowedLabels: Set<String> = ["Back", "Chats"]) {
         let label = back.label.trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertFalse(label.isEmpty, "\(stage): XCUITest BackButton.label must be non-empty")
-        XCTAssertTrue(label == "Back" || label == "Chats",
-                      "\(stage): XCUITest BackButton.label must be 'Back' or 'Chats', got '\(label)'")
+        XCTAssertTrue(allowedLabels.contains(label),
+                      "\(stage): XCUITest BackButton.label must be one of \(allowedLabels.sorted()), got '\(label)'")
     }
 
     private func elementText(_ id: String) -> String? {
@@ -158,7 +158,7 @@ final class DuoStockTabsUITests: XCTestCase {
         throw XCTSkip("VOID: \(reason)")
     }
 
-    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String = "dashboard,chats,bots,settings", geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false) {
+    private func launchDemo(look: String, launchTab: String = "chats", tabLayout: String = "dashboard,chats,bots,settings", geometryProbe: Bool = true, stripImageProbe: Bool = false, popProbe: Bool = false, motionProbe: Bool = false) {
         let env = ProcessInfo.processInfo.environment
         let bundle = (env["HERMES_E2E_BUNDLE"] ?? env["VORY_E2E_BUNDLE"]).flatMap { $0.isEmpty ? nil : $0 }
         app = bundle.map { XCUIApplication(bundleIdentifier: $0) } ?? XCUIApplication()
@@ -181,6 +181,9 @@ final class DuoStockTabsUITests: XCTestCase {
         }
         if popProbe {
             args.append("-vory-pop-probe")
+        }
+        if motionProbe {
+            args.append("-vory-motion-probe")
         }
         app.launchArguments = args
         app.launch()
@@ -764,23 +767,23 @@ final class DuoStockTabsUITests: XCTestCase {
         }
     }
 
-    // MARK: - 1b. Closed Duo Polish Checks (Build 74: Home launch stability, one-tap Bot menu, pop return)
+    // MARK: - 1b. Closed Duo Launch, One-Tap Bot Menu, and Pop Return
 
-    /// Verifies Build 74's closed-Duo polish fixes in light & dark:
-    /// - Fix 2: launching with `-launchTab dashboard` (Home) lands directly on Home; reading the
+    /// Verifies closed-Duo launch, bot menu, open-chat strip stills, and pop return in light and dark:
+    /// - Launching with `-launchTab dashboard` (Home) lands directly on Home; reading the
     ///   selected stock tab right after launch and again 0.8 s later returns `["Home"]` both times.
-    /// - Fix 3: a single tap (no retry) on the strip's stock-image Bot picker opens the bot menu.
-    /// - Fix 4/r6: captures full and strip-crop open-chat stills (`duo-polish-open-chat-<look>` and
+    /// - A single tap (no retry) on the strip's stock-image Bot picker opens the bot menu.
+    /// - Captures full and strip-crop open-chat stills (`duo-polish-open-chat-<look>` and
     ///   `duo-polish-open-chat-strip-crop-<look>`) so stock Back and `chat.more` can be verified
-    ///   side by side in light and dark (same still-based check used for Search & Compose in r1).
-    /// - Fix 5: after opening a chat and returning via both Back button and interactive swipe back,
+    ///   side by side in light and dark.
+    /// - After opening a chat and returning via both Back button and interactive swipe back,
     ///   Search, Bot, and Compose are each present exactly once in the strip.
     func testClosedDuoPolishLaunchHomeOneTapBotAndPopReturn() throws {
         let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
         launchDemo(look: look, launchTab: "dashboard", geometryProbe: true, stripImageProbe: true, popProbe: true)
         defer { app.terminate() }
 
-        // Fix 2: read the selected tab as soon as the stock tab bar appears, then again a short time later.
+        // Read the selected tab as soon as the stock tab bar appears, then again a short time later.
         let homeTab = stockTabButton("Home")
         guard homeTab.waitForExistence(timeout: 30) else {
             try voidAndSkip("stock Home tab did not appear at launch")
@@ -804,7 +807,7 @@ final class DuoStockTabsUITests: XCTestCase {
         }
         attachStill("duo-polish-home-launch-\(look)")
 
-        // Fix 3: one tap on the stock-image Bot picker opens the bot menu immediately (no second tap).
+        // One tap on the stock-image Bot picker opens the bot menu immediately (no second tap).
         let bot = byID("chats.profile")
         XCTAssertTrue(bot.waitForExistence(timeout: 10) && bot.isHittable, "Strip Bot picker must exist and be hittable on Home")
         XCTAssertTrue(bot.label.hasPrefix("Bot: "), "Strip Bot picker label must start with 'Bot: ', got '\(bot.label)'")
@@ -818,7 +821,7 @@ final class DuoStockTabsUITests: XCTestCase {
         attachStill("duo-polish-bot-menu-onetap-\(look)")
         dismissMenuByTappingPage()
 
-        // Fix 5: switch to Chats, open a chat, return via Back button, and verify Search/Bot/Compose once each.
+        // Switch to Chats, open a chat, return via Back button, and verify Search/Bot/Compose once each.
         let chatsTab = stockTabButton("Chats")
         XCTAssertTrue(chatsTab.waitForExistence(timeout: 5) && chatsTab.isHittable, "Stock Chats tab missing")
         chatsTab.tap()
@@ -847,7 +850,7 @@ final class DuoStockTabsUITests: XCTestCase {
         assertRootStripItemsOnceEach(stage: "polish-after-back-\(look)", strip: strip, windowWidth: winFrame.width)
         attachStill("duo-polish-after-back-\(look)")
 
-        // Fix 5 (interactive swipe back): open the chat again, log POPPROBE before/after, swipe back,
+        // Interactive swipe back: open the chat again, log POPPROBE before/after, swipe back,
         // and verify Search/Bot/Compose once each.
         row.tap()
         XCTAssertTrue(back.waitForExistence(timeout: 15), "stock BackButton missing on second chat open")
@@ -882,6 +885,440 @@ final class DuoStockTabsUITests: XCTestCase {
         pause(0.8)
         assertRootStripItemsOnceEach(stage: "polish-after-swipe-\(look)", strip: strip, windowWidth: winFrame.width)
         attachStill("duo-polish-after-swipe-\(look)")
+    }
+
+    // MARK: - 1c. Closed Duo Motion Timing, Keyboard-Synced Reply Bar, and Non-Jumping Compose
+
+    private func parseKeyValues(_ raw: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for part in raw.split(separator: "|") {
+            guard let eq = part.firstIndex(of: "=") else { continue }
+            let key = String(part[..<eq])
+            let val = String(part[part.index(after: eq)...])
+            out[key] = val
+        }
+        return out
+    }
+
+    private func readMotionRecords() -> [String: [String: String]] {
+        let el = byID("debug.motionprobe")
+        guard el.exists, let raw = el.value as? String, raw != "none" else { return [:] }
+        var out: [String: [String: String]] = [:]
+        for line in raw.split(separator: "\n") {
+            let parts = line.split(separator: "|").map(String.init)
+            guard let caseName = parts.first else { continue }
+            var map: [String: String] = [:]
+            for token in parts.dropFirst() {
+                guard let eq = token.firstIndex(of: "=") else { continue }
+                map[String(token[..<eq])] = String(token[token.index(after: eq)...])
+            }
+            out[caseName] = map
+        }
+        return out
+    }
+
+    private func assertMotionRecord(
+        caseName: String,
+        logLabel: String,
+        look: String,
+        expectTabBar: Bool
+    ) throws {
+        var rec: [String: String]?
+        var allRecords: [String: [String: String]] = [:]
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            let current = readMotionRecords()
+            if let found = current[caseName] {
+                rec = found
+                allRecords = current
+                break
+            }
+            pause(0.1)
+        }
+        let found = try XCTUnwrap(rec, "Missing \(caseName) record (\(logLabel)) in debug.motionprobe")
+        let startStr = found["start"] ?? "0.000"
+        let endStr = found["end"] ?? "missing"
+        let itemsStr = found["items"] ?? "missing"
+        let tabBarStr = found["tabbar"] ?? (expectTabBar ? "missing" : "hidden")
+        print("STOCKTABS_CODE MOTION \(look) \(logLabel) start=\(startStr) end=\(endStr) items=\(itemsStr) tabbar=\(tabBarStr)")
+        if caseName == "push" {
+            let detail = allRecords["push-detail"]
+            let navItemSetStr = detail?["navItemSet"] ?? "missing"
+            let barLayoutStr = detail?["barLayout"] ?? "missing"
+            print("STOCKTABS_CODE MOTION-DETAIL \(look) \(logLabel) navItemSet=\(navItemSetStr) barLayout=\(barLayoutStr)")
+        }
+        let endVal = try XCTUnwrap(Double(endStr), "Invalid \(logLabel) end: \(endStr)")
+        let itemsVal = try XCTUnwrap(Double(itemsStr), "\(logLabel) destination strip items never arrived: \(found)")
+        XCTAssertLessThanOrEqual(itemsVal, endVal + 0.001, "\(logLabel) destination strip items arrived after transition end (\(itemsVal) > \(endVal))")
+        if expectTabBar {
+            let tabBarVal = try XCTUnwrap(Double(tabBarStr), "\(logLabel) tab bar never arrived: \(found)")
+            XCTAssertLessThanOrEqual(tabBarVal, endVal + 0.001, "\(logLabel) tab bar arrived after transition end (\(tabBarVal) > \(endVal))")
+        }
+    }
+
+    private func assertKeyboardExpand(
+        label: String,
+        look: String,
+        previousSeq: Int
+    ) throws -> Int {
+        let kbDropDeadline = Date().addingTimeInterval(3.0)
+        while Date() < kbDropDeadline, app.keyboards.count > 0 {
+            pause(0.15)
+        }
+        if app.keyboards.count > 0 {
+            _ = dismissKeyboard(timeout: 6)
+            pause(0.4)
+        }
+
+        let pill = byID("composer.pill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10) && pill.isHittable, "\(label): collapsed reply bar (composer.pill) missing")
+        pill.tap()
+        let composerField = app.textViews.matching(identifier: "composer.text").firstMatch
+        XCTAssertTrue(composerField.waitForExistence(timeout: 10), "\(label): composer.text did not appear after tapping composer.pill")
+        pause(0.6)
+
+        let kbEl = byID("debug.kbexpand")
+        XCTAssertTrue(kbEl.waitForExistence(timeout: 5), "\(label): debug.kbexpand missing (-vory-motion-probe)")
+        let kbRaw = (kbEl.value as? String) ?? "none"
+        let kb = parseKeyValues(kbRaw)
+        print("STOCKTABS_CODE KBEXPAND \(look) \(label) kbStart=\(kb["kbStart"] ?? "-") kbDur=\(kb["kbDur"] ?? "-") kbCurve=\(kb["kbCurve"] ?? "-") barStart=\(kb["barStart"] ?? "-") barDur=\(kb["barDur"] ?? "-") barCurve=\(kb["barCurve"] ?? "-") deltaMs=\(kb["deltaMs"] ?? "-") pillH=\(kb["pillH"] ?? "-") cardH=\(kb["cardH"] ?? "-") kbH=\(kb["kbH"] ?? "-")")
+        let seq = Int(kb["seq"] ?? "0") ?? 0
+        XCTAssertGreaterThan(seq, previousSeq, "\(label): expected fresh keyboard-driven reply bar expansion in debug.kbexpand (prev=\(previousSeq), raw: \(kbRaw))")
+        let kbStart = try XCTUnwrap(Double(kb["kbStart"] ?? ""), "\(label): missing kbStart in \(kbRaw)")
+        let kbDur = try XCTUnwrap(Double(kb["kbDur"] ?? ""), "\(label): missing kbDur in \(kbRaw)")
+        let barStart = try XCTUnwrap(Double(kb["barStart"] ?? ""), "\(label): missing barStart in \(kbRaw)")
+        let barDur = try XCTUnwrap(Double(kb["barDur"] ?? ""), "\(label): missing barDur in \(kbRaw)")
+        let kbCurve = try XCTUnwrap(Int(kb["kbCurve"] ?? ""), "\(label): missing kbCurve in \(kbRaw)")
+        let barCurve = try XCTUnwrap(Int(kb["barCurve"] ?? ""), "\(label): missing barCurve in \(kbRaw)")
+        let pillH = Double(kb["pillH"] ?? "0") ?? 0
+        let cardH = Double(kb["cardH"] ?? "0") ?? 0
+        XCTAssertGreaterThan(kbDur, 0, "\(label): keyboard animation duration must be > 0")
+        XCTAssertLessThanOrEqual(abs(barStart - kbStart), 1.0 / 60.0, "\(label): reply bar expansion must start within one frame (16.7 ms) of keyboard notification (delta=\(abs(barStart - kbStart) * 1000) ms)")
+        XCTAssertLessThanOrEqual(abs(barDur - kbDur), 0.001, "\(label): reply bar expansion duration (\(barDur)) must match keyboard duration (\(kbDur))")
+        XCTAssertEqual(barCurve, kbCurve, "\(label): reply bar expansion curve (\(barCurve)) must match keyboard curve (\(kbCurve))")
+        if pillH > 0, cardH > 0 {
+            XCTAssertGreaterThan(cardH, pillH + 10, "\(label): reply bar should expand from pill (\(pillH)) to card (\(cardH))")
+        }
+        _ = dismissKeyboard(timeout: 8)
+        pause(0.5)
+        return seq
+    }
+
+    private func performSwipeBack(back: XCUIElement, stage: String) -> Bool {
+        if app.keyboards.count > 0 {
+            _ = dismissKeyboard(timeout: 6)
+            pause(0.4)
+        }
+        let win = app.windows.firstMatch
+        let edgeStart = win.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.50))
+        let swipeEnd = win.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.50))
+        edgeStart.press(forDuration: 0.05, thenDragTo: swipeEnd, withVelocity: .slow, thenHoldForDuration: 0)
+        var swiped = back.waitForNonExistence(timeout: 10)
+        if !swiped {
+            let panStart = win.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.50))
+            panStart.press(forDuration: 0.05, thenDragTo: swipeEnd, withVelocity: .fast, thenHoldForDuration: 0)
+            swiped = back.waitForNonExistence(timeout: 10)
+        }
+        return swiped
+    }
+
+    private func assertTabRootReturned(
+        title: String,
+        rawID: String,
+        stage: String,
+        strip: (minX: CGFloat, maxX: CGFloat),
+        windowWidth: CGFloat,
+        chatsListRow: XCUIElement
+    ) {
+        XCTAssertEqual(selectedStockTabTitles(), [title], "\(stage): selected tab must remain \(title)")
+        let tabProbe = byID("debug.motionprobe.tab")
+        XCTAssertTrue(tabProbe.waitForExistence(timeout: 5), "\(stage): debug.motionprobe.tab missing after pop")
+        XCTAssertEqual(tabProbe.value as? String, rawID, "\(stage): model.selectedTab must remain \(rawID)")
+        XCTAssertFalse(stockChatBack.exists, "\(stage): stock BackButton must be absent at \(title) root")
+        XCTAssertFalse(byID("chat.more").exists, "\(stage): chat.more must be absent at \(title) root")
+        XCTAssertFalse(byID("chat.titlePill").exists, "\(stage): chat.titlePill must be absent at \(title) root")
+        assertRootStripItemsOnceEach(stage: stage, strip: strip, windowWidth: windowWidth)
+        switch title {
+        case "Chats":
+            XCTAssertTrue(byID("chats.view").waitForExistence(timeout: 10), "\(stage): Back/swipe did not return to Chats list (chats.view missing)")
+            let anyChatRow = app.buttons.matching(NSPredicate(format: "(label CONTAINS[c] 'Packing list' OR label CONTAINS[c] 'Compose back' OR label CONTAINS[c] 'Compose swipe' OR label CONTAINS[c] 'New chat') AND NOT (identifier BEGINSWITH 'chat.') AND NOT (identifier BEGINSWITH 'chats.')")).firstMatch
+            XCTAssertTrue(chatsListRow.exists || anyChatRow.waitForExistence(timeout: 10), "\(stage): Back/swipe did not show Chats list rows")
+        case "Bots":
+            let botCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bots.card.'")).firstMatch
+            XCTAssertTrue(botCard.waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Bots root")
+        case "Settings":
+            XCTAssertTrue(byID("settings.row.gateways").waitForExistence(timeout: 8), "\(stage): Back/swipe did not return to Settings root")
+        default:
+            break
+        }
+    }
+
+    private func assertStockTabHittableInStrip(
+        _ title: String,
+        strip: (minX: CGFloat, maxX: CGFloat),
+        timeout: TimeInterval = 2.0,
+        stage: String
+    ) {
+        let deadline = Date().addingTimeInterval(timeout)
+        var lastExists = false
+        var lastHittable = false
+        var lastFrame: CGRect = .zero
+        while Date() < deadline {
+            let inBar = app.tabBars.buttons[title].firstMatch
+            let candidate: XCUIElement
+            if inBar.exists {
+                candidate = inBar
+            } else {
+                candidate = app.buttons.matching(NSPredicate(format: "label == %@", title)).allElementsBoundByIndex
+                    .first(where: {
+                        $0.exists && !$0.frame.isEmpty
+                            && $0.frame.midX >= strip.minX - 2
+                            && $0.frame.midX <= strip.maxX + 2
+                    }) ?? inBar
+            }
+            lastExists = candidate.exists
+            if lastExists {
+                lastHittable = candidate.isHittable
+                lastFrame = candidate.frame
+                if lastHittable,
+                   !lastFrame.isEmpty,
+                   lastFrame.midX >= strip.minX - 2,
+                   lastFrame.midX <= strip.maxX + 2 {
+                    return
+                }
+            }
+            pause(0.1)
+        }
+        XCTFail("\(stage): stock tab '\(title)' not hittable in strip [\(Int(strip.minX))..\(Int(strip.maxX))] within \(timeout)s (exists=\(lastExists) hittable=\(lastHittable) frame=\(formatRect(lastFrame)))")
+    }
+
+    private func openAndSendFromComposeSheet(
+        tabTitle: String,
+        rawID: String,
+        message: String,
+        look: String
+    ) {
+        let compose = byID("chats.new")
+        XCTAssertTrue(compose.waitForExistence(timeout: 8) && compose.isHittable, "Compose missing on \(tabTitle)")
+        compose.tap()
+
+        let closeBtn = byID("newchat.close")
+        XCTAssertTrue(closeBtn.waitForExistence(timeout: 8), "New Message sheet did not open from \(tabTitle)")
+        let sheetTabProbe = byID("debug.motionprobe.tab")
+        XCTAssertTrue(sheetTabProbe.waitForExistence(timeout: 5), "debug.motionprobe.tab missing inside New Message sheet on \(tabTitle)")
+        XCTAssertEqual(sheetTabProbe.value as? String, rawID, "Selected tab changed while New Message sheet was up on \(tabTitle)")
+
+        let msgField = app.textViews.matching(identifier: "newchat.text").firstMatch
+        XCTAssertTrue(msgField.waitForExistence(timeout: 8), "newchat.text missing in New Message sheet on \(tabTitle)")
+        msgField.tap()
+        msgField.typeText(message)
+        let sendBtn = byID("newchat.send")
+        XCTAssertTrue(sendBtn.waitForExistence(timeout: 5) && sendBtn.isHittable, "newchat.send missing in New Message sheet on \(tabTitle)")
+        sendBtn.tap()
+
+        XCTAssertTrue(closeBtn.waitForNonExistence(timeout: 10), "New Message sheet did not close after sending on \(tabTitle)")
+
+        let back = stockChatBack
+        let more = byID("chat.more")
+        let pill = byID("chat.titlePill")
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "Composed chat on \(tabTitle) missing stock BackButton")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "Composed chat on \(tabTitle) missing chat.more")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10), "Composed chat on \(tabTitle) missing chat.titlePill")
+        pause(0.6)
+        assertStockBackXCUIElementLabel(back, stage: "compose-open-\(tabTitle)-\(look)", allowedLabels: ["Back", tabTitle])
+        let tabProbeAfterPush = byID("debug.motionprobe.tab")
+        XCTAssertTrue(tabProbeAfterPush.waitForExistence(timeout: 5), "debug.motionprobe.tab missing while composed chat is open on \(tabTitle)")
+        XCTAssertEqual(tabProbeAfterPush.value as? String, rawID, "Selected tab changed when composed chat pushed on \(tabTitle)")
+        XCTAssertFalse(app.tabBars.buttons["Home"].firstMatch.isHittable, "Stock tab bar must hide while composed chat is pushed on \(tabTitle)")
+    }
+
+    /// Verifies closed-Duo transition timing, keyboard-locked reply bar expansion, and Compose push-on-current-tab:
+    /// 1. Push, Back-tap pop, and interactive swipe-back pop record start/end and first arrival of destination
+    ///    strip items and tab bar (`-vory-motion-probe`), asserting presence by transition end and printing
+    ///    `STOCKTABS_CODE MOTION <look> <case> start=.. end=.. items=.. tabbar=..`.
+    /// 2. Tapping the collapsed reply bar expands in sync with the keyboard's animation (start within one 60 Hz
+    ///    frame and identical duration/curve), printing `STOCKTABS_CODE KBEXPAND <look> ...`.
+    /// 3. From Home, Bots, Settings, and Chats: canceling New Message leaves the selected tab unchanged with no
+    ///    chat open; sending closes the sheet and pushes the new chat on the current tab's navigation stack with
+    ///    the selected tab unchanged, passing MOTION and KBEXPAND checks, and both Back and interactive swipe
+    ///    return to that tab's root (and Chats' list); the new chats also appear in Chats.
+    func testClosedDuoMotionComposeAndReplyBar() throws {
+        let look = ProcessInfo.processInfo.environment["HERMES_E2E_LOOK"] == "dark" ? "dark" : "light"
+        launchDemo(look: look, launchTab: "chats", geometryProbe: true, motionProbe: true)
+        defer { app.terminate() }
+
+        guard byID("geometry.window").waitForExistence(timeout: 30) else {
+            try voidAndSkip("no geometry.window readout")
+        }
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Packing list' AND NOT (identifier BEGINSWITH 'chat.')")).firstMatch
+        guard row.waitForExistence(timeout: 30) else {
+            try voidAndSkip("no demo chat row")
+        }
+        let motionProbeEl = byID("debug.motionprobe")
+        XCTAssertTrue(motionProbeEl.waitForExistence(timeout: 5), "debug.motionprobe missing (-vory-motion-probe)")
+        pause(0.8)
+
+        let winFrame = app.windows.firstMatch.frame
+        let geoText = elementText("geometry.window") ?? ""
+        print("STOCKTABS_CODE POSE closed-motion-\(look) window \(Int(winFrame.width))x\(Int(winFrame.height)) geo '\(geoText)'")
+        guard winFrame.width < 550, let strip = parseStripRange(geometry: geoText, windowFrame: winFrame) else {
+            try voidAndSkip("not closed Duo pose (\(Int(winFrame.width))x\(Int(winFrame.height)), \(geoText))")
+        }
+
+        // 1. Existing Chats push timing + keyboard-synced reply bar expansion.
+        row.tap()
+        let back = stockChatBack
+        let more = byID("chat.more")
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "Push: stock BackButton missing")
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "Push: chat.more missing")
+        pause(0.6)
+        try assertMotionRecord(caseName: "push", logLabel: "push", look: look, expectTabBar: false)
+
+        var lastKBSeq = try assertKeyboardExpand(label: "chats-row", look: look, previousSeq: 0)
+
+        // 2. Existing Chats Back-tap pop timing.
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 10), "Back-tap pop did not dismiss chat")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Back-tap pop did not return to Chats")
+        pause(0.6)
+        try assertMotionRecord(caseName: "pop-back", logLabel: "pop-back", look: look, expectTabBar: true)
+        assertRootStripItemsOnceEach(stage: "motion-after-back-\(look)", strip: strip, windowWidth: winFrame.width)
+
+        // 3. Existing Chats interactive swipe-back pop timing.
+        row.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "Swipe prep: stock BackButton missing")
+        pause(0.7)
+        XCTAssertTrue(performSwipeBack(back: back, stage: "chats-swipe-\(look)"), "Interactive swipe back did not dismiss chat on closed Duo (\(look))")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Interactive swipe back did not return to Chats")
+        pause(0.6)
+        try assertMotionRecord(caseName: "pop-swipe", logLabel: "pop-swipe", look: look, expectTabBar: true)
+        assertRootStripItemsOnceEach(stage: "motion-after-swipe-\(look)", strip: strip, windowWidth: winFrame.width)
+
+        // 4. Compose from Home, Bots, Settings, and Chats:
+        //    - Cancel leaves selected tab unchanged with no chat open.
+        //    - Send closes sheet and pushes chat on the current tab (selected tab unchanged) with MOTION & KBEXPAND.
+        //    - Back returns to that tab's root (and Chats' list); swipe-back does the same.
+        let composeTabs: [(title: String, rawID: String)] = [
+            ("Home", "dashboard"),
+            ("Bots", "bots"),
+            ("Settings", "settings"),
+            ("Chats", "chats"),
+        ]
+        for entry in composeTabs {
+            let tabBtn = stockTabButton(entry.title)
+            XCTAssertTrue(tabBtn.waitForExistence(timeout: 5) && tabBtn.isHittable, "Compose check: \(entry.title) tab missing")
+            if selectedStockTabTitles() != [entry.title] {
+                tabBtn.tap()
+                pause(0.6)
+            }
+            XCTAssertEqual(selectedStockTabTitles(), [entry.title], "Failed to select \(entry.title) before Compose")
+
+            // 4a. Cancel without sending: tab stays unchanged, no chat opens.
+            let compose = byID("chats.new")
+            XCTAssertTrue(compose.waitForExistence(timeout: 5) && compose.isHittable, "Compose missing on \(entry.title)")
+            compose.tap()
+
+            let closeBtn = byID("newchat.close")
+            XCTAssertTrue(closeBtn.waitForExistence(timeout: 8), "New Message sheet did not open from \(entry.title)")
+            let sheetTabProbe = byID("debug.motionprobe.tab")
+            XCTAssertTrue(sheetTabProbe.waitForExistence(timeout: 5), "debug.motionprobe.tab missing inside New Message sheet")
+            XCTAssertEqual(sheetTabProbe.value as? String, entry.rawID, "Selected tab changed while New Message sheet was up on \(entry.title)")
+            let visibleTabsWhileUp = selectedStockTabTitles()
+            if !visibleTabsWhileUp.isEmpty {
+                XCTAssertEqual(visibleTabsWhileUp, [entry.title], "Stock tab bar selection changed while sheet was up on \(entry.title)")
+            }
+
+            closeBtn.tap()
+            XCTAssertTrue(closeBtn.waitForNonExistence(timeout: 8), "New Message sheet did not close after cancel on \(entry.title)")
+            pause(0.4)
+            assertTabRootReturned(
+                title: entry.title,
+                rawID: entry.rawID,
+                stage: "compose-cancel-\(entry.title)-\(look)",
+                strip: strip,
+                windowWidth: winFrame.width,
+                chatsListRow: row
+            )
+
+            // 4b. Send from sheet -> chat opens pushed on current tab -> MOTION push + KBEXPAND -> Back returns to tab root -> MOTION pop-back.
+            openAndSendFromComposeSheet(
+                tabTitle: entry.title,
+                rawID: entry.rawID,
+                message: "Compose back from \(entry.title)",
+                look: look
+            )
+            try assertMotionRecord(caseName: "push", logLabel: "push-\(entry.title)", look: look, expectTabBar: false)
+            lastKBSeq = try assertKeyboardExpand(label: entry.title, look: look, previousSeq: lastKBSeq)
+
+            stockChatBack.tap()
+            XCTAssertTrue(stockChatBack.waitForNonExistence(timeout: 10), "Back did not pop composed chat on \(entry.title)")
+            pause(0.6)
+            try assertMotionRecord(caseName: "pop-back", logLabel: "pop-back-\(entry.title)", look: look, expectTabBar: true)
+            if entry.title == "Home" {
+                assertStockTabHittableInStrip("Home", strip: strip, timeout: 2.0, stage: "pop-back-Home-\(look)")
+            }
+            assertTabRootReturned(
+                title: entry.title,
+                rawID: entry.rawID,
+                stage: "compose-back-\(entry.title)-\(look)",
+                strip: strip,
+                windowWidth: winFrame.width,
+                chatsListRow: row
+            )
+
+            // 4c. Send from sheet -> chat opens pushed on current tab -> MOTION push -> Swipe returns to tab root -> MOTION pop-swipe.
+            openAndSendFromComposeSheet(
+                tabTitle: entry.title,
+                rawID: entry.rawID,
+                message: "Compose swipe from \(entry.title)",
+                look: look
+            )
+            try assertMotionRecord(caseName: "push", logLabel: "push-swipe-\(entry.title)", look: look, expectTabBar: false)
+
+            XCTAssertTrue(
+                performSwipeBack(back: stockChatBack, stage: "compose-swipe-\(entry.title)-\(look)"),
+                "Interactive swipe back did not pop composed chat on \(entry.title) (\(look))"
+            )
+            pause(0.6)
+            try assertMotionRecord(caseName: "pop-swipe", logLabel: "pop-swipe-\(entry.title)", look: look, expectTabBar: true)
+            if entry.title == "Home" {
+                assertStockTabHittableInStrip("Home", strip: strip, timeout: 2.0, stage: "pop-swipe-Home-\(look)")
+            }
+            assertTabRootReturned(
+                title: entry.title,
+                rawID: entry.rawID,
+                stage: "compose-swipe-\(entry.title)-\(look)",
+                strip: strip,
+                windowWidth: winFrame.width,
+                chatsListRow: row
+            )
+
+            print("STOCKTABS_CODE COMPOSE-PUSH \(look) \(entry.title) cancel=ok back=ok swipe=ok")
+        }
+
+        // 4d. Compose menu choice ("New chat with options…") from Home also stays on Home when canceled.
+        let homeTab = stockTabButton("Home")
+        homeTab.tap()
+        pause(0.5)
+        let composeOnHome = byID("chats.new")
+        composeOnHome.press(forDuration: 0.7)
+        let optionsChoice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'New chat with options'")).firstMatch
+        XCTAssertTrue(optionsChoice.waitForExistence(timeout: 5), "Compose menu missing 'New chat with options…' on Home")
+        optionsChoice.tap()
+        let optClose = byID("newchat.close")
+        XCTAssertTrue(optClose.waitForExistence(timeout: 8), "New Message options sheet did not open from Home")
+        XCTAssertEqual(byID("debug.motionprobe.tab").value as? String, "dashboard", "Selected tab changed when opening options sheet from Home")
+        optClose.tap()
+        XCTAssertTrue(optClose.waitForNonExistence(timeout: 8), "Options sheet did not close on Home")
+        pause(0.4)
+        XCTAssertEqual(selectedStockTabTitles(), ["Home"], "Selected tab changed after canceling options sheet on Home")
+        XCTAssertFalse(stockChatBack.exists, "Canceling options sheet on Home must not open a chat")
+
+        // 5. Switching to Chats confirms the newly composed chats are listed in Chats.
+        let chatsTab = stockTabButton("Chats")
+        chatsTab.tap()
+        let composedRow = app.buttons.matching(NSPredicate(format: "(label CONTAINS[c] 'Compose back' OR label CONTAINS[c] 'Compose swipe' OR label CONTAINS[c] 'New chat') AND NOT (identifier BEGINSWITH 'chats.')")).firstMatch
+        XCTAssertTrue(composedRow.waitForExistence(timeout: 10), "New chat composed from another tab did not appear in Chats")
     }
 
     // MARK: - 2. Closed Duo with Real Live Activity and Keyboard Up (DEBUG count probe)
@@ -1183,6 +1620,9 @@ final class DuoStockTabsUITests: XCTestCase {
         XCTAssertFalse(byID("geometry.regions").exists, "DEBUG geometry.regions must be absent during audit")
         XCTAssertFalse(byID("debug.stripitems.images").exists, "DEBUG debug.stripitems.images must be absent during audit")
         XCTAssertFalse(byID("debug.popprobe").exists, "DEBUG debug.popprobe must be absent during audit")
+        XCTAssertFalse(byID("debug.motionprobe").exists, "DEBUG debug.motionprobe must be absent during audit")
+        XCTAssertFalse(byID("debug.motionprobe.tab").exists, "DEBUG debug.motionprobe.tab must be absent during audit")
+        XCTAssertFalse(byID("debug.kbexpand").exists, "DEBUG debug.kbexpand must be absent during audit")
         guard byID("debug.stripitems").waitForExistence(timeout: 5) else {
             try voidAndSkip("no debug.stripitems readout (-vory-strip-finder)")
         }

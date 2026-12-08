@@ -6,7 +6,7 @@ import AppKit
 /// day old). Activation and launch are covered by `syncNow()`, which ends with the same check.
 @MainActor
 enum BackupScheduler {
-    static let identifier = "com.vorantx.vory.backup"
+    static let identifier = "com.maze.vory.backup"
     private static var scheduler: NSBackgroundActivityScheduler?
     static var isRunning: Bool { scheduler != nil }
 

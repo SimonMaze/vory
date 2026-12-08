@@ -31,13 +31,19 @@ struct SettingsView: View {
         ]
     }
     private var appRows: [Row] {
-        [
+        var rows = [
             Row(id: "status", title: "Status", symbol: "waveform.path.ecg", color: .green, destination: AnyView(StatusView())),
             Row(id: "notifications", title: "Notifications", symbol: "bell.badge", color: .red, destination: AnyView(NotificationsView())),
             Row(id: "security", title: "Security", symbol: "faceid", color: .green, destination: AnyView(SecurityView())),
             Row(id: "icloud", title: "iCloud Sync", symbol: "icloud.fill", color: .cyan, destination: AnyView(CloudSyncView())),
             Row(id: "bots", title: "Bots", symbol: "cloud.fill", color: .indigo, destination: AnyView(BotsSettingsView())),
             Row(id: "appearance", title: "Appearance", symbol: "circle.lefthalf.filled", color: .black, destination: AnyView(AppearanceView())),
+        ]
+        // Alternate icons are an iOS feature; the Mac keeps the icon it ships with.
+        #if os(iOS)
+        rows.append(Row(id: "appIcon", title: "App Icon", symbol: "app.fill", color: .blue, destination: AnyView(AppIconView())))
+        #endif
+        rows += [
             Row(id: "home", title: "Home", symbol: "house.fill", color: .blue, destination: AnyView(HomeSettingsView())),
             Row(id: "summaries", title: "Vory Summaries", symbol: "sparkles", color: .purple, destination: AnyView(SummariesSettingsView())),
             Row(id: "voice", title: "Voice", symbol: "waveform", color: .pink, destination: AnyView(VoiceSettingsView())),
@@ -46,6 +52,7 @@ struct SettingsView: View {
             Row(id: "troubleshooting", title: "Troubleshooting", symbol: "wrench.and.screwdriver", color: .orange, destination: AnyView(TroubleshootingView())),
             Row(id: "about", title: "About", symbol: "info.circle", color: .blue, destination: AnyView(AboutView())),
         ]
+        return rows
     }
 
     /// The search, and the Board only when the gateway has its kanban plugin.
@@ -56,6 +63,9 @@ struct SettingsView: View {
     @AppStorage(BotColors.storageKey) private var botColorsRaw = ""
     @AppStorage(BotAvatarStore.storageKey) private var botAvatarsRaw = ""
     @AppStorage(BotAvatarStore.glassAllKey) private var glassAll = false
+    #if os(iOS)
+    @AppStorage(AppIcons.storageKey) private var appIconID = AppIcons.primaryID
+    #endif
     @Environment(\.colorScheme) private var colorScheme
     /// The Profile picker's faces grow with the row's text: drawn at 24 pt at every size, they stayed small beside the
     /// largest text (#526). 24 at the default size, so nothing changes there. Whole points, for the face cache.
@@ -150,6 +160,11 @@ struct SettingsView: View {
                                 SettingsLabel(row.title, row.symbol, row.color)
                                 Spacer(minLength: 8)
                                 if row.id == "companion", model.companionUpdateAvailable { CountBadge(1) }
+                                #if os(iOS)
+                                if row.id == "appIcon" {
+                                    Text(AppIcons.option(id: appIconID).name).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                #endif
                             }
                         }
                         .accessibilityIdentifier("settings.row.\(row.id)")

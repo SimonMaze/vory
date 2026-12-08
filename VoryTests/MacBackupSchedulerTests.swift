@@ -14,7 +14,7 @@ import Testing
         #expect(BackupScheduler.isRunning)
         BackupScheduler.stop()
         #expect(!BackupScheduler.isRunning)
-        #expect(BackupScheduler.identifier == "com.vorantx.vory.backup")
+        #expect(BackupScheduler.identifier == "com.maze.vory.backup")
     }
 
     @MainActor @Test func theRuleIsTheSharedOne() {

@@ -793,7 +793,7 @@ final class CloudSync {
     /// When this device last backed itself up (Back Up Now or the daily one), seconds since 1970; per device.
     nonisolated static let lastOwnBackupKey = "cloudSync.lastOwnBackupAt"
     /// The background task that runs the daily backup when the system allows (Info.plist lists it).
-    nonisolated static let backupTaskID = "com.vorantx.vory.backup"
+    nonisolated static let backupTaskID = "com.maze.vory.backup"
     /// How old this device's last backup may be before the daily one runs.
     nonisolated static let backupInterval: TimeInterval = 24 * 3600
 

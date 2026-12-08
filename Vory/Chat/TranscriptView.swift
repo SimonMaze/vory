@@ -2688,14 +2688,17 @@ struct TranscriptRow: View, Equatable {
                     let visible = display.replied ? display.prose : shownText
                     if !visible.isEmpty {
                         let shown = TextPieces.capped(visible)
-                        VStack(alignment: .leading, spacing: 6) {
-                            LongText(shown.text)
-                            if shown.more > 0 { MoreTextNote(more: shown.more) { onShowAll("Your message", visible) } }
-                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                LongText(shown.text)
+                                if shown.more > 0 { MoreTextNote(more: shown.more) { onShowAll("Your message", visible) } }
+                            }
+                            .foregroundStyle(.white)
                             .textSelection(.enabled)
+                            ConversationLinks(text: visible)
+                        }
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 14).padding(.vertical, 9)
-                            .foregroundStyle(.white)
                             .bubble(AppTheme.current, side: .trailing, tailed: botShown && bubbleStyle == "tailed", wholeOnMac: true) {
                                 Button { UIPasteboard.general.string = visible } label: { Label("Copy", systemImage: "doc.on.doc") }
                                 Button { onSelectText(visible) } label: { Label("Select Text", systemImage: "selection.pin.in.out") }
@@ -2767,7 +2770,10 @@ struct TranscriptRow: View, Equatable {
                     // Other files the bot hands back are cards under the words (#309); one named in a sentence once
                     // the reply is done (#638).
                     let files = TranscriptMedia.files(in: text, streaming: streaming)
-                    MarkdownView(text: media.isEmpty && files.isEmpty ? text : TranscriptMedia.words(in: text, streaming: streaming), streaming: streaming, inlineSelection: false, onShowAll: onShowAll, rowID: item.id, cardAnswers: cardAnswers, surfaceCache: surfaces, onCardAction: onCardAction).equatable()
+                    let shown = media.isEmpty && files.isEmpty ? text : TranscriptMedia.words(in: text, streaming: streaming)
+                    MarkdownView(text: shown, streaming: streaming, inlineSelection: false, onShowAll: onShowAll, rowID: item.id, cardAnswers: cardAnswers, surfaceCache: surfaces, onCardAction: onCardAction).equatable()
+                    // A link's card waits until the reply is finished, so a half-written address is not fetched.
+                    if !streaming { ConversationLinks(text: shown) }
                     if !media.isEmpty { MediaThumbStrip(refs: media, profile: bot) }
                     if !files.isEmpty { FileCardStrip(refs: files, profile: bot) }
                     if showStats, let s = item.stats {

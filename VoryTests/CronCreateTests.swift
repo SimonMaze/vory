@@ -28,6 +28,20 @@ struct CronCreateTests {
         #expect(CronSchedule.describe(CronSchedule.build(kind: "weekdays", weekday: 1, monthDay: 1, time: nine30, calendar: utc)) == "Weekdays at 9:30 AM")
     }
 
+    /// #783: several times a day read as words, as one time does; anything the list can't word stays as it is.
+    @Test func aScheduleWithSeveralTimesReadsAsWords() {
+        #expect(CronSchedule.describe("0 9,15,21 * * *") == "Daily at 9:00 AM, 3:00 PM and 9:00 PM")
+        #expect(CronSchedule.describe("30 8,20 * * 1-5") == "Weekdays at 8:30 AM and 8:30 PM")
+        #expect(CronSchedule.describe("0,30 9 * * *") == "Daily at 9:00 AM and 9:30 AM")
+        #expect(CronSchedule.describe("0 21,9,15,9 * * 0,6") == "Weekends at 9:00 AM, 3:00 PM and 9:00 PM")
+        #expect(CronSchedule.describe("0 7 * * *") == "Daily at 7:00 AM")
+        #expect(CronSchedule.describe(CronSchedule.build(kind: "daily", weekday: 1, monthDay: 1, time: nine30, calendar: utc)) == "Daily at 9:30 AM")
+        #expect(CronSchedule.describe("0 9 1 * *") == "Day 1 of every month at 9:00 AM")
+        for raw in ["0 */2 * * *", "0 9-17 * * *", "0 24 * * *", "0 9,,15 * * *", "60 9 * * *"] {
+            #expect(CronSchedule.describe(raw) == raw, "\(raw)")
+        }
+    }
+
     @Test func onlyAnUnknownRouteTakesThePlusAway() {
         #expect(CronCreateSupport.refusesRoute(status: 404))
         #expect(CronCreateSupport.refusesRoute(status: 405))

@@ -5,8 +5,21 @@ import Foundation
 /// replies; the board's writes are applied and its event socket told; files the app sends are kept for the demo's life.
 extension DemoGateway {
     /// Seconds between streamed pieces, and for a tool step.
-    var pieceDelay: Double { pace == .real ? 0.035 : 0.008 }
-    var stepDelay: Double { pace == .real ? 1.2 : 0.25 }
+    var pieceDelay: Double { (pace == .real ? 0.035 : 0.008) * slowness }
+    var stepDelay: Double { (pace == .real ? 1.2 : 0.25) * slowness }
+
+    /// The delays' multiplier: 1, or 5 in a Debug build launched with `-vory-demo-slow` (59's UI tests), where a reply's
+    /// pieces and steps take five times as long, so a turn runs about 25 s rather than 5 and the tests that need a reply
+    /// still running find one.
+    var slowness: Double {
+        #if DEBUG
+        if Self.slowDemo { return 5 }
+        #endif
+        return 1
+    }
+    #if DEBUG
+    static let slowDemo = ProcessInfo.processInfo.arguments.contains("-vory-demo-slow")
+    #endif
 
     func liveRPC(_ method: String, _ p: [String: Any], profile: String) -> Result<Any, RPCError>? {
         switch method {
@@ -122,6 +135,7 @@ extension DemoGateway {
     }
 
     func liveRoute(method: String, path: String, query: [String: String], payload: [String: Any], body: Data, contentType: String) -> (Int, Any)? {
+        if method == "DELETE", path == "/api/files", let answer = deleteUpload(payload: payload, query: query) { return answer }
         switch path {
         case "/api/files/upload", "/api/files/upload-stream":
             let (name, data) = Self.uploaded(body: body, contentType: contentType, payload: payload)
@@ -379,9 +393,25 @@ extension DemoGateway {
 
     // MARK: Uploads
 
+    /// DELETE /api/files ({"path", "recursive"}, as push setup and the Watch send it to take a device file back): an upload
+    /// the demo kept goes, and with `recursive` the uploads under it too. Nil for any other path, which is taken as before.
+    func deleteUpload(payload: [String: Any], query: [String: String]) -> (Int, Any)? {
+        let target = payload["path"] as? String ?? query["path"] ?? ""
+        let recursive = payload["recursive"] as? Bool ?? false
+        let gone = uploads.keys.filter { $0 == target || (recursive && $0.hasPrefix(target + "/")) }
+        guard !target.isEmpty, !gone.isEmpty else { return nil }
+        for key in gone { uploads[key] = nil }
+        return (200, ["ok": true, "path": target])
+    }
+
     static func uploaded(body: Data, contentType: String, payload: [String: Any]) -> (String, Data) {
         if let name = payload["path"] as? String ?? payload["name"] as? String, let b64 = payload["content"] as? String ?? payload["data"] as? String,
            let data = Data(base64Encoded: b64) {
+            return (name, data)
+        }
+        // The JSON upload the app sends: the path, and the bytes as a data URL ("data:<type>;base64,<bytes>").
+        if let name = payload["path"] as? String ?? payload["name"] as? String, let url = payload["data_url"] as? String,
+           let comma = url.firstIndex(of: ","), let data = Data(base64Encoded: String(url[url.index(after: comma)...])) {
             return (name, data)
         }
         // multipart/form-data: the file part's name and bytes.

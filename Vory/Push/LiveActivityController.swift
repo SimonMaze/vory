@@ -1,6 +1,7 @@
 import os
 import ActivityKit
 import Foundation
+import SwiftUI
 import UIKit
 import VoryCore
 
@@ -552,3 +553,40 @@ final class LiveActivityController: TurnActivityReporting {
 extension Notification.Name {
     static let hermesLiveActivityToken = Notification.Name("hermesLiveActivityToken")
 }
+
+#if DEBUG && os(iOS)
+/// DEBUG, for UI tests (`-vory-live-activity-count`): reports Vory's own active Live Activity count on demand
+/// on a 1 pt element (`debug.liveactivity.count`) so UI tests can prove a real demo Live Activity is live.
+@MainActor
+enum LiveActivityCountProbe {
+    nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-live-activity-count")
+
+    static func activeCount() -> Int {
+        Activity<HermesTurnAttributes>.activities
+            .filter { $0.activityState == .active && !LiveActivityController.endingIDs.contains($0.id) }
+            .count
+    }
+
+    final class ReadoutView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.liveactivity.count" } set {} }
+        override var accessibilityLabel: String? { get { "Debug live activity count" } set {} }
+        /// Read when asked: queries ActivityKit only when a UI test reads the value.
+        override var accessibilityValue: String? {
+            get { String(LiveActivityCountProbe.activeCount()) }
+            set {}
+        }
+    }
+
+    struct Readout: UIViewRepresentable {
+        func makeUIView(context: Context) -> ReadoutView { ReadoutView() }
+        func updateUIView(_ uiView: ReadoutView, context: Context) {}
+    }
+}
+#endif

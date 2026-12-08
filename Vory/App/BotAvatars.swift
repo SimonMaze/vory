@@ -191,7 +191,7 @@ struct CreatorStudio: View {
             Picker("", selection: $tab) {
                 Label("Body", systemImage: "circle.hexagongrid.fill").tag(StudioTab.body)
                 Label("Eyes", systemImage: "eyes").tag(StudioTab.eyes)
-                Label("Colour", systemImage: "paintpalette.fill").tag(StudioTab.colour)
+                Label("Color", systemImage: "paintpalette.fill").tag(StudioTab.colour)
             }
             .pickerStyle(.segmented)
             .labelStyle(.iconOnly)
@@ -282,7 +282,7 @@ struct CreatorStudio: View {
             }
             HStack(spacing: 14) {
                 BotFaceView(spec: current, size: 44, active: true)
-                Text("Colour, body and eyes are used everywhere this bot appears: chats, the Island, notifications.")
+                Text("Color, body and eyes are used everywhere this bot appears: chats, the Island, notifications.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

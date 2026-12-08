@@ -61,7 +61,8 @@ final class QueueStripUITests: XCTestCase {
     }
 
     private func send(_ text: String) throws {
-        let composer = app.textViews["composer.text"].firstMatch
+        // On the iPhone the bar at rest is the pill: focusComposer taps it when that is what shows, and returns the field.
+        let composer = app.focusComposer(timeout: 30)
         XCTAssertTrue(composer.waitForExistence(timeout: 10), "no composer")
         type(text, into: composer)
         let sendButton = app.buttons.matching(identifier: "composer.send").firstMatch
@@ -222,10 +223,11 @@ final class QueueStripUITests: XCTestCase {
         XCTAssertTrue(steer.waitForExistence(timeout: 10), "nothing queued: the turn had ended")
         steer.tap()
         pause(1.5)
-        let inStrip = { (w: String) in self.app.staticTexts.allElementsBoundByIndex.contains { $0.exists && $0.label == w } }
+        // A row whose Steer was refused reads its words and its note as one (#811): its label starts with the words.
+        let inStrip = { (w: String) in self.app.staticTexts.allElementsBoundByIndex.contains { $0.exists && $0.label.hasPrefix(w) } }
         XCTAssertTrue(inStrip("short link from the queue"), "a rejected Steer left the strip")
         // The composer's Steer now, rejected the same way.
-        let composer = app.textViews["composer.text"].firstMatch
+        let composer = app.focusComposer(timeout: 30)
         type("short link from the box", into: composer)
         let steerNow = app.buttons["Steer now"].firstMatch
         XCTAssertTrue(steerNow.waitForExistence(timeout: 5), "no Steer now")

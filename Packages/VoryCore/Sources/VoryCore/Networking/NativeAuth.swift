@@ -17,7 +17,7 @@ public enum NativeAuthError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .cancelled: return "Sign-in was cancelled."
+        case .cancelled: return "Sign-in was canceled."
         case .noCallback: return "The sign-in finished in the browser, but the gateway never sent the app its code. Usual causes: Hermes on the gateway is older than native sign-in (update it), or a reverse proxy rule blocked the sign-in request. A session token from the dashboard always works as a fallback."
         case .stateMismatch: return "Sign-in state mismatch; try again."
         case .invalidResponse(let s): return s

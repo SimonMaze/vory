@@ -53,8 +53,10 @@ struct SnapshotProvider: TimelineProvider {
         let wanted = UUID(uuidString: snap.connectionID)
         let creds: (GatewayConnection, GatewaySecrets)? = await MainActor.run {
             let store = ConnectionStore()
-            guard let c = wanted.flatMap({ store.connection(id: $0) }) ?? store.active else { return nil }
-            return (c, store.secrets(for: c.id))
+            guard !store.isUnreadable,
+                  let c = wanted.flatMap({ store.connection(id: $0) }) ?? store.active,
+                  let s = store.secretsIfReadable(for: c.id) else { return nil }
+            return (c, s)
         }
         guard let (conn, secrets) = creds else { return snap }
         let api = HermesAPI(gateway: conn.gateway, signer: RequestSigner(authMode: conn.authMode, secrets: secrets))

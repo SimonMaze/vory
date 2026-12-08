@@ -39,7 +39,7 @@ struct FilesView: View {
     private var hiddenCount: Int { (listing?.entries ?? []).filter { $0.name.hasPrefix(".") }.count }
 
     var body: some View {
-        NavigationStack {
+        DuoTabNavigationStack(tab: .files) {
             SettingsList {
                 if let error {
                     Section {

@@ -33,19 +33,38 @@ final class PushRegistrar: PushRegistrationSyncing {
     var registeredAt: Date?
     var registrationFailure: String?
 
-    let installID: String
+    private let defaults: UserDefaults
+    private(set) var installID: String
+    private(set) var isInstallIDUnreadable = false
+    private var hasSettledInstallID = false
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         // The id names this phone's device file on the gateway, so it must outlive a reinstall:
         // in the Keychain, with the UserDefaults copy of earlier builds carried over once (a
         // fresh id after a reinstall left the old file behind, and the companion pushed to both).
-        if let d = Keychain.get(account: Self.installIDKey), let s = String(data: d, encoding: .utf8), !s.isEmpty { installID = s }
-        else {
-            let s = UserDefaults.standard.string(forKey: Self.installIDKey) ?? UUID().uuidString.lowercased()
-            try? Keychain.set(Data(s.utf8), account: Self.installIDKey)
+        let existing = defaults.string(forKey: Self.installIDKey).flatMap { $0.isEmpty ? nil : $0 }
+        switch Keychain.read(account: Self.installIDKey) {
+        case .data(let d) where String(data: d, encoding: .utf8)?.isEmpty == false:
+            let s = String(decoding: d, as: UTF8.self)
             installID = s
+            hasSettledInstallID = true
+            defaults.set(s, forKey: Self.installIDKey)
+        case .unreadable:
+            installID = existing ?? UUID().uuidString.lowercased()
+            isInstallIDUnreadable = true
+            hasSettledInstallID = existing != nil
+        case .data, .absent:
+            let s = existing ?? UUID().uuidString.lowercased()
+            installID = s
+            if (try? Keychain.set(Data(s.utf8), account: Self.installIDKey)) != nil {
+                hasSettledInstallID = true
+                defaults.set(s, forKey: Self.installIDKey)
+            } else {
+                isInstallIDUnreadable = true
+                hasSettledInstallID = existing != nil
+            }
         }
-        UserDefaults.standard.set(installID, forKey: Self.installIDKey)
         NotificationCenter.default.addObserver(forName: .hermesLiveActivityPushToStartToken, object: nil, queue: .main) { [weak self] n in
             let token = n.userInfo?["token"] as? String
             Task { @MainActor in
@@ -85,6 +104,34 @@ final class PushRegistrar: PushRegistrationSyncing {
                 // per phone, against a 1,000-a-day free tier).
                 NotificationCenter.default.post(name: .hermesPushRegistrationNeedsSync, object: nil)
             }
+        }
+    }
+
+    /// Reads the install id from the Keychain again after a locked launch could not. True when the id is settled.
+    @discardableResult
+    func reloadInstallIDIfUnreadable() -> Bool {
+        guard isInstallIDUnreadable else { return hasSettledInstallID }
+        switch Keychain.read(account: Self.installIDKey) {
+        case .unreadable:
+            return false
+        case .data(let d):
+            if let s = String(data: d, encoding: .utf8), !s.isEmpty {
+                installID = s
+                defaults.set(s, forKey: Self.installIDKey)
+                isInstallIDUnreadable = false
+                hasSettledInstallID = true
+                return true
+            }
+            fallthrough
+        case .absent:
+            let existing = defaults.string(forKey: Self.installIDKey).flatMap { $0.isEmpty ? nil : $0 }
+            let s = existing ?? installID
+            guard (try? Keychain.set(Data(s.utf8), account: Self.installIDKey)) != nil else { return false }
+            installID = s
+            defaults.set(s, forKey: Self.installIDKey)
+            isInstallIDUnreadable = false
+            hasSettledInstallID = true
+            return true
         }
     }
 
@@ -209,7 +256,8 @@ final class PushRegistrar: PushRegistrationSyncing {
     /// last. The Companion skips a phone that asked for quiet while the marker says Mac; a
     /// prompt from the phone writes it again and takes the chat back. Fire and forget.
     func noteSend(session: String, runtime: GatewayRuntime) {
-        guard !session.isEmpty, let home = runtime.profileHome else { return }
+        reloadInstallIDIfUnreadable()
+        guard hasSettledInstallID, !session.isEmpty, let home = runtime.profileHome else { return }
         if let last = originNoted[session], Date().timeIntervalSince(last) < 60 { return }
         originNoted[session] = Date()
         let safe = session.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) ? Character($0) : "_" }
@@ -226,7 +274,8 @@ final class PushRegistrar: PushRegistrationSyncing {
     /// `<profile home>/push/answers/<request id>.json`: this device answered that approval. The
     /// Companion takes the request's banner down on the other devices and leaves this one be.
     func noteAnswer(requestID: String, session: String, runtime: GatewayRuntime) {
-        guard notificationsEnabled, !requestID.isEmpty, let home = runtime.profileHome else { return }
+        reloadInstallIDIfUnreadable()
+        guard hasSettledInstallID, notificationsEnabled, !requestID.isEmpty, let home = runtime.profileHome else { return }
         let safe = requestID.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) ? Character($0) : "_" }
         let path = "\(home)/push/answers/\(String(safe)).json"
         let marker: JSONValue = ["device_id": .string(installID), "session_id": .string(session), "at": .number(Date().timeIntervalSince1970)]
@@ -243,7 +292,8 @@ final class PushRegistrar: PushRegistrationSyncing {
     /// own updates would otherwise wipe the line from the card while the app is away), and a
     /// line written on the Mac reaches the phone's card the same way. Fire and forget.
     func noteGoal(session: String, goal: String, runtime: GatewayRuntime) {
-        guard notificationsEnabled, !session.isEmpty, !goal.isEmpty, let home = runtime.profileHome else { return }
+        reloadInstallIDIfUnreadable()
+        guard hasSettledInstallID, notificationsEnabled, !session.isEmpty, !goal.isEmpty, let home = runtime.profileHome else { return }
         let safe = session.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) ? Character($0) : "_" }
         let path = "\(home)/push/goals/\(String(safe)).json"
         let marker: JSONValue = ["goal": .string(String(goal.prefix(160))), "device_id": .string(installID), "at": .number(Date().timeIntervalSince1970)]
@@ -257,7 +307,8 @@ final class PushRegistrar: PushRegistrationSyncing {
 
     func syncRegistration(runtime: GatewayRuntime) async {
         guard notificationsEnabled, !runtime.isEphemeral else { return }
-        guard let token = deviceToken, let home = runtime.profileHome else { return }
+        reloadInstallIDIfUnreadable()
+        guard hasSettledInstallID, let token = deviceToken, let home = runtime.profileHome else { return }
         let path = "\(home)/push/devices/\(installID).json"
         var payload: [String: JSONValue] = [
             "schema": 1,
@@ -299,8 +350,8 @@ final class PushRegistrar: PushRegistrationSyncing {
         // Without this an older app's activity would show them blank, so the Companion keeps them plain for it.
         payload["la_sealed"] = .number(1)
         #endif
-        payload.merge(PushRelay.deviceFileFields()) { $1 }
         do {
+            payload.merge(try PushRelay.deviceFileFields()) { $1 }
             let data = try JSONEncoder().encode(JSONValue.object(payload.compactingNulls))
             let body: JSONValue = ["path": .string(path), "data_url": .string("data:application/json;base64," + data.base64EncodedString()), "overwrite": true]
             let _: ManagedUploadResult = try await runtime.api.send("POST", "/api/files/upload", json: body)
@@ -325,10 +376,11 @@ final class PushRegistrar: PushRegistrationSyncing {
     /// other gateway of the person's own is left to send through it (`relayForgets`). `everywhere`: this device is to take
     /// pushes from no gateway now (notifications turned off, the app reset), so the relay forgets it whatever is saved.
     func removeRegistration(runtime: GatewayRuntime, everywhere: Bool) async {
+        reloadInstallIDIfUnreadable()
         if Self.relayForgets(everywhere: everywhere, otherOwnGateways: ownGateways(besides: runtime.connection.id)) {
             await unregisterFromRelay()
         }
-        guard let home = runtime.profileHome else { return }
+        guard hasSettledInstallID, let home = runtime.profileHome else { return }
         let path = "\(home)/push/devices/\(installID).json"
         let _: JSONValue? = try? await runtime.api.send("DELETE", "/api/files", json: ["path": .string(path), "recursive": false])
         if lastRegistrationPath == path { lastRegistrationPath = nil; registeredAt = nil }

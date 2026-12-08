@@ -33,22 +33,10 @@ struct ChatRoute: Hashable, Codable {
 struct ChatListView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
-    /// The status stands in a top corner: the top bar's row gets its room there, and the search keeps the bar (`TopBarRoom`).
-    @Environment(\.statusInCorner) private var statusInCorner
-    /// The top bar up in the status band (the open Duo upright): the bar kept while searching there too (#516).
-    @Environment(\.barLift) private var barLift
     #if os(iOS)
-    /// The closed Duo (#591, 2026-11-02): no search drawer, the system's search button in the side column instead,
-    /// and the row's room kept by the list, never by the stack. The stack's room moved the chat's Back and More down the
-    /// strip (#590, #586), and as a pop brought the list in it came late (the field dropped from under the row) or
-    /// collapsed the drawer.
+    /// The closed Duo (#693, #697): single-surface list background and flat Scheduled break while the vertical
+    /// side strip sits beside the list.
     private var closedStrip: Bool { TopBarRoom.closedStrip(barsVertical: model.tabBarVertical, size: windowGeometry.bounds.size) }
-    /// The row's room under the top bar (#340), worked out as the stack's always was. On the closed Duo the list keeps it
-    /// itself, over its first row.
-    private var rowRoom: CGFloat {
-        TopBarRoom.inset(barsVertical: model.tabBarVertical, statusInCorner: statusInCorner, barOn: MorphTopBar.active(model),
-                         rowBottom: MorphState.shared.rootRowBottom)
-    }
     /// The closed Duo's list has no sections (#697): the Scheduled row, its chats, each project's header and the chats
     /// are rows of one section. There the page is one surface (#693), and the gap the list keeps between two sections
     /// stood as an empty band between its groups. As rows the list draws no gap, and its own line between every two.
@@ -56,6 +44,10 @@ struct ChatListView: View {
     /// The break after the open Scheduled section there, before the person's chats (#673 keeps one of 16 pt or more):
     /// half a point over, so on a 3x screen it is drawn 16 1/3 or 16 2/3 pt, never a hair under 16.
     private static let scheduledBreak: CGFloat = 16.5
+    /// 59: the gap the system's search drawer leaves above the list's first section, as measured (testListGaps, the iPad
+    /// and the iPhone, 2026-11-17: 10 pt). The drawer is the system's and the list can't read its bottom, so the break
+    /// after the Scheduled card is this constant, and the UI test checks the two gaps stay equal.
+    private static let searchRhythm: CGFloat = 10
     #else
     private var flatGroups: Bool { false }
     #endif
@@ -97,6 +89,7 @@ struct ChatListView: View {
     /// Chats the user deleted here, so a pinned row is not kept alive from memory afterwards.
     @State private var droppedIDs: Set<String> = []
     @State private var searchText = ""
+    @State private var searchPresented = false
     #if os(macOS)
     @FocusState private var searchFocused: Bool
     #endif
@@ -218,12 +211,12 @@ struct ChatListView: View {
             NavigationStack(path: path) {
                 content
                     .navigationDestination(for: ChatRoute.self) { route in ConversationView(route: route).countsChatOnScreen() }
-                    .navigationDestination(for: RoomRoute.self) { r in RoomView(room: r.room, initialText: r.initialText).countsChatOnScreen(room: true).closedChatsRoom() }
+                    .navigationDestination(for: RoomRoute.self) { r in RoomView(room: r.room, initialText: r.initialText).countsChatOnScreen(room: true) }
             }
         }
     }
 
-    private var content: some View {
+    private var listWithChrome: some View {
             Group {
                 if let runtime {
                     list(runtime)
@@ -239,21 +232,20 @@ struct ChatListView: View {
             // pull-to-refresh (Bots does both), so the pinned custom field it replaced, from
             // before this iOS, is gone; the field no longer rides in and out with the bar on the
             // way back from a chat.
-            // On the closed Duo, behind the system's search button instead (`closedStrip`).
+            // On the closed Duo, Search sits at the top of the vertical side strip and presents
+            // this native search drawer (`searchPresented`), leaving top-right free for Filter.
             // In two columns, where the list is the split view's column (`detailPath`), the field is always shown (#537).
             // Left to the system there (`.automatic`), it was shown or tucked away afresh each time the column was laid
             // out again (a launch with a short list, a way back from another app, the column hidden and shown, the Duo
             // closed and opened), and tucked, the rows moved up into its place. Always shown, it no longer scrolls away
             // under the title.
             .searchable(text: $searchText,
-                        placement: closedStrip ? .toolbar : .navigationBarDrawer(displayMode: detailPath != nil ? .always : .automatic),
+                        isPresented: $searchPresented,
+                        placement: .navigationBarDrawer(displayMode: detailPath != nil ? .always : .automatic),
                         prompt: "Search chats")
-            .searchToolbarBehavior(closedStrip ? .minimize : .automatic)
-            // Its toolbar integration kept right at the navigation item as the window enters or leaves the closed strip
-            // (`ChatsSearchPlacement`).
-            // The bar kept while searching under a status in a top corner, with the bar up in the band (#516), and wherever
-            // the floating bar stands over the system's band (a standard iPhone too, #648), as on the other pages.
-            .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(statusInCorner: statusInCorner, barUp: barLift > 0,
+            // Wherever the floating bar stands over the system's band (non-Duo iPhones, #648), keep the bar while
+            // searching so the field and its Close button never ride up under the trailing capsule.
+            .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(
                 floatingBar: TopBarRoom.floatingBarOverBand(barOn: MorphTopBar.active(model), barsVertical: model.tabBarVertical,
                                                             size: windowGeometry.bounds.size)) ? .avoidHidingContent : .automatic)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -268,21 +260,7 @@ struct ChatListView: View {
             .pageHeading(selecting ? (selection.isEmpty ? "Select Chats" : "\(selection.count) Selected") : "Chats", on: !MorphTopBar.active(model))
             #endif
             #if os(iOS)
-            // The morph prototype draws the list's controls over the page (MorphTopBar): the bar
-            // stays, empty (its title removed, its items below skipped), so the rows keep the
-            // bar's room and the search drawer. Hiding the bar here made the pushed chat's own
-            // hidden bar come back (the system title and back button drew over the prototype).
-            .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
-            // Out of the accessibility tree while another tab is up (#326; TabRoot does the
-            // same for the other roots, inside their stacks where the flag is honoured).
-            .accessibilityHidden(model.selectedTab != .chats)
-            // An empty bar collapses (the Duo's search drawer rode up under the capsules): an
-            // invisible item keeps it at its height under the prototype.
-            .toolbar { if MorphTopBar.active(model) { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
-            // Where the search drawer rode up under the bar's capsules (#340), the stack starts under its row; on the closed
-            // Duo, with no drawer, the list keeps that room itself (`closedStrip`) and the stack has none.
-            .background(TopBarRoomProbe(tab: .chats, room: closedStrip ? 0 : rowRoom).frame(width: 0, height: 0))
-            .background(ChatsSearchPlacement(closedStrip: closedStrip).frame(width: 0, height: 0))
+            .modifier(ChatsIOSBarChrome(inSplitColumn: detailPath != nil, searchPresented: $searchPresented))
             #endif
             .background(InteractivePopEnabler())
             // The stack's path is watched by whoever owns it (ChatsSplitPage for the model's
@@ -290,7 +268,7 @@ struct ChatListView: View {
             // path here made every path change re-run the whole list.
             .onChange(of: model.chatsPathOpen, initial: true) { was, open in
                 // Collapsed to one column, the list is back in front with nothing open beside it.
-                if !open { selectedID = nil }
+                if !open, selectedID != nil { selectedID = nil }
                 // A chat composed from another tab closes back onto that tab, not onto this list.
                 if was, !open { returnFromCompose() }
             }
@@ -298,54 +276,13 @@ struct ChatListView: View {
             .onChange(of: model.popToRoot[.chats]) { _, _ in path.wrappedValue = NavigationPath() }
             // A tap on the Chats tab while it is selected also brings the list back to the top.
             .onChange(of: model.tabReselected[.chats]) { _, _ in scrollToTop += 1 }
-            .toolbar {
-                if selecting {
-                    // Select mode outlives a page switch now that the Mac keeps this page mounted;
-                    // its Done and actions stand in the bar only while the page is on show. Under
-                    // the morph bar they are the bar's own (`AppModel.chatsSelect`): here they sat
-                    // under its capsules, out of reach (#408).
-                    if pageShown, !MorphTopBar.active(model) {
-                    ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
-                    ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
-                    }
-                } else {
-                #if os(macOS)
-                // Only while the Chats page is the one on show: the Mac keeps this page mounted
-                // behind the other pages, and its items must not stand in their toolbar.
-                if pageShown {
-                ToolbarItem(placement: .topBarLeading) { profileMenu }
-                // Two buttons, the same size, that fit over the list at its narrowest: a button
-                // each for refresh, new bot, sort and filters ran past the column's edge and sat
-                // over the chat beside it, and moved about as the window was resized.
-                ToolbarItem(placement: .primaryAction) { viewMenu }
-                ToolbarItem(placement: .primaryAction) { voiceMenu }
-                ToolbarItem(placement: .primaryAction) { composeMenu }
-                }
-                #else
-                ToolbarItem(placement: .topBarLeading) { if !MorphTopBar.active(model) { profileMenu } }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !MorphTopBar.active(model) {
-                    if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
-                    // One View menu (sort + filters) wherever the list is a split view's column
-                    // or shares a strip with the system's items: three buttons beside the title
-                    // truncated "Chats" in a 380 pt column, and worse in the open Duo's portrait.
-                    if model.tabBarVertical || model.wideLayout {
-                        // The system lays these items down the same strip Vory's tab bar stands in
-                        // (the closed Duo), or beside a narrow column on the open one: sort and
-                        // filters share one View menu there, so the strip and the title keep room.
-                        Menu { viewSortRow; viewFilterRow } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
-                            .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
-                            .accessibilityLabel("View")
-                            .accessibilityIdentifier("chats.view")
-                    } else {
-                        sortMenu
-                        filterMenu
-                    }
-                    }
-                }
-                #endif
-                }
-            }
+            .toolbar { chatsToolbar() }
+    }
+
+    /// The list's compose/action handlers and sheets, split out of `content` so Swift's type
+    /// checker evaluates each modifier chain independently on both iOS and macOS.
+    private var listWithSheets: some View {
+        listWithChrome
             // Compose: one tap is a fresh chat with the current bot, straight in (a tester:
             // "I shouldn't have to name it or choose appearance"); a long press is the
             // Messages-style sheet (To: bots, project, first message, files).
@@ -399,6 +336,10 @@ struct ChatListView: View {
                 }
             }
             .onChange(of: searchText) { _, q in Task { await search(q) } }
+    }
+
+    private var content: some View {
+        listWithSheets
             #if os(macOS)
             .refreshable { await refresh() }
             // Chat › Refresh Chats (⌘R).
@@ -457,6 +398,130 @@ struct ChatListView: View {
             } message: { Text("This removes the session and its transcript from the gateway.") }
     }
 
+    /// The list's navigation bar items, kept in their own builder so `ChatListView.content` stays
+    /// well within Swift's type-checker budget on both iOS and macOS.
+    @MainActor @ToolbarContentBuilder
+    private func chatsToolbar() -> some ToolbarContent {
+        if selecting {
+            // Select mode outlives a page switch now that the Mac keeps this page mounted;
+            // its Done and actions stand in the bar only while the page is on show. Under
+            // the morph bar they are the bar's own (`AppModel.chatsSelect`): here they sat
+            // under its capsules, out of reach (#408).
+            #if os(iOS)
+            if pageShown, !MorphTopBar.active(model) {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+            } else if MorphTopBar.active(model) {
+                ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) }
+            }
+            #else
+            if pageShown, !MorphTopBar.active(model) {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+            }
+            #endif
+        } else {
+            #if os(macOS)
+            // Only while the Chats page is the one on show: the Mac keeps this page mounted
+            // behind the other pages, and its items must not stand in their toolbar.
+            if pageShown {
+                ToolbarItem(placement: .topBarLeading) { profileMenu }
+                // Two buttons, the same size, that fit over the list at its narrowest: a button
+                // each for refresh, new bot, sort and filters ran past the column's edge and sat
+                // over the chat beside it, and moved about as the window was resized.
+                ToolbarItem(placement: .primaryAction) { viewMenu }
+                ToolbarItem(placement: .primaryAction) { voiceMenu }
+                ToolbarItem(placement: .primaryAction) { composeMenu }
+            }
+            #else
+            if model.isDuo {
+                // iPhone Duo (CODE-STOCKTABS):
+                // - Vertical strip (top to bottom): Search (pinnedTrailing), Bot (leading), Compose (trailing, verticalPreferred),
+                //   then Apple's stock TabView at the foot.
+                // - Chats horizontal top right: Filter (trailing, horizontalOnly), where Search was in the probe.
+                if #available(iOS 27.1, *), model.tabBarVertical, detailPath == nil {
+                    ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
+                        DuoSearchToolbarButton { searchPresented = true }
+                    }
+                    .axisBehavior(.verticalPreferred)
+                }
+                ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
+                    DuoProfileMenuButton()
+                }
+                .duoAxisVerticalPreferred(model.tabBarVertical && detailPath == nil)
+                ToolbarItem(id: DuoStripItemID.chatsFilter, placement: .topBarTrailing) {
+                    Menu { viewSortRow; viewFilterRow } label: {
+                        Label(filtering ? "Filters (on)" : "Filter",
+                              systemImage: filtering || prefs.sortKey != "recent"
+                                  ? "line.3.horizontal.decrease.circle.fill"
+                                  : "line.3.horizontal.decrease.circle")
+                    }
+                    .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                    .accessibilityLabel(filtering ? "Filters (on)" : "Filter")
+                    .accessibilityIdentifier("chats.view")
+                }
+                .duoAxisHorizontalOnly(true)
+                if detailPath == nil {
+                    ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                        DuoComposeToolbarButton()
+                    }
+                    .duoAxisVerticalPreferred(model.tabBarVertical)
+                }
+            } else if MorphTopBar.active(model) {
+                // An empty bar collapses (the Duo's search drawer rode up under the capsules): an
+                // invisible item keeps it at its height under the prototype.
+                ToolbarItem(placement: .principal) {
+                    Color.clear.frame(width: 1, height: 44).accessibilityHidden(true)
+                }
+            } else {
+                ToolbarItem(placement: .topBarLeading) { profileMenu }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
+                    if model.wideLayout {
+                        Menu { viewSortRow; viewFilterRow } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                            .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                            .accessibilityLabel("View")
+                            .accessibilityIdentifier("chats.view")
+                    } else {
+                        sortMenu
+                        filterMenu
+                    }
+                }
+            }
+            #endif
+        }
+    }
+
+    #if os(iOS)
+    /// iOS root bar chrome for `ChatListView`, kept in its own modifier so `ChatListView.content`
+    /// stays well within Swift's type-checker budget.
+    private struct ChatsIOSBarChrome: ViewModifier {
+        @Environment(AppModel.self) private var model
+        var inSplitColumn: Bool
+        @Binding var searchPresented: Bool
+
+        func body(content: Content) -> some View {
+            content
+                // The morph prototype draws the list's controls over the page (MorphTopBar): the bar
+                // stays, empty (its title removed, its items below skipped), so the rows keep the
+                // bar's room and the search drawer. Hiding the bar here made the pushed chat's own
+                // hidden bar come back (the system title and back button drew over the prototype).
+                .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
+                // Out of the accessibility tree while another tab is up (#326; TabRoot does the
+                // same for the other roots, inside their stacks where the flag is honoured).
+                .accessibilityHidden(model.selectedTab != .chats)
+                // Registers the Chats stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
+                .background(TopBarRoomProbe(tab: .chats, room: 0).frame(width: 0, height: 0))
+                .onChange(of: model.focusSearchRequest, initial: true) { _, r in
+                    guard r != nil else { return }
+                    model.focusSearchRequest = nil
+                    searchPresented = true
+                }
+                .background(DuoChatsRootBarBridge(active: model.isDuo && !inSplitColumn && !model.wideLayout))
+        }
+    }
+    #endif
+
     /// The compose circle's tap: a fresh chat with the current bot, in the project the list is
     /// narrowed to, with nothing to fill in first.
     private func openFreshChat() {
@@ -509,6 +574,7 @@ struct ChatListView: View {
             BarFaceCircle(profile: model.listChipProfile ?? "?", size: 26, scheme: colorScheme)
                 .accessibilityLabel("Profile: \(model.listChipProfile ?? "none")")
         }
+        .accessibilityIdentifier("chats.profile")
         .id("\(prefs.botColorsRaw)|\(prefs.botAvatarsRaw)|\(prefs.glassAll)|\(colorScheme == .light)")
     }
 
@@ -653,7 +719,7 @@ struct ChatListView: View {
     private func connectionSymbol(_ s: SocketState) -> String {
         switch s {
         case .open: return "checkmark.circle.fill"
-        case .connecting, .reconnecting: return "arrow.triangle.2.circlepath"
+        case .connecting, .reconnecting, .unreachable(.restarting, _): return "arrow.triangle.2.circlepath"
         case .authRejected, .failed: return "xmark.octagon.fill"
         case .unreachable: return "exclamationmark.triangle.fill"
         case .idle: return "circle"
@@ -784,15 +850,8 @@ struct ChatListView: View {
         // root's drops to 0 while a chat is up, and a list scrolled to its end had its offset
         // clamped to the shorter content then, so after Back it sat that much lower, 59 pt, its
         // last row under the bar (feedback on 1.5 (11): the list "drops" after a swipe back).
-        .contentMargins(.bottom, model.tabBarVertical ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
-        // The closed Duo's room under the top bar's row, the list's own (#591): laid out with the list, so it's in place as a
-        // pop brings the list in, on a stack SwiftUI built anew at a fold too. The row's room alone, so the first row stands
-        // under the bar's row as a group chat's header and every other page do (#616: the search drawer's height, kept
-        // there once search moved into the side column, left an empty band over the rows). The list keeps clear of the
-        // page's own bar there as the chat does (its 24 pt band, and the 58 pt one an animated pop lays out over the coming
-        // page, which carried the list down for the pop and back up after it), so its top is that room alone.
-        .contentMargins(.top, closedStrip ? rowRoom : 0, for: .scrollContent)
-        .ignoresSafeArea(.container, edges: closedStrip ? .top : [])
+        // On the Duo, Apple's stock TabView insets scroll content natively.
+        .contentMargins(.bottom, model.tabBarVertical || model.isDuo ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
         #endif
         #if os(macOS)
         // The list runs a little way under the column's edge, which cut the scroll bar in half
@@ -887,6 +946,10 @@ struct ChatListView: View {
             scheduledRows(runs, runtime: runtime)
         } else {
             Section { scheduledRows(runs, runtime: runtime) }
+                // 59 (feedback on 58's open Duo): the break after the Scheduled card is the gap above it, between the
+                // search field and the card, one rhythm down the column (it was the list's default, 35 pt, against 10).
+                // This section alone: the project groups keep the list's default gap.
+                .listSectionSpacing(.custom(Self.searchRhythm))
         }
         #endif
     }
@@ -1347,6 +1410,7 @@ struct ChatListView: View {
                 if let face { BotAmbient.shared.tap(profile: face.profile, session: face.session) }
                 open(route)
             } label: { label().contentShape(.rect) }.buttonStyle(.plain)
+                #if os(macOS)
                 // The open chat's row, tinted like the selected conversation in Messages. Drawn
                 // here: the Mac's list did not show a listRowBackground on these rows.
                 .background {
@@ -1355,10 +1419,26 @@ struct ChatListView: View {
                             .padding(.horizontal, -8).padding(.vertical, -7)
                     }
                 }
+                #endif
         } else {
             NavigationLink(value: route) { label() }
         }
     }
+
+    #if os(iOS)
+    /// 59 (feedback on 58's open Duo): the open chat's row beside a detail column (the iPad, the open Duo), outside Select
+    /// mode. Never on the closed Duo's list, which pushes its chats.
+    private func isOpenRow(_ selected: Bool) -> Bool { selected && detailPath != nil && !selecting && !closedStrip }
+    /// The row's background: on the closed Duo the page's one surface (#693, B2, as before); the open chat's row is the
+    /// List's own row background, the section's grey with the accent's tint over it, so the List draws it to the cell's
+    /// edges and clips it to the section's corners (the stock look), with no line beside it. It was a rounded tint inside
+    /// the row: 4 pt in on the left, 3 at the top and bottom, flush on the right, its line still drawn.
+    private func rowBackground(selected: Bool) -> AnyView? {
+        if closedStrip { return AnyView(Color.clear) }
+        if isOpenRow(selected) { return AnyView(Color(.secondarySystemGroupedBackground).overlay(Color.accentColor.opacity(0.16))) }
+        return nil
+    }
+    #endif
 
     /// The bot beside each chat: with All bots on the phone, always on the Mac (the list reads
     /// like a list of conversations with someone).
@@ -1384,7 +1464,9 @@ struct ChatListView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: ChatRowStyle.rowInset, bottom: 10, trailing: 8))
                 #if os(iOS)
-                .listRowBackground(closedStrip ? Color.clear : nil)   // #693 (B2)
+                .listRowBackground(rowBackground(selected: selectedID == s.id))   // #693 (B2); 59: the open chat's row
+                .listRowSeparator(isOpenRow(selectedID == s.id) ? .hidden : .automatic, edges: .all)
+                .accessibilityAddTraits(isOpenRow(selectedID == s.id) ? .isSelected : [])
                 #endif
                 .accessibilityFocused($spokenRow, equals: s.id)
                 #if os(macOS)
@@ -1458,7 +1540,9 @@ struct ChatListView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: ChatRowStyle.rowInset, bottom: 10, trailing: 8))
                 #if os(iOS)
-                .listRowBackground(closedStrip ? Color.clear : nil)   // #693 (B2)
+                .listRowBackground(rowBackground(selected: selectedID == ChatNavigation.selectionID(ofRoom: room.roomId)))   // #693 (B2); 59
+                .listRowSeparator(isOpenRow(selectedID == ChatNavigation.selectionID(ofRoom: room.roomId)) ? .hidden : .automatic, edges: .all)
+                .accessibilityAddTraits(isOpenRow(selectedID == ChatNavigation.selectionID(ofRoom: room.roomId)) ? .isSelected : [])
                 #endif
                 .task(id: "\(room.roomId)-\(room.latestSeq ?? 0)-\(aiSummaries)") {
                     if roomLogs[room.roomId] == nil || (room.latestSeq ?? 0) > (roomLogs[room.roomId]?.last?.seq ?? 0),
@@ -1858,7 +1942,7 @@ private struct SummaryStripAboveBar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
     var body: some View {
-        SummaryProgressStrip().padding(.bottom, model.tabBarHidden || model.tabBarVertical ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 6)
+        SummaryProgressStrip().padding(.bottom, model.tabBarHidden || model.tabBarVertical || model.isDuo ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 6)
     }
 }
 #endif
@@ -1985,7 +2069,7 @@ struct ChatListProfileItems: View {
     private func connectionSymbol(_ s: SocketState) -> String {
         switch s {
         case .open: return "checkmark.circle.fill"
-        case .connecting, .reconnecting: return "arrow.triangle.2.circlepath"
+        case .connecting, .reconnecting, .unreachable(.restarting, _): return "arrow.triangle.2.circlepath"
         case .authRejected, .failed: return "xmark.octagon.fill"
         case .unreachable: return "exclamationmark.triangle.fill"
         case .idle: return "circle"
@@ -2009,36 +2093,3 @@ private struct ChatsSelectPublisher: ViewModifier {
             .onDisappear { model.chatsSelect = nil }
     }
 }
-
-#if os(iOS)
-/// The Chats list's search placement at the root's navigation item (#591). Off the closed strip, the drawer's (.stacked) with
-/// toolbar integration off: SwiftUI put .stacked back when the Duo opened from closed but left the flag on, and UIKit kept
-/// an iOS search bar at the screen's foot with no drawer until the flag changed. On the closed strip, the flag back on, as
-/// SwiftUI set it for the system's search button in the side column; the placement there is SwiftUI's own.
-struct ChatsSearchPlacement: UIViewControllerRepresentable {
-    var closedStrip: Bool
-    func makeUIViewController(context: Context) -> Setter { Setter() }
-    func updateUIViewController(_ setter: Setter, context: Context) {
-        setter.closedStrip = closedStrip
-        // After SwiftUI's own update of the item.
-        DispatchQueue.main.async { setter.apply() }
-    }
-
-    final class Setter: UIViewController {
-        var closedStrip = false
-        override func loadView() { let v = UIView(); v.isUserInteractionEnabled = false; v.backgroundColor = .clear; view = v }
-        override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); apply() }
-
-        func apply() {
-            guard let item = navigationController?.viewControllers.first?.navigationItem else { return }
-            // Only on a change, so an update that changes nothing sets nothing.
-            if closedStrip {
-                if !item.searchBarPlacementAllowsToolbarIntegration { item.searchBarPlacementAllowsToolbarIntegration = true }
-            } else {
-                if item.preferredSearchBarPlacement != .stacked { item.preferredSearchBarPlacement = .stacked }
-                if item.searchBarPlacementAllowsToolbarIntegration { item.searchBarPlacementAllowsToolbarIntegration = false }
-            }
-        }
-    }
-}
-#endif

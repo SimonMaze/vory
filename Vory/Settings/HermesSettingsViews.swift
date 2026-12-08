@@ -654,8 +654,8 @@ struct CronView: View {
                     HStack(spacing: 12) {
                         Image(systemName: j.enabled == false || j.state == "paused" ? "pause.circle" : "clock").foregroundStyle(j.enabled == false || j.state == "paused" ? Color.secondary : Color.green)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(j.name?.isEmpty == false ? j.name! : (j.jobId ?? j.id ?? "job")).font(.body.weight(.medium)).lineLimit(1)
-                            Text(CronSchedule.describe(j.schedule)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(j.name?.isEmpty == false ? j.name! : (j.jobId ?? j.id ?? "job")).font(.body.weight(.medium))
+                            Text(CronSchedule.describe(j.schedule)).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if let n = j.nextRunAt, let d = ISO8601DateFormatter().date(from: n) { Text(d, format: .relative(presentation: .named)).font(.caption2).foregroundStyle(.tertiary) }
@@ -737,12 +737,16 @@ enum CronSchedule {
     static func describe(_ s: String?) -> String {
         guard let s, !s.isEmpty else { return "no schedule" }
         let p = s.split(separator: " ").map(String.init)
-        guard p.count == 5, let h = Int(p[1]), let m = Int(p[0]) else { return s }
-        let time = String(format: "%d:%02d", h == 0 ? 12 : (h > 12 ? h - 12 : h), m) + (h >= 12 ? " PM" : " AM")
+        guard p.count == 5, let hours = numbers(p[1], upTo: 23), let minutes = numbers(p[0], upTo: 59) else { return s }
+        // Every time of day the line names, in the day's order: a list of hours ("0 9,15,21 * * *") read raw before (#783).
+        let times = hours.flatMap { h in minutes.map { m in
+            String(format: "%d:%02d", h == 0 ? 12 : (h > 12 ? h - 12 : h), m) + (h >= 12 ? " PM" : " AM")
+        } }
+        let time = spoken(times)
         let days = ["0": "Sunday", "1": "Monday", "2": "Tuesday", "3": "Wednesday", "4": "Thursday", "5": "Friday", "6": "Saturday", "7": "Sunday"]
         if p[2] == "*", p[3] == "*" {
             switch p[4] {
-            case "*": return "Every day at \(time)"
+            case "*": return "Daily at \(time)"
             case "1-5": return "Weekdays at \(time)"
             case "0,6", "6,0": return "Weekends at \(time)"
             default: if let d = days[p[4]] { return "\(d)s at \(time)" }
@@ -750,6 +754,22 @@ enum CronSchedule {
         }
         if p[2] != "*", p[3] == "*", p[4] == "*" { return "Day \(p[2]) of every month at \(time)" }
         return s
+    }
+
+    /// A cron field that is one number or a list of them ("9", "9,15,21"), each in `0...max`, in order and once each; nil
+    /// for anything else (a star, a range, a step), and the line is then shown as it is.
+    static func numbers(_ field: String, upTo max: Int) -> [Int]? {
+        let parts = field.split(separator: ",", omittingEmptySubsequences: false)
+        let values = parts.compactMap { Int($0) }
+        guard !values.isEmpty, values.count == parts.count, values.allSatisfy({ (0...max).contains($0) }) else { return nil }
+        return Array(Set(values)).sorted()
+    }
+
+    /// Times as the line's sentence says them: "9:00 AM", "9:00 AM and 3:00 PM", "9:00 AM, 3:00 PM and 9:00 PM". Joined
+    /// here, in English as the rest of the line is: a list format in another language put its own "and" in it.
+    static func spoken(_ items: [String]) -> String {
+        guard let last = items.last, items.count > 1 else { return items.first ?? "" }
+        return items.dropLast().joined(separator: ", ") + " and " + last
     }
 }
 

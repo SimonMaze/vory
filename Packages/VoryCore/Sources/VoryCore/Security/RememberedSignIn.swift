@@ -113,7 +113,8 @@ public final class KeychainRememberedSignInBackend: RememberedSignInBackend {
         let status = SecItemCopyMatching(q as CFDictionary, &out)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw KeychainError(status: status) }
-        return out as? Data
+        guard let data = out as? Data else { throw KeychainError(status: errSecDecode) }
+        return data
     }
 
     @discardableResult public func delete(account: String) -> Bool {
@@ -164,6 +165,7 @@ public final class MemoryRememberedSignInBackend: RememberedSignInBackend {
     public init() {}
     public func write(_ data: Data, account: String) throws { items[account] = data }
     public func read(account: String, context: LAContext?) throws -> Data? {
+        if unreadable { throw KeychainError(status: errSecInteractionNotAllowed) }
         if context != nil { readsWithContext += 1 }
         return items[account]
     }

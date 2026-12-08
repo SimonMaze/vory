@@ -83,12 +83,7 @@ struct PullRefresh: ViewModifier {
                 }
             }
             .accessibilityAction(named: "Refresh") { if !state.refreshing { refresh() } }
-            .toolbar {
-                if ownWheel, !state.hosted {
-                    ToolbarItem(placement: .topBarLeading) { PullRefreshWheel(hosting: false).environment(state) }
-                        .sharedBackgroundVisibility(.hidden)
-                }
-            }
+            .modifier(PullRefreshOwnWheelToolbar(active: ownWheel, state: state))
             .environment(state)
             .preference(key: PullRefreshKey.self, value: PullRefreshRef(state: state))
     }
@@ -109,6 +104,23 @@ struct PullRefresh: ViewModifier {
             await action()
             try? await settle
             withAnimation(.snappy(duration: 0.2)) { state.refreshing = false }
+        }
+    }
+}
+
+/// Attaches the fallback leading wheel toolbar item with one stable modifier identity (so toggling
+/// `ownWheel` on a Duo fold or unfold never rebuilds the wrapped page). When `active` is false,
+/// the builder stays empty and never observes `state.hosted` or inserts an item mid-push.
+private struct PullRefreshOwnWheelToolbar: ViewModifier {
+    var active: Bool
+    var state: PullRefreshState
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if active, !state.hosted {
+                ToolbarItem(placement: .topBarLeading) { PullRefreshWheel(hosting: false).environment(state) }
+                    .sharedBackgroundVisibility(.hidden)
+                    .duoAxisHorizontalOnly(true)
+            }
         }
     }
 }
@@ -153,6 +165,10 @@ struct PullRefreshWheel: View {
             guard hosting else { return }
             if claimed !== pull { claimed?.hosted = false; claimed = pull; pull?.hosted = true }
         }
+        .onAppear {
+            guard hosting, claimed !== pull else { return }
+            claimed?.hosted = false; claimed = pull; pull?.hosted = true
+        }
         .onDisappear { if hosting { claimed?.hosted = false; claimed = nil } }
         // VoiceOver hears the refresh, not the pull: the arc is decoration, the spinner says so.
         .accessibilityHidden(!(pull?.refreshing ?? false))
@@ -181,6 +197,7 @@ struct PageHeading: ViewModifier {
                         }
                     }
                     .sharedBackgroundVisibility(.hidden)
+                    .duoAxisHorizontalOnly(true)
                 }
         } else {
             content

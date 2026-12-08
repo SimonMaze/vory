@@ -137,11 +137,11 @@ extension View {
 
     /// Pull to refresh on the phone (Vory's own, the wheel beside the title: `PullRefresh`); a
     /// Refresh button in the toolbar (⌘R) on the Mac.
-    @ViewBuilder func reloadable(_ action: @escaping @MainActor () async -> Void) -> some View {
+    @ViewBuilder func reloadable(ownWheel: Bool = true, _ action: @escaping @MainActor () async -> Void) -> some View {
         #if os(macOS)
         modifier(MacReloadable(action: action))
         #else
-        pullRefresh(ownWheel: true, action)
+        pullRefresh(ownWheel: ownWheel, action)
         #endif
     }
 }
@@ -152,11 +152,11 @@ extension View {
     /// mounted, and the window's toolbar takes one search field: a second (a kept page's beside
     /// the shown page's) stopped the app (NSToolbar: "Duplicate items of this type are not
     /// allowed", 2026-10-12).
-    @ViewBuilder func pageSearchable(text: Binding<String>, prompt: LocalizedStringKey? = nil, always: Bool = false) -> some View {
+    @ViewBuilder func pageSearchable(text: Binding<String>, isPresented: Binding<Bool>? = nil, prompt: LocalizedStringKey? = nil, always: Bool = false) -> some View {
         #if os(macOS)
         modifier(MacPageSearchable(text: text, prompt: prompt))
         #else
-        modifier(PhonePageSearchable(text: text, prompt: prompt, always: always))
+        modifier(PhonePageSearchable(text: text, isPresented: isPresented, prompt: prompt, always: always))
         #endif
     }
 }
@@ -166,25 +166,31 @@ extension View {
 /// SwiftUI writes a page's `hidesBackButton` from its preferences whenever they change, which a page with its search
 /// field always shown did when something walked its accessibility tree (VoiceOver, Voice Control, Full Keyboard
 /// Access): the bar's own hiding of it (`VoryTabBar`'s page probe) was undone, and the system's Back stood under the
-/// bar's. On a wide window the bar is off and the page keeps its Back. A page with a search field never keeps its own
-/// bar (`pushedPage(keepsOwnBar:)`), nor sits on one that does: there the bar would step aside and this would still
-/// hide the Back. A root page has no Back to hide.
+/// bar's. On a wide window or the Duo the bar is off and the page keeps its Back. A page with a search field never
+/// keeps its own bar (`pushedPage(keepsOwnBar:)`), nor sits on one that does: there the bar would step aside and this
+/// would still hide the Back. A root page has no Back to hide.
 private struct PhonePageSearchable: ViewModifier {
     @Environment(AppModel.self) private var model: AppModel?
-    @Environment(\.statusInCorner) private var statusInCorner
-    @Environment(\.barLift) private var barLift
     @Environment(\.windowGeometry) private var windowGeometry
     var text: Binding<String>
+    var isPresented: Binding<Bool>?
     var prompt: LocalizedStringKey?
     var always: Bool
+
+    @ViewBuilder private func searchableContent(_ content: Content) -> some View {
+        let placement: SearchFieldPlacement = .navigationBarDrawer(displayMode: always ? .always : .automatic)
+        if let isPresented {
+            content.searchable(text: text, isPresented: isPresented, placement: placement, prompt: prompt.map { Text($0) })
+        } else {
+            content.searchable(text: text, placement: placement, prompt: prompt.map { Text($0) })
+        }
+    }
+
     func body(content: Content) -> some View {
-        content
-            .searchable(text: text, placement: .navigationBarDrawer(displayMode: always ? .always : .automatic), prompt: prompt.map { Text($0) })
-            // Under a status in a top corner, with the bar up in the status band (the open Duo upright), and wherever the
-            // floating bar stands over the system's band (a standard iPhone too, #648), the bar and its title band stay while
-            // the search is presented, so the field doesn't move under the top bar's row (#516, `TopBarRoom
-            // .keepsBarWhileSearching`).
-            .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(statusInCorner: statusInCorner, barUp: barLift > 0,
+        searchableContent(content)
+            // Wherever the floating top bar stands over the system's band (non-Duo iPhones, #648), keep the bar and
+            // its title band while search is presented so the field and its Close button never ride up under the row.
+            .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(
                 floatingBar: model.map { TopBarRoom.floatingBarOverBand(barOn: MorphTopBar.active($0), barsVertical: $0.tabBarVertical,
                                                                        size: windowGeometry.bounds.size) } ?? false) ? .avoidHidingContent : .automatic)
             .navigationBarBackButtonHidden(model.map { MorphTopBar.active($0) } ?? false)

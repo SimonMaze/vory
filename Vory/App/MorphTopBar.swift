@@ -11,11 +11,9 @@ import VoryCore
 // animate the same `t`. Reduce Motion: a cross-fade between the two sets, no interpolation.
 // Visual apart from Back; nothing here runs without the flag.
 
-/// A control's place in the bar: the leading circle, the middle capsule, the trailing one; and, on the closed Duo, a
-/// chat's Back and More in the status column under the time and Wi-Fi (#542), which only a chat has.
+/// A control's place in the bar: the leading circle, the middle capsule, the trailing one.
 enum MorphSlot: Hashable, CaseIterable {
-    case lead, mid, trail, columnBack, columnMore
-    var inColumn: Bool { self == .columnBack || self == .columnMore }
+    case lead, mid, trail
 }
 
 /// What a root page keeps in the bar's leading and trailing slots (the middle is its title).
@@ -108,13 +106,6 @@ private struct MorphPageActions: ViewModifier {
     /// its controls form. Stepped aside there, the bar left the page with no Back and showed
     /// empty glass as the page came in (the frame check's BLANK and LONE runs at a cold push).
     var opening = false
-    /// Up in the band, a chat's opening holds the list's side capsules until the chat comes, for `holdLimit` at
-    /// most: a slow or failed load ("Opening…", "Could not open chat") lets them go as before, so the list's controls
-    /// never stand untappable for long. Set by `open()`, cleared by a timer of that opening only.
-    var holdingSides = false
-    static let holdLimit: TimeInterval = 0.6
-    /// The opening whose hold the timer may end (a later opening has its own).
-    @ObservationIgnored private var holdToken = 0
     /// Away from a root page: a chat or a pushed page is up (or on its way).
     var away: Bool { chat != nil || pushedTab != nil || opening }
     /// 0 = the chat's (or the pushed page's) controls, 1 = the root page's. The value the bar
@@ -219,12 +210,6 @@ private struct MorphPageActions: ViewModifier {
         guard chat == nil, !scrubbing else { return }
         generation += 1
         opening = true; pushedTab = nil
-        holdToken += 1; holdingSides = true
-        let h = holdToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdLimit) { [weak self] in
-            guard let self, self.holdToken == h else { return }
-            self.holdingSides = false
-        }
         guard t > 0 else { return }
         if !follow(to: 0) { toAway() }
     }
@@ -281,7 +266,6 @@ private struct MorphPageActions: ViewModifier {
         withAnimation(.snappy(duration: 0.22)) {
             chat = nil
             opening = opens
-            holdingSides = false
             pushedTab = pushed ? tab : nil
             t = awayHere ? 0 : 1
         }
@@ -425,6 +409,26 @@ private struct MorphPageActions: ViewModifier {
         withTransaction(tr) { t = f; followed = nil }
     }
 
+    /// Back in front (#780): a followed push or pop that no transition runs any more ends where the stack stands,
+    /// unanimated, as `followTick` ends one it saw. The display link that ends a follow does not fire while the app is
+    /// away, and a `followed` left standing is what the bar draws: over a chat at rest it drew the list's end, so Back
+    /// and More stood as empty glass in the closed column and the chat's name was gone, while the bar headed for the chat.
+    func cameToFront() {
+        #if DEBUG
+        // One line for each return (the bar's state log drops a line the same as the last): its time is in it.
+        MorphFramesProbe.noteBarState(String(format: "front %.3f ", Date().timeIntervalSince1970) + debugLine)
+        #endif
+        guard !scrubbing, followed != nil, let nav = chatsNav, nav.transitionCoordinator == nil else { return }
+        followLink?.invalidate(); followLink = nil
+        let end: CGFloat = nav.viewControllers.count > 1 ? 0 : 1
+        var tr = Transaction(); tr.disablesAnimations = true
+        withTransaction(tr) {
+            followed = nil
+            t = end
+            if end >= 1 { settleOnRoot() }
+        }
+    }
+
     /// Where a page of the stack is on screen, as a fraction of the stack's width (0 in place, 1
     /// off the trailing edge), read through the presentation layers: the transition slides a
     /// wrapper around the page, whose own frame stays at 0.
@@ -479,144 +483,21 @@ struct MorphTopBar: View {
     /// Content Viewer instead, so the pill's long-press menu steps aside (its items are in …).
     @Environment(\.dynamicTypeSize) private var typeSize
     private var axSize: Bool { typeSize.isAccessibilitySize }
-    /// The open Duo upright (#516): the bar stands this much higher, in the status band (`TopBarRoom.barUp`); 0 elsewhere.
-    @Environment(\.barLift) private var lift
     /// The bar's inset from the window's sides.
     static let sideInset: CGFloat = 16
-    /// On the Duo, up in the band and closed, every row (a root's, a pushed page's, a chat's) ends where UIKit ends its own
-    /// trailing navigation item (`SystemBarItems`): beside the status, moved with it when another app's Live Activity
-    /// widens it (#554), and beside the strip closed (#555). So the list's row and a chat's end together and nothing
-    /// travels. Before the item has ever been read for this window's shape, up in the band, short of the status
-    /// (`TopBarRoom.statusReserve`); closed, at the bar's own inset. Elsewhere (a phone, an iPad) nothing.
-    private var statusClear: CGFloat {
-        guard messagesBar else { return 0 }
-        let g = windowGeometry
-        let item = SystemBarItems.shared.trailing(for: SystemBarItems.shapeKey(size: g.bounds.size, safeTop: g.safeArea.top, safeTrailing: g.safeArea.trailing))
-        return TopBarRoom.rowTrailingClear(windowWidth: g.bounds.width, safeTrailing: g.safeArea.trailing, sideInset: Self.sideInset,
-                                           systemItemMaxX: item?.maxX, fallback: inBand ? TopBarRoom.statusReserve - Self.sideInset : 0)
-    }
     #if DEBUG
-    /// The launch probe (#554, `-vory-morph-log`): what the row is placed from, as the bar reads it.
+    /// The launch probe (`-vory-morph-log`): what the row is placed from, as the bar reads it.
     private func noteBarState() {
         guard MorphFramesProbe.logs else { return }
         let g = windowGeometry
-        let key = SystemBarItems.shapeKey(size: g.bounds.size, safeTop: g.safeArea.top, safeTrailing: g.safeArea.trailing)
-        let item = SystemBarItems.shared.trailing(for: key)
-        MorphFramesProbe.noteBarState(String(format: "key=%@ safe=%.0f,%.0f,%.0f,%.0f holding=%@ lift=%.0f closed=%@ vertical=%@ item=%@ clear=%.1f seeded=%@ regions=%d up=%@ wasclosed=%@",
-            key.replacingOccurrences(of: " ", with: "_"), g.safeArea.top, g.safeArea.leading, g.safeArea.bottom, g.safeArea.trailing,
-            "\(g.holding)", lift, "\(stripClosed)", "\(model.tabBarVertical)", item.map { String(format: "%.0f", $0.maxX) } ?? "none", statusClear,
-            "\(g.seeded)", regions.reported.count, SystemBarItems.shared.up(for: key).map { "\($0)" } ?? "none",
-            SystemBarItems.shared.closed(for: key).map { "\($0)" } ?? "none"))
+        MorphFramesProbe.noteBarState(String(format: "size=%.0fx%.0f safe=%.0f,%.0f,%.0f,%.0f holding=%@ seeded=%@",
+            g.bounds.width, g.bounds.height, g.safeArea.top, g.safeArea.leading, g.safeArea.bottom, g.safeArea.trailing,
+            "\(g.holding)", "\(g.seeded)"))
     }
     #endif
-    /// The bar's padding over its row: the closed Duo's even row (#558), 4 elsewhere (`TopBarRoom.barPadding`).
-    private var topPadding: CGFloat { TopBarRoom.barPadding(closed: stripClosed && !inBand) }
-    /// The bar up in the status band (the open Duo upright, or half open like a laptop): a chat's row stands in it too.
-    private var inBand: Bool { lift > 0 }
-    /// Between Back and the face, up in the band.
-    static let faceGap: CGFloat = 8
+    /// The bar's padding over its row (`TopBarRoom.barPadding`).
+    private var topPadding: CGFloat { TopBarRoom.barPadding(paneSafeTop: windowGeometry.paneSafeTop) }
     @Environment(\.windowGeometry) private var windowGeometry
-    /// The closed Duo: the system's bars stand in a status strip at the window's side (`VoryTabBar.statusStrip`). Through
-    /// a launch's first second, until the regions are read, as this window's shape last was (`TopBarRoom.stripClosedAtLaunch`):
-    /// the system says its bars are vertical just after the first layout, and that layout's place is the one kept (#555).
-    private var stripClosed: Bool {
-        let g = windowGeometry
-        guard VoryTabBar.statusStrip(g.safeArea) != nil else { return false }
-        let key = SystemBarItems.shapeKey(size: g.bounds.size, safeTop: g.safeArea.top, safeTrailing: g.safeArea.trailing)
-        return TopBarRoom.stripClosedAtLaunch(live: model.tabBarVertical, regionsRead: !regions.reported.isEmpty,
-                                              remembered: SystemBarItems.shared.closed(for: key))
-    }
-    @Environment(\.reservedRegions) private var regions
-    /// A chat's bar like Messages' on the Duo (2026-10-28, #542): no pill. Up in the band, Back, the face with no
-    /// glass behind it (as a contact's photo is), then the bot's name and the chat's title as plain text, and More. Closed, the face and the
-    /// name at the top left, and Back and More in the status strip under the status (`columnFrame`). Elsewhere (a phone, an iPad) the pill
-    /// with the face seated on it, as before.
-    private var messagesBar: Bool { inBand || stripClosed }
-    /// The slot whose place the face stands in: the title capsule's up in the band, the bot circle's when closed. It keeps
-    /// its frame through the morph and draws no glass while a chat shows (`CapsuleFrame.bare`).
-    private var faceSlot: MorphSlot { stripClosed && !inBand ? .lead : .mid }
-    /// The bot's name and the chat's title, as laid out beside the face (the bar's space).
-    @State private var nameFrame: CGRect = .zero
-    /// A chat's band, like Messages' (`ChatBand`): from the window's top to a quarter of the face under the row; closed,
-    /// not down the status strip, where Back and More stand on their own glass. It comes in with the chat. Drawn behind
-    /// the bar, from the bar's own top-left (the safe area's), out to the window's edges.
-    @ViewBuilder private var chatBand: some View {
-        if messagesBar, state.chat != nil, let lead = chatFrames[.lead] {
-            let g = windowGeometry
-            let top = g.safeArea.top + topPadding
-            ChatBand(width: g.bounds.width, bottom: top + max(lead.maxY, nameFrame.maxY) + ChatBand.below)
-                .offset(x: -g.safeArea.leading, y: -g.safeArea.top)
-                .opacity(Double(max(0, 1 - shown * 2.4)))
-        }
-    }
-    /// Which slots a chat's state has.
-    private func chatHas(_ slot: MorphSlot) -> Bool {
-        switch slot {
-        case .lead: return true
-        case .mid, .trail: return !(stripClosed && !inBand)
-        case .columnBack, .columnMore: return stripClosed && !inBand
-        }
-    }
-    /// The closed column's fit over the keyboard (#637, `TopBarRoom.columnFit`): from Back's keyboard-down marker (the kept
-    /// place: none is kept while the keyboard is up) and the keyboard's top at its highest since it came up (`WindowGeometry.
-    /// keyboardHighOverlap`: a keyboard that only gets shorter while it stays, as it does under More's open menu, does not
-    /// bring the pair back). The pair with the
-    /// keyboard down, and wherever the bar isn't the closed column's.
-    private var columnFit: TopBarRoom.ColumnFit {
-        let g = windowGeometry
-        let back = StripMarkers.shared.centre(.back, in: g, withBack: true, closed: true, xxxl: typeSize == .xxxLarge).y
-        let top: CGFloat? = stripClosed && !inBand && g.keyboardHighOverlap > 0 ? g.bounds.height - g.safeArea.bottom - g.keyboardHighOverlap : nil
-        return TopBarRoom.columnFit(back: back, keyboardTop: top)
-    }
-    /// Back merged into More: the closed column with the keyboard up and no room for the pair.
-    private var columnMerged: Bool { !columnFit.hasBack }
-    /// A chat's Back or More in the closed Duo's status strip, in the bar's space: a `TopBarRoom.columnSide` square,
-    /// centred on the marker the system laid out there for it (`StripMarkers`: under the status, and moved down with it as
-    /// Live Activities arrive, which nothing else the app can read follows, #555); before a marker is read for this
-    /// window's shape, the one last read for it; before any, where the system stood it when measured
-    /// (`StripMarkers.fallbackTops`). More stands closer under Back than its own marker (`columnCentre`, #618). The bar's
-    /// space starts at the safe area's leading edge and top, inside the bar's side inset and padding.
-    private func columnFrame(_ slot: MorphSlot) -> CGRect? {
-        guard slot.inColumn, stripClosed, !inBand else { return nil }
-        let g = windowGeometry, xxxl = typeSize == .xxxLarge
-        let byMarkers = Self.columnCentre(slot, back: StripMarkers.shared.centre(.back, in: g, withBack: true, closed: true, xxxl: xxxl),
-                                          more: StripMarkers.shared.centre(.more, in: g, withBack: true, closed: true, xxxl: xxxl))
-        // With the keyboard up and no room for the pair, both slots answer the one More's place (#637): More stands
-        // there, and Back's capsule travels to it as it goes.
-        let byFit: CGPoint = { if case .merged(let y) = columnFit { CGPoint(x: byMarkers.x, y: y) } else { byMarkers } }()
-        #if DEBUG
-        // DEBUG only (#637, `-vory-standin-pick`): the column as a pick would stand it with the keyboard up.
-        let centre = standInStand.map { CGPoint(x: byFit.x, y: slot == .columnBack ? ($0.back ?? byFit.y) : $0.more) } ?? byFit
-        #else
-        let centre = byFit
-        #endif
-        let side = TopBarRoom.columnSide
-        return CGRect(x: centre.x - side / 2 - g.safeArea.leading - Self.sideInset, y: centre.y - side / 2 - g.safeArea.top - topPadding,
-                      width: side, height: side)
-    }
-    #if DEBUG
-    /// DEBUG only, never in a release build (#637, `ColumnStandIn`): with `-vory-standin-pick`, closed and with the keyboard
-    /// up, where the pick stands the column's two controls, as middles in window space; nil with no pick or no keyboard.
-    private var standInStand: (back: CGFloat?, more: CGFloat)? {
-        let g = windowGeometry
-        guard stripClosed, !inBand, let pick = StripMarkers.shared.standIn.pick, g.keyboardOverlap > 0 else { return nil }
-        let back = StripMarkers.shared.centre(.back, in: g, withBack: true, closed: true, xxxl: typeSize == .xxxLarge).y
-        return ColumnStandIn.stand(pick: pick, back: back, keyboardTop: g.bounds.height - g.safeArea.bottom - g.keyboardOverlap,
-                                   side: TopBarRoom.columnSide, pitch: TopBarRoom.stripPitch)
-    }
-    /// DEBUG only, never in a release build (#637): whether the stand-in's pick has merged the slot away (pick a: Back,
-    /// with the keyboard up where the pair doesn't fit).
-    private func standInMerges(_ slot: MorphSlot) -> Bool {
-        if slot == .columnBack, let stand = standInStand { return stand.back == nil }
-        return false
-    }
-    #endif
-    /// A closed column control's middle, window space, from the two markers' (#618): Back on its own; More on its own
-    /// marker's line, `TopBarRoom.stripPitch` under Back (closer than the system's two groups, 70 apart, with room between
-    /// the two circles, #671). Back's marker moves down with the status as Live Activities arrive, and More with it.
-    static func columnCentre(_ slot: MorphSlot, back: CGPoint, more: CGPoint) -> CGPoint {
-        slot == .columnBack ? back : CGPoint(x: more.x, y: back.y + TopBarRoom.stripPitch)
-    }
     /// On by default (2026-10-12: "the morphing is perfect"); `-vory-morph-off` brings the
     /// shipped chrome back for a comparison, in DEBUG only: Release never reads it.
     static var on: Bool {
@@ -626,10 +507,10 @@ struct MorphTopBar: View {
         return true
         #endif
     }
-    /// The bar runs where a chat pushes over the list (a phone, the closed Duo's strip): that is
-    /// the only place a morph exists. On a wide window (iPad, the open Duo) the list and the
-    /// chat stand in their own columns with the shipped chrome, each over its column.
-    static func active(_ model: AppModel) -> Bool { on && !model.wideLayout }
+    /// The bar runs on non-Duo narrow iPhones where a chat pushes over the list: that is
+    /// the only place a morph exists. On the iPhone Duo (every pose) and on a wide window
+    /// (iPad), Apple's stock navigation bars and tabs run instead.
+    static func active(_ model: AppModel) -> Bool { on && !model.wideLayout && !model.isDuo }
     /// The pages swap at once on a tab switch while the bar morphs (the pick made, "Instant
     /// swap", 2026-10-12); `-vory-morph-fade` keeps the old cross-fade for a comparison, in DEBUG only: Release never
     /// reads it.
@@ -681,14 +562,12 @@ struct MorphTopBar: View {
         #endif
         GlassEffectContainer(spacing: 10) {
             ZStack(alignment: .topLeading) {
-                // The end states, for their frames only. Up in the status band (the open Duo upright) the whole bar
-                // stands `lift` higher, a chat's row with it (like Messages, #542), so nothing travels between the list and
-                // a chat.
-                listLayout.padding(.trailing, statusClear).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-                if let chat = state.chat { chatLayout(chat).padding(.trailing, statusClear).opacity(0).allowsHitTesting(false).accessibilityHidden(true) }
+                // The end states, for their frames only.
+                listLayout.opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                if let chat = state.chat { seatedChatLayout(chat).opacity(0).allowsHitTesting(false).accessibilityHidden(true) }
                 // A pushed page's end state is the same on every page: laid out always, so the
                 // first push already knows where its Back goes.
-                pushedLayout.padding(.trailing, statusClear).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                pushedLayout.opacity(0).allowsHitTesting(false).accessibilityHidden(true)
                 // The capsules that are seen, one per slot, at the frame between the two.
                 ForEach(MorphSlot.allCases, id: \.self) { slot in capsule(slot) }
             }
@@ -703,23 +582,7 @@ struct MorphTopBar: View {
         // container, which composites its glass over anything drawn inside it (the face sat
         // behind its pill, 2026-10-12). Same inset as the measured space.
         .overlay(alignment: .topLeading) {
-            if let chat = state.chat, messagesBar, let a = chatFrames[faceSlot] {
-                // Like Messages (#542): the face on its slot's glass, then the name as plain text, one Chat info button
-                // over both. The name comes in as the morph lands, where it stays.
-                let circle = lerp(a, listFrames[faceSlot] ?? lastListFrames[faceSlot] ?? a, shown)
-                ZStack(alignment: .topLeading) {
-                    face(chat, over: circle)
-                    #if DEBUG
-                    Color.clear.frame(width: 44, height: 44)
-                        .modifier(MorphFramesProbe.RecordFace(shown: shown < 0.02))
-                        .position(faceCentre(chat, circle)).allowsHitTesting(false)
-                    #endif
-                    nameButton(chat, face: a)
-                        .opacity(Double(max(0, 1 - shown * 2.4)))
-                        .allowsHitTesting(shown < 0.02 && !state.scrubbing)
-                }
-                .padding(.horizontal, Self.sideInset).padding(.top, topPadding)
-            } else if let chat = state.chat, let a = chatFrames[.mid], let b = listFrames[.mid] {
+            if let chat = state.chat, let a = chatFrames[.mid], let b = listFrames[.mid] {
                 let mid = lerp(a, b, shown)
                 ZStack(alignment: .topLeading) {
                     face(chat, over: mid)
@@ -736,9 +599,6 @@ struct MorphTopBar: View {
                 .padding(.horizontal, Self.sideInset).padding(.top, topPadding)
             }
         }
-        .background(alignment: .topLeading) { chatBand }
-        // Up in the status band on the open Duo upright (0 elsewhere): drawn, hit and read by VoiceOver there.
-        .offset(y: -lift)
         // The bar's type stops at XXXL, as the system's own bar does: at the accessibility
         // sizes the three capsules no longer fit one row (the actions ran off the right edge
         // and the pill hid the circles, AX3 on the simulator).
@@ -764,8 +624,7 @@ struct MorphTopBar: View {
         .onChange(of: model.roomsOnScreen) { _, n in if n > 0, model.chatsPathOpen { state.roomShown() } }
         .onChange(of: chatFrames, initial: true) { _, f in
             guard !state.scrubbing else { return }
-            // Like Messages on the Duo, the thread starts under the chat's band, not under its row (2026-10-28).
-            let bottom = (f.values.map(\.maxY).max() ?? 0) + (messagesBar ? ChatBand.reach : 0)
+            let bottom = f.values.map(\.maxY).max() ?? 0
             if bottom > 0, abs(bottom - state.chatRowBottom) > 0.5 { state.chatRowBottom = bottom }
         }
         // Initial too: the bar is made afresh when a wide window narrows again.
@@ -791,11 +650,11 @@ struct MorphTopBar: View {
     // MARK: The capsules
 
     /// Whether the slot's control is a button across the slot (`CapsuleFrame.squareHit`, #584), for the set the bar is
-    /// heading to, as the slot's controls follow it: a chat's Back (but not the face's empty slot), a page's Back where the
+    /// heading to, as the slot's controls follow it: a chat's Back, a page's Back where the
     /// title was, Files' Home. A menu (More, the bot menu) and the title are not.
     private func squareHit(_ slot: MorphSlot) -> Bool {
         if shownTarget < 0.5 {
-            if state.chat != nil, chatHas(slot) { return (slot == .lead || slot == .columnBack) && !(messagesBar && slot == faceSlot) }
+            if state.chat != nil { return slot == .lead }
             return slot == .mid && (state.pushedTab != nil || state.opening)
         }
         if slot == .lead, selecting == nil, case .filesHome = tabChrome(model.selectedTab).lead { return true }
@@ -806,7 +665,7 @@ struct MorphTopBar: View {
         // Whether this page (or the chat) has the slot at all: from the page's chrome, not from
         // the measured frames (a slot that went away left a faint empty capsule on Settings).
         let chrome = tabChrome(model.selectedTab)
-        let pageHas = !slot.inColumn && (slot == .mid || (slot == .lead ? chrome.lead != nil : chrome.trail != nil))
+        let pageHas = slot == .mid || (slot == .lead ? chrome.lead != nil : chrome.trail != nil)
         // Over a group chat on Chats the bar steps aside: that page keeps its own header.
         // Inside the glass container neither a capsule's opacity nor a transition is
         // honoured, so there is no capsule at all there. A page pushed on another tab is an
@@ -814,27 +673,8 @@ struct MorphTopBar: View {
         // So does it over a page that keeps its own bar (a form with its Cancel and Save).
         // A chat's page whose chat is not there yet is away, with its Back (`opening`).
         let pushedAway = (model.selectedTab == .chats && model.chatsPathOpen && state.chat == nil && !state.opening) || state.ownBarTabs.contains(model.selectedTab)
-        // Up in the band (the open Duo upright), a chat's page that opens before its chat is there keeps the list's side
-        // capsules standing, their controls in them, until the chat comes (for `MorphState.holdLimit` at most); then they
-        // turn into Back and More level with the row. Gone at once, they grew back from nothing as the chat came: 22 pt of
-        // travel in the band (#516).
-        // Closed too (#542): there the bot circle becomes the face's, in the same place.
-        let holdSides = messagesBar && state.opening && state.holdingSides && state.chat == nil && state.pushedTab == nil && (slot == .lead || slot == .trail)
-        // A chat has its own slots (`chatHas`): closed, its Back and More stand in the status column and the list's title
-        // and trailing capsules go where they are; nothing moves from one place to another (#542).
-        let awayHas = state.chat != nil ? chatHas(slot) : (holdSides ? true : (state.pushedTab != nil || state.opening ? slot == .mid || (slot == .trail && pushedActions != nil) : pageHas))
-        let has = !pushedAway && (shownTarget < 0.5 ? awayHas : pageHas)
-        // Closed, with the keyboard up and no room for the pair (#637): Back is merged into More and its slot goes.
-        // Its control goes out of the view with it (`fits` below, where the chat's set is put up): a column slot that is
-        // only not present keeps its frame and shrinks in place, and a Back left in it was still an element on the page,
-        // half a point wide at More's middle, for VoiceOver to land on.
-        #if DEBUG
-        // DEBUG only (#637, `-vory-standin-pick a`): Back merged away with the keyboard up, for the pick's picture.
-        let fits = !(slot == .columnBack && columnMerged) && !standInMerges(slot)
-        #else
-        let fits = !(slot == .columnBack && columnMerged)
-        #endif
-        let present = has && fits
+        let awayHas = state.chat != nil ? true : (state.pushedTab != nil || state.opening ? slot == .mid || (slot == .trail && pushedActions != nil) : pageHas)
+        let present = !pushedAway && (shownTarget < 0.5 ? awayHas : pageHas)
         // Going away (a page pushed on another tab), a slot the away state does not have goes at
         // once, at the push's start: its glass cannot fade inside the container, and shrinking
         // it with the morph left the Bots + standing beside the Back as it formed (feedback on 1.5
@@ -843,43 +683,22 @@ struct MorphTopBar: View {
         let goesAtOnce = !present && state.away
         if pushedAway {
             EmptyView()
-        } else if let b = slot.inColumn ? columnFrame(slot) : (listFrames[slot] ?? lastListFrames[slot] ?? awayFrames[slot]) {
-            // A status-column slot stands where it is: it grows there as a chat comes and shrinks there as it goes.
-            let f = slot.inColumn ? b : (awayHas ? awayFrames[slot] : nil).map { lerp($0, listFrames[slot] ?? lastListFrames[slot] ?? $0, shown) } ?? b
+        } else if let b = listFrames[slot] ?? lastListFrames[slot] ?? awayFrames[slot] {
+            let f = (awayHas ? awayFrames[slot] : nil).map { lerp($0, listFrames[slot] ?? lastListFrames[slot] ?? $0, shown) } ?? b
             ZStack {
-                // Only the state that is showing takes taps: the other sits in the stack at
-                // opacity 0 and would otherwise cover it (the Back tap went nowhere).
-                // Each set is seen alone: the outgoing one is gone by a third of the way and the
-                // incoming one arrives past the half, so the capsule carries one control at a
-                // time instead of two half-faded over each other (2026-10-12, against the
-                // Claude app's morph: crisp, each element fading in place).
-                // Settled, only the shown set is mounted: a menu's label in the glass kept a
-                // ghost of the other set at opacity 0 (the list's bot chip behind Back, the
-                // list's icons behind …; 2026-10-12).
-                // These are functions of the frame drawn (`shown`), not of where the bar is
-                // heading: from the end values a push or a pop faded both sets across the whole
-                // morph, two half-drawn sets over each other, and a quick in and out restarted
-                // them from nothing (feedback on 1.5 (21)).
-                // Both sets are up for the whole flight, put up and taken down only where their
-                // opacity is 0 and with no transition of their own (a fade in on top of the one
-                // here would lag it).
                 if shown < 1 {
-                    if let chat = state.chat, chatHas(slot), fits { chatContent(slot, chat).opacity(Double(max(0, 1 - shown * 2.4))).allowsHitTesting(shownTarget < 0.5).transition(.identity) }
+                    if let chat = state.chat { chatContent(slot, chat).opacity(Double(max(0, 1 - shown * 2.4))).allowsHitTesting(shownTarget < 0.5).transition(.identity) }
                     else if let tab = state.pushedTab ?? (state.opening ? .chats : nil), slot == .mid { pageBack(tab).opacity(Double(max(0, 1 - shown * 2.4))).allowsHitTesting(shownTarget < 0.5).transition(.identity) }
                     else if slot == .trail, let acts = pushedActions { pageActionButtons(acts).opacity(Double(max(0, 1 - shown * 2.4))).allowsHitTesting(shownTarget < 0.5).transition(.identity) }
                 }
                 // Keyed by tab, so a tab switch cross-fades one page's control into the next's (at
                 // a root page only; going away or back the opacity here does it).
-                // A side held through a chat's opening keeps the list's control in it, seen, until the chat comes.
-                if shown > 0 || holdSides { listContent(slot).id(model.selectedTab).transition(state.away ? .identity : .opacity).opacity(holdSides ? 1 : Double(max(0, (shown - Self.handoff) * 2.4))).allowsHitTesting(shownTarget >= 0.5 && pageHas) }
+                if shown > 0 { listContent(slot).id(model.selectedTab).transition(state.away ? .identity : .opacity).opacity(Double(max(0, (shown - Self.handoff) * 2.4))).allowsHitTesting(shownTarget >= 0.5 && pageHas) }
             }
             // An absent slot shrinks to nothing where it was: a view's opacity does not fade
             // glass (the + panel taught that), so the capsule also drops its glass there, in
             // the one modifier so its identity holds.
-            // Absent on this page: shrunk to nothing where it was (a view's opacity does not
-            // fade glass, so the capsule also drops its glass there, in the one modifier).
             .modifier(CapsuleFrame(frame: f, present: present, pull: slot == .mid ? model.pullStates[model.selectedTab] : nil, widen: shown, slot: slot,
-                                   inPlace: slot.inColumn, bare: messagesBar && slot == faceSlot && state.chat != nil && shownTarget < 0.5,
                                    squareHit: squareHit(slot)))
             .opacity(present ? 1 : 0)
             .animation(.snappy(duration: 0.22), value: model.selectedTab)
@@ -902,53 +721,9 @@ struct MorphTopBar: View {
         model.chatRequest = .init(.profile)
     }
 
-    /// Where the face's middle stands: like Messages on the Duo, in its own slot's place (#542); elsewhere over the pill,
-    /// seated on its top (its shape's own seat).
+    /// Where the face's middle stands: seated on the pill's top (its shape's own seat).
     private func faceCentre(_ chat: ChatSession, _ mid: CGRect) -> CGPoint {
-        messagesBar ? CGPoint(x: mid.midX, y: mid.midY) : CGPoint(x: mid.midX, y: mid.minY + 10 - 22 + 44 * seatDrop(chat))
-    }
-
-    /// The name beside the face, like Messages' contact (#542): the bot's name, and the chat's title or its step (`ChatNameLines`).
-    private func nameText(_ chat: ChatSession) -> some View {
-        let label = chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName
-        return ChatNameLines(name: label, line: chat.isRunning ? (chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : chat.title))
-    }
-
-    /// The face and the name as one button, Chat info, as the pill was (#542): a tap opens Bot info and the face
-    /// reacts; a long press offers Rename chat and Bot info, and VoiceOver has both as actions. 44 pt tall at least.
-    private func nameButton(_ chat: ChatSession, face a: CGRect) -> some View {
-        let r = CGRect(x: a.minX, y: min(a.minY, nameFrame.minY), width: max(a.width, nameFrame.maxX - a.minX),
-                       height: max(a.height, nameFrame.height))
-        let button = Button { openBotInfo(chat) } label: {
-            HStack(spacing: ChatNameLines.faceGap) {
-                Color.clear.frame(width: 44, height: 44)   // the face's room: `face` draws it
-                nameText(chat)
-                    #if DEBUG
-                    .modifier(MorphFramesProbe.Mark(key: "name"))
-                    #endif
-            }
-            .frame(width: r.width, height: r.height, alignment: .leading).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        return Group {
-            if axSize {
-                button.accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
-            } else {
-                button.contextMenu {
-                    Button { model.chatRequest = .init(.rename) } label: { Label("Rename chat", systemImage: "pencil") }
-                    Button { model.chatRequest = .init(.profile) } label: { Label("Bot info", systemImage: "person.text.rectangle") }
-                }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
-        .accessibilityAddTraits([.isButton, .isHeader])
-        .accessibilityAction { openBotInfo(chat) }
-        .accessibilityAction(named: "Rename chat") { model.chatRequest = .init(.rename) }
-        .accessibilityAction(named: "Bot info") { model.chatRequest = .init(.profile) }
-        .accessibilitySortPriority(2)
-        .accessibilityIdentifier("chat.titlePill")
-        .position(x: r.midX, y: r.midY)
+        CGPoint(x: mid.midX, y: mid.minY + 10 - 22 + 44 * seatDrop(chat))
     }
 
     private func face(_ chat: ChatSession, over mid: CGRect) -> some View {
@@ -960,8 +735,7 @@ struct MorphTopBar: View {
             // Seated on the pill by its base, 10 pt over the top edge plus the shape's own seat:
             // a 44-pt face seated this low lets the row sit 18 pt under the bar's top with the
             // head's top at 50 pt, under the Dynamic Island's edge (2026-10-12: the
-            // buttons were too far down, the head must stay off the island). Like Messages on
-            // the Duo, in its own slot's place instead (`faceCentre`).
+            // buttons were too far down, the head must stay off the island).
             .position(faceCentre(chat, mid))
             .allowsHitTesting(false)
     }
@@ -971,39 +745,17 @@ struct MorphTopBar: View {
                width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
     }
 
+    /// A chat's own control in a slot: Back, the pill, More (non-Duo iPhones).
     @ViewBuilder private func chatContent(_ slot: MorphSlot, _ chat: ChatSession) -> some View {
         switch slot {
-        // Like Messages (#542): the face's slot carries nothing (`nameButton` takes its taps, `CapsuleFrame.bare` its glass);
-        // closed, Back and More stand in the status column, Back first for VoiceOver.
-        case _ where slot == faceSlot && messagesBar:
-            Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
-        // VoiceOver's order in every posture: Back, Chat info (`nameButton`, 2), More.
-        case .columnBack:
-            chatContent(.lead, chat, plain: true).accessibilitySortPriority(3)
-        case .columnMore:
-            chatContent(.trail, chat, plain: true).accessibilitySortPriority(1)
-        case .lead where messagesBar:
-            chatContent(.lead, chat, plain: true).accessibilitySortPriority(3)
-        case .trail where messagesBar:
-            chatContent(.trail, chat, plain: true).accessibilitySortPriority(1)
-        default:
-            chatContent(slot, chat, plain: true)
-        }
-    }
-
-    /// A chat's own control in a slot, wherever the slot stands: Back, the pill, More.
-    @ViewBuilder private func chatContent(_ slot: MorphSlot, _ chat: ChatSession, plain: Bool) -> some View {
-        switch slot {
-        case .lead, .columnBack:
-            let side = slot.inColumn ? TopBarRoom.columnSide : 44
+        case .lead:
             Button { model.chatRequest = .init(.back) } label: {
-                Image(systemName: "chevron.left").font(.title3.weight(.semibold)).frame(width: side, height: side).contentShape(.rect)
+                Image(systemName: "chevron.left").font(.title3.weight(.semibold)).frame(width: 44, height: 44).contentShape(.rect)
             }
             .buttonStyle(MorphPressStyle(kind: .circle))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Back").accessibilityIdentifier("chat.back").accessibilityAddTraits(.isButton)
-            // A touch takes it across its square, 44 pt in the row and `TopBarRoom.columnSide` in the closed column (its
-            // slot's `squareHit`, #584); VoiceOver activates it through the action.
+            // A touch takes it across its 44 pt square (its slot's `squareHit`, #584); VoiceOver activates it through the action.
             .accessibilityAction { model.chatRequest = .init(.back) }
             .accessibilityShowsLargeContentViewer { Label("Back", systemImage: "chevron.left") }
         case .mid:
@@ -1026,21 +778,12 @@ struct MorphTopBar: View {
                 .accessibilityAddTraits([.isButton, .isHeader])
                 .accessibilityAction { model.chatRequest = .init(.profile) }
                 .accessibilityIdentifier("chat.titlePill")
-        case .trail, .columnMore:
-            let side = slot.inColumn ? TopBarRoom.columnSide : 44
+        case .trail:
             Menu {
-                // Merged over the keyboard in the closed column (#637): Back is here, first, with its own action. The
-                // column's More comes here as the row's trailing control (`chatContent(_:_:)` hands it on as `.trail`), so
-                // the fit alone decides: it is merged only in the closed column with the keyboard up, where the row has
-                // no trailing control of its own.
-                if columnFit.backInMenu {
-                    Button { model.chatRequest = .init(.back) } label: { MenuLabel("Back", systemImage: "chevron.left") }
-                    Divider()
-                }
                 ChatMenuItems(chat: chat, onProfile: { model.chatRequest = .init(.profile) }, onRename: { model.chatRequest = .init(.rename) },
                               onContext: { model.chatRequest = .init(.context) }, onNewChat: { model.chatRequest = .init(.newChat) }, onClose: { model.chatRequest = .init(.close) })
             } label: {
-                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: side, height: side).contentShape(.circle)
+                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44).contentShape(.circle)
             }
             .menuStyle(.button).buttonStyle(MorphPressStyle(kind: .circle))
             .accessibilityLabel("Chat options")
@@ -1102,9 +845,27 @@ struct MorphTopBar: View {
                 trailButtons([(model.filesShowHidden ? "eye" : "eye.slash", model.filesShowHidden ? "Hide hidden files" : "Show hidden files", "files.hidden", { model.pageRequest = .init(.filesToggleHidden) }),
                               ("square.and.arrow.up", "Upload", "files.upload", { model.pageRequest = .init(.filesUpload) })])
             case .boardActions:
-                // The board's … menu needs its store (nudge, refresh): the page's own until wired.
-                trailButtons([("ellipsis.circle", "Board options", "board.options", {}),
-                              ("plus", "Add task", "board.new", { model.pageRequest = .init(.boardNew) })])
+                // #755: the board's options menu at the Board tab's root, wired as its Add is: each item asks the page
+                // (`pageRequest`), which answers with its store (KanbanView). It was an empty button here, with the working
+                // menu in the page's own toolbar, hidden under this bar.
+                // The same row as `trailButtons` draws (its footprint is what `trailIcons` measures), with the menu first.
+                HStack(spacing: BarIcon.spacing) {
+                    Menu {
+                        Button { model.pageRequest = .init(.boardNudge) } label: { Label("Nudge Dispatcher", systemImage: "hare") }
+                        Button { model.pageRequest = .init(.boardRefresh) } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    } label: { Image(systemName: "ellipsis.circle").contentShape(.rect) }
+                    .menuStyle(.button).buttonStyle(MorphPressStyle(kind: .icon)).barIconHitArea()
+                    .accessibilityLabel("Board options").accessibilityIdentifier("board.options")
+                    .accessibilityShowsLargeContentViewer { Label("Board options", systemImage: "ellipsis.circle") }
+                    Button { model.pageRequest = .init(.boardNew) } label: { Image(systemName: "plus").contentShape(.rect) }
+                        .buttonStyle(MorphPressStyle(kind: .icon)).barIconHitArea()
+                        .accessibilityElement(children: .ignore).accessibilityLabel("Add task").accessibilityAddTraits(.isButton)
+                        .accessibilityAction { model.pageRequest = .init(.boardNew) }
+                        .accessibilityShowsLargeContentViewer { Label("Add task", systemImage: "plus") }
+                        .accessibilityIdentifier("board.new")
+                }
+                .font(.body.weight(.medium)).foregroundStyle(.tint)
+                .padding(.horizontal, BarIcon.endPadding).frame(height: 44)
             case .sessionsOptions:
                 Menu {
                     Button { model.pageRequest = .init(.sessionsAdvanced) } label: { Label("Advanced", systemImage: "internaldrive") }
@@ -1117,9 +878,6 @@ struct MorphTopBar: View {
             case nil: EmptyView()
             }
             }
-        // Only a chat has the status column's slots.
-        case .columnBack, .columnMore:
-            EmptyView()
         }
     }
 
@@ -1299,28 +1057,7 @@ struct MorphTopBar: View {
         .accessibilityShowsLargeContentViewer { Label("Back", systemImage: "chevron.left") }
     }
 
-    @ViewBuilder private func chatLayout(_ chat: ChatSession) -> some View {
-        if messagesBar {
-            // Like Messages (#542), level with the list's row: nothing is seated over anything. Up in the band: Back (the
-            // bot circle's place), the face in the title capsule's place, the name, More. Closed: the face in the bot
-            // circle's place and the name; Back and More stand in the status column (`columnFrame`).
-            HStack(spacing: 0) {
-                Color.clear.frame(width: 44, height: 44).measured(.lead, into: $chatFrames)
-                if inBand {
-                    Color.clear.frame(width: 44, height: 44).measured(.mid, into: $chatFrames).padding(.leading, Self.faceGap)
-                }
-                nameText(chat).hidden()
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("morph")) } action: { nameFrame = $0 }
-                    .padding(.leading, ChatNameLines.faceGap)
-                Spacer(minLength: 8)
-                if inBand { Color.clear.frame(width: 44, height: 44).measured(.trail, into: $chatFrames) }
-            }
-        } else {
-            seatedChatLayout(chat)
-        }
-    }
-
-    /// Elsewhere (a phone, an iPad window): the pill with the face seated on it.
+    /// Non-Duo narrow iPhone: the pill with the face seated on it.
     private func seatedChatLayout(_ chat: ChatSession) -> some View {
         // The chat's row sits a little lower than the list's: the seated face rises over the
         // pill's top, and at the list's height it went up under the Dynamic Island.
@@ -1403,13 +1140,6 @@ private struct CapsuleFrame: ViewModifier {
     var widen: CGFloat = 1
     /// The capsule's slot, for the DEBUG frames readout (`MorphFramesProbe`).
     var slot: MorphSlot? = nil
-    /// A status-column slot (the closed Duo, #542): it keeps its frame where it stands and grows from its own middle as a
-    /// chat comes, shrinking there as it goes. From a zero frame its corner rode from its middle into place, 22 pt down
-    /// and right of where it rests at first (the gate's frame log).
-    var inPlace = false
-    /// The face's slot while a chat shows on the Duo: its frame as ever, so nothing in the morph moves, but no glass, so
-    /// the face stands on nothing, as a contact's photo does in Messages (2026-10-28, #542).
-    var bare = false
     /// The slot's control is a button across the slot (a chat's Back, a page's Back, Files' Home): it takes touches across
     /// the slot's whole frame, as the system's bar buttons do, and the shield covers that frame (#584).
     var squareHit = false
@@ -1417,23 +1147,22 @@ private struct CapsuleFrame: ViewModifier {
     @ScaledMetric(relativeTo: .headline) private var side: CGFloat = 15
     func body(content: Content) -> some View {
         let open = pull.map { $0.refreshing || $0.shown > 0 } ?? false
-        let width = inPlace ? frame.width : present ? frame.width + (open ? side * 1.4 * widen : 0) : 0
+        let width = present ? frame.width + (open ? side * 1.4 * widen : 0) : 0
         content
-            .frame(width: width, height: present || inPlace ? frame.height : 0)
+            .frame(width: width, height: present ? frame.height : 0)
             #if DEBUG
             .modifier(MorphFramesProbe.Record(slot: slot, present: present))
             #endif
             // The page's glass under the capsule stays still when it is touched (#344).
             .barShieldShape(square: squareHit)
             .clipShape(.capsule)
-            .glassEffect(present && !bare ? .regular : .identity, in: .capsule)
+            .glassEffect(present ? .regular : .identity, in: Capsule())
             // The glass's capsule is its hit shape as well: on a 44 pt slot a circle, so a touch at a corner went to what's
             // under the bar. A button's slot takes the whole square (#584). A menu's slot (More, the bot menu) keeps the
             // circle: its own button is round, and a square around it would take touches it doesn't answer. The empty set
             // of kinds leaves every other slot as it was, without a second view for the capsule.
-            .contentShape(squareHit ? ContentShapeKinds.interaction : [], .rect)
-            .scaleEffect(inPlace && !present ? 0.01 : 1)
-            .position(x: present || inPlace ? frame.minX + width / 2 : frame.midX, y: frame.midY)
+            .contentShape(squareHit ? ContentShapeKinds.interaction : [], Rectangle())
+            .position(x: present ? frame.minX + width / 2 : frame.midX, y: frame.midY)
             // With the wheel's own slot: one snappy step open, and closed after the refresh.
             .animation(.snappy(duration: 0.3), value: open)
     }
@@ -1621,10 +1350,8 @@ enum MorphFramesProbe {
     @MainActor static var marks: [String: CGRect] = [:]
     @MainActor static var summary: String {
         let f = { (n: String, r: CGRect) in "\(n) \(Int(r.minX.rounded())) \(Int(r.minY.rounded())) \(Int(r.width.rounded())) \(Int(r.height.rounded()))" }
-        // The closed column's pitch as its width, for the UI tests' check of More (#618), never a second copy of it there.
         return (MorphSlot.allCases.compactMap { s in frames[s].map { f("\(s)", $0) } } + [face.map { f("face", $0) }].compactMap { $0 }
-                + marks.keys.sorted().compactMap { k in marks[k].map { f(k, $0) } }
-                + [f("stripPitch", CGRect(x: 0, y: 0, width: TopBarRoom.stripPitch, height: 1))])
+                + marks.keys.sorted().compactMap { k in marks[k].map { f(k, $0) } })
             .joined(separator: ";")
     }
     /// With `-vory-morph-log`: a view's frame (global) in the log each time it changes, "<wall time> <name> x y w h".

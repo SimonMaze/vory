@@ -27,8 +27,8 @@ final class WatchSync: NSObject, WCSessionDelegate {
         lastStore = store
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
-        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { pending = store; return }
-        let secrets = Self.contextSecrets(store)
+        guard !store.isUnreadable, session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
+              let secrets = Self.contextSecretsIfReadable(store) else { pending = store; return }
         guard let cdata = try? JSONEncoder().encode(store.connections), let sdata = try? JSONEncoder().encode(secrets) else { return }
         var ctx: [String: Any] = ["connections": cdata, "secrets": sdata, "sent": Date().timeIntervalSince1970]
         // The demo too (#502), named with its flag: the Watch shows it through this phone and keeps nothing of it
@@ -60,6 +60,17 @@ final class WatchSync: NSObject, WCSessionDelegate {
     /// The secrets the watch gets: what signs a call, never the refresh token. With both devices
     /// rotating one session, the next context overwrote the watch's newer secrets with the
     /// phone's older ones.
+    static func contextSecretsIfReadable(_ store: ConnectionStore) -> [String: GatewaySecrets]? {
+        guard !store.isUnreadable else { return nil }
+        var secrets: [String: GatewaySecrets] = [:]
+        for c in store.connections {
+            guard var s = store.secretsIfReadable(for: c.id) else { return nil }
+            s.refreshToken = nil
+            secrets[c.id.uuidString] = s
+        }
+        return secrets
+    }
+
     static func contextSecrets(_ store: ConnectionStore) -> [String: GatewaySecrets] {
         var secrets: [String: GatewaySecrets] = [:]
         for c in store.connections {
@@ -83,6 +94,11 @@ final class WatchSync: NSObject, WCSessionDelegate {
 
     private func flushPending() {
         if let s = pending { pending = nil; push(store: s) }
+    }
+
+    func flushIfNeeded() {
+        flushPending()
+        sendIfStale()
     }
 
     /// The store, from the app's launch (#502): the context this phone last sent may still name the demo, held in
@@ -231,7 +247,9 @@ final class WatchSync: NSObject, WCSessionDelegate {
         }
         guard let request = RelayWire.request(from: m, assembled: assembled) else { return RelayWire.unavailable("The iPhone could not read the request.") }
         guard let api = api(for: m["gateway"] as? String, model: model) else {
-            var answer = RelayWire.unavailable("This gateway is not on the iPhone any more.")
+            let wanted = (m["gateway"] as? String).flatMap(UUID.init(uuidString:)) ?? model.store.activeConnectionID
+            let unreadable = model.store.isUnreadable || (wanted.map { model.store.secretsIfReadable(for: $0) == nil } ?? false)
+            var answer = RelayWire.unavailable(unreadable ? "Your iPhone is still locked." : "This gateway is not on the iPhone any more.")
             // The demo, ended here before the Watch had the context (#502): it leaves it at once.
             let asked = (m["gateway"] as? String).flatMap(UUID.init(uuidString:))
             if WatchDemoRules.demoEnded(requested: asked, phoneInDemo: model.store.demo != nil) { answer[WatchDemoRules.demoEndedKey] = true }
@@ -253,12 +271,13 @@ final class WatchSync: NSObject, WCSessionDelegate {
         if let rt = model.runtime, rt.connection.id == wanted { return rt.api }
         guard let id = wanted, let c = model.store.connection(id: id) else { return nil }
         let store = model.store
-        let secrets = store.secrets(for: id)
+        guard let secrets = store.secretsIfReadable(for: id) else { return nil }
         // Kept while the credentials are the same: a sign-in on the phone makes a new one.
         if let cached = spareAPIs[id], cached.secrets == secrets, cached.gateway == c.gateway { return cached.api }
         let api = HermesAPI(gateway: c.gateway, signer: RequestSigner(authMode: c.authMode, secrets: secrets))
         Task { await api.setRefresher { @MainActor in
-            let renewed = try await NativeAuthClient.refresh(gateway: c.gateway, secrets: store.secrets(for: id))
+            guard let current = store.secretsIfReadable(for: id) else { throw HermesAPIError.transport("Your iPhone is locked.") }
+            let renewed = try await NativeAuthClient.refresh(gateway: c.gateway, secrets: current)
             store.saveSecrets(renewed, for: id)
             return RequestSigner(authMode: c.authMode, secrets: renewed)
         } }

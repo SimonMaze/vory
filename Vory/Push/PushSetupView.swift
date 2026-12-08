@@ -16,6 +16,10 @@ struct PushSetupView: View {
     @State private var showCompanionSignIn = false
     @State private var confirmStartOver = false
     @State private var confirmQuit = false
+    #if DEBUG
+    /// `-vory-setup-signin` was read: the wizard opened on the sign-in step once, and a later appearance leaves it be.
+    @State private var openedOnSignIn = false
+    #endif
 
     private var rt: GatewayRuntime? { model.runtime }
 
@@ -82,7 +86,7 @@ struct PushSetupView: View {
 
     /// What Vory says: the step's guidance, or a nudge onward once it is done.
     private var says: String {
-        if isDone(step) { return step == .overview ? "That's it! \(DeviceWords.CompanionBrings) are all yours." : "That's done — \(DeviceWords.tap) Continue." }
+        if isDone(step) { return step == .overview ? "That's it! \(DeviceWords.CompanionBrings) are all yours." : "That's done. \(DeviceWords.Tap) Continue." }
         return hint(for: step)
     }
     /// A turn on each new step, and again the moment a step completes.
@@ -108,7 +112,7 @@ struct PushSetupView: View {
         .overlay(alignment: .topLeading) {
             if let p = step.previous {
                 Button { go(to: p) } label: {
-                    Image(systemName: "chevron.left").font(.body.weight(.semibold)).frame(width: 40, height: 40)
+                    Image(systemName: "chevron.left").font(.body.weight(.semibold)).foregroundStyle(.primary).frame(width: 40, height: 40)
                 }
                 .buttonStyle(.glass).buttonBorderShape(.circle)
                 .disabled(locked)
@@ -125,7 +129,7 @@ struct PushSetupView: View {
             if case .success(let url) = result { setup.importKey(url) }
         }
         .sheet(isPresented: $showCompanionSignIn) {
-            if let rt { CompanionSignInSheet(runtime: rt) { secrets in setup.companionSecrets = secrets; setup.rememberCompanionSecrets(for: rt) }.sheetFrame().withAppModel() }
+            if let rt { CompanionSignInSheet(runtime: rt) { secrets in setup.signInCompanion(secrets, runtime: rt) }.sheetFrame().withAppModel() }
         }
         .alert("Cancel setup?", isPresented: $confirmQuit) {
             Button("Cancel setup", role: .destructive) { if let rt { setup.startOver(runtime: rt) }; dismiss() }
@@ -140,6 +144,10 @@ struct PushSetupView: View {
             Text("Clears the address, the companion sign-in and \(DeviceWords.this)'s progress. Nothing on the gateway changes until you install again.")
         }
         .task {
+            #if DEBUG
+            // `-vory-setup-signin`: open on the sign-in step, so its row can be looked at without the first step's push setup.
+            if !openedOnSignIn, ProcessInfo.processInfo.arguments.contains("-vory-setup-signin") { openedOnSignIn = true; step = .signIn }
+            #endif
             if setup.teamID.isEmpty { setup.teamID = ProvisioningProfile.teamID ?? "" }
             guard let rt else { return }
             await setup.prepare(runtime: rt)
@@ -171,6 +179,7 @@ struct PushSetupView: View {
         switch s {
         case .apple: return "Allow notifications, then \(DeviceWords.tap) Register."
         case .address: return "Where the companion finds Hermes — usually \(DeviceWords.this)'s URL."
+        case .signIn where setup.signInRefused: return "That sign-in was turned down. Sign in again below."
         case .signIn: return "Its own login — same account as the dashboard."
         case .install: return setup.installedOnGateway ? "Installed. Restart when the timer ends, or \(DeviceWords.tap) Restart now." : "One \(DeviceWords.tap) puts everything on the Gateway."
         case .start: return locked ? "Hold on, the Gateway is restarting…" : "Waiting for the companion's first heartbeat."
@@ -183,7 +192,7 @@ struct PushSetupView: View {
         switch s {
         case .apple: return setup.appleReady(push: model.push)
         case .address: return setup.addressValid
-        case .signIn: if setup.alreadyServing { return true }; if case .needsSignIn = setup.credential(for: rt) { return false } else { return true }
+        case .signIn: if setup.alreadyServing { return true }; if case .needsSignIn = setup.credential(for: rt) { return false } else { return !setup.signInRefused }
         case .install: return (setup.installedOnGateway || setup.alreadyServing) && !setup.restartPending
         case .start: return setup.companionHealthy
         case .overview: return setup.companionHealthy && setup.testPassed
@@ -214,7 +223,9 @@ struct PushSetupView: View {
                 Button { if let rt { setup.markCompleted(for: rt) }; dismiss() } label: {
                     Text("Done").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(.blue)
                 .disabled(locked || !isDone(.overview) || !doneSettled)
                 .accessibilityIdentifier("setup.done")
             } else {
@@ -225,17 +236,19 @@ struct PushSetupView: View {
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(.blue)
                 .disabled(!isDone(step) || locked)
                 .accessibilityIdentifier("setup.continue")
             }
             if step == .apple {
                 Button("Exit") { dismiss() }
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.primary)
                     .accessibilityIdentifier("setup.exit")
             } else if step != .overview {
                 Button("Cancel setup") { confirmQuit = true }
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.primary)
                     .disabled(locked)
                     .accessibilityIdentifier("setup.cancel")
             } else {
@@ -358,15 +371,21 @@ struct PushSetupView: View {
         Section {
             switch setup.credential(for: rt) {
             case .sessionToken:
-                Label("Uses this gateway's session token", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                Label("Uses this gateway's session token", systemImage: "checkmark.circle")
             case .needsSignIn:
-                Button { showCompanionSignIn = true } label: { Label("Sign in for the companion", systemImage: "person.badge.key") }
+                Button { showCompanionSignIn = true } label: { Label("Sign in for the companion", systemImage: "person.badge.key").foregroundStyle(.primary) }
                 Text("This gateway has its auth gate on, so the session token is refused. The companion gets its own sign-in — separate from \(DeviceWords.this)'s — and refreshes it itself.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote)
             case .ready(let provider):
-                Label("Signed in\(provider.map { " via \($0)" } ?? "")\(setup.companionSecrets?.userId.map { " as \($0)" } ?? "")", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                Button { showCompanionSignIn = true } label: { Label("Sign in again", systemImage: "person.badge.key") }
-                Button(role: .destructive) { withAnimation(.snappy) { setup.signOutCompanion(runtime: rt) } } label: { Label("Sign out the companion", systemImage: "person.slash") }
+                if setup.signInRefused {
+                    Label { Text("The gateway turned down the companion's sign-in") } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true) }
+                    Text("Sign in again, then install, so the companion gets the new sign-in. A Hermes update can end every sign-in once.")
+                        .font(.footnote)
+                } else {
+                    Label { Text("Signed in\(provider.map { " via \($0)" } ?? "")\(setup.companionSecrets?.userId.map { " as \($0)" } ?? "")") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true) }
+                }
+                Button { showCompanionSignIn = true } label: { Label("Sign in again", systemImage: "person.badge.key").foregroundStyle(.primary) }
+                Button(role: .destructive) { withAnimation(.snappy) { setup.signOutCompanion(runtime: rt) } } label: { Label("Sign out the companion", systemImage: "person.slash").foregroundStyle(.primary) }
             }
         } header: { sectionHeader("Credentials") } footer: {
             Text("Same account as the dashboard. Written into the companion's config at install.")
@@ -1263,6 +1282,7 @@ final class PushSetupModel {
     var teamID = ""
     var gatewayURL = ""
     var companionSecrets: GatewaySecrets?
+    private(set) var companionSecretsUnreadable = false
     var uploading = false
     var uploaded: [String] = []
     var uploadedAt: Date?
@@ -1293,6 +1313,15 @@ final class PushSetupModel {
         guard let hb = heartbeat, hb.connected == true, !runningOlderCode, installedScriptMatches else { return false }
         return Date().timeIntervalSince(Date(timeIntervalSince1970: hb.updatedAt)) <= Self.heartbeatSeconds * 6
     }
+    /// Whether the companion's own heartbeat says the gateway turned down its sign-in (#764): the heartbeat is
+    /// fresh, the companion isn't connected, and its error holds the companion's own words for it. A stale
+    /// heartbeat, none, or any other error leaves the row as it was: at worst a "Signed in" that's out of date,
+    /// never a wrong "turned down".
+    static func companionSignInRefused(_ heartbeat: CompanionHeartbeat?, now: Date) -> Bool {
+        // The companion's words, from server/hermes-push/hermes_push.py; its own tests pin them too.
+        guard let hb = heartbeat, hb.connected == false, let error = hb.error, error.contains("sign-in rejected") else { return false }
+        return now.timeIntervalSince(Date(timeIntervalSince1970: hb.updatedAt)) <= heartbeatSeconds * 6
+    }
 
     func appleReady(push: PushRegistrar) -> Bool {
         guard push.authorization == .authorized || push.authorization == .provisional, push.registeredAt != nil else { return false }
@@ -1313,8 +1342,21 @@ final class PushSetupModel {
         else { registerOutcome = "Registered \(Date().formatted(date: .omitted, time: .shortened)): device file published to the gateway" + (PushRelay.isConfigured ? " and \(DeviceWords.the) registered with the relay." : ".") }
     }
 
+    /// True after signing in on this screen until the companion connects or a newly uploaded config has had time
+    /// to reload, so the previous token's rejected heartbeat does not keep flagging the new sign-in before install.
+    var freshSignIn = false
+    var signInRefused: Bool { !freshSignIn && Self.companionSignInRefused(heartbeat, now: Date()) }
+
+    func signInCompanion(_ secrets: GatewaySecrets, runtime rt: GatewayRuntime) {
+        companionSecrets = secrets
+        freshSignIn = true
+        uploadedAt = nil
+        rememberCompanionSecrets(for: rt)
+    }
+
     func signOutCompanion(runtime rt: GatewayRuntime) {
         companionSecrets = nil
+        freshSignIn = false
         rememberCompanionSecrets(for: rt)
     }
 
@@ -1896,12 +1938,25 @@ final class PushSetupModel {
     private static func secretsAccount(_ rt: GatewayRuntime) -> String { "companion-secrets." + rt.connection.id.uuidString }
 
     func restore(for rt: GatewayRuntime) {
-        if companionSecrets == nil { companionSecrets = Keychain.getCodable(GatewaySecrets.self, account: Self.secretsAccount(rt)) }
+        guard companionSecrets == nil else {
+            if companionSecretsUnreadable { companionSecretsUnreadable = false }
+            return
+        }
+        switch Keychain.read(account: Self.secretsAccount(rt)) {
+        case .data(let data):
+            companionSecrets = try? JSONDecoder().decode(GatewaySecrets.self, from: data)
+            if companionSecretsUnreadable { companionSecretsUnreadable = false }
+        case .absent:
+            if companionSecretsUnreadable { companionSecretsUnreadable = false }
+        case .unreadable:
+            if !companionSecretsUnreadable { companionSecretsUnreadable = true }
+        }
     }
 
     /// Everything a screen needs before it shows: remembered sign-in, the address in use, the heartbeat.
     func prepare(runtime rt: GatewayRuntime) async {
         companionCheckedAt = nil   // "Checking…" until this visit's read-back lands
+        freshSignIn = false
         restore(for: rt)
         // Prefilled with the address the companion uses right now; the phone's own URL before the first install.
         if gatewayURL.isEmpty, let inUse = await gatewayURLFromConfig(runtime: rt) { gatewayURL = inUse }
@@ -1921,8 +1976,21 @@ final class PushSetupModel {
     }
 
     func rememberCompanionSecrets(for rt: GatewayRuntime) {
-        guard let s = companionSecrets else { Keychain.delete(account: Self.secretsAccount(rt)); return }
-        try? Keychain.setCodable(s, account: Self.secretsAccount(rt))
+        let account = Self.secretsAccount(rt)
+        guard let s = companionSecrets else {
+            if case .unreadable(let status) = Keychain.read(account: account) {
+                companionSecretsUnreadable = true
+                error = "The companion's saved sign-in can't be changed until \(DeviceWords.this) is unlocked (\(KeychainError(status: status).localizedDescription))."
+                return
+            }
+            companionSecretsUnreadable = false
+            Keychain.delete(account: account)
+            return
+        }
+        do {
+            try Keychain.setCodable(s, account: account)
+            companionSecretsUnreadable = false
+        } catch { self.error = error.localizedDescription }
     }
 
     // MARK: Companion status
@@ -2009,10 +2077,12 @@ final class PushSetupModel {
     func checkCompanion(runtime rt: GatewayRuntime) async {
         checkingCompanion = true; defer { checkingCompanion = false }
         companionCheckError = nil
+        if companionSecretsUnreadable { restore(for: rt) }
         guard let home = rt.profileHome else { companionCheckError = "The gateway did not report its home folder."; return }
         do {
             let manifest = try await readManagedText(rt, path: "\(home)/plugins/vory-push/plugin.yaml")
             installedVersion = manifest.map { $0.firstMatch(of: /version: "([^"]+)"/).map { String($0.1) } ?? "?" }
+            if let push = rt.pushRegistrar as? PushRegistrar { _ = push.reloadInstallIDIfUnreadable() }
             if let push = rt.pushRegistrar as? PushRegistrar, let dev = try await readManagedText(rt, path: "\(pushDir(for: rt))/devices/\(push.installID).json"),
                let obj = try? JSONDecoder().decode(JSONValue.self, from: Data(dev.utf8)) {
                 if let t = obj["live_activity_token"]?.stringValue, !t.isEmpty {
@@ -2027,6 +2097,7 @@ final class PushSetupModel {
             }
             if let text = try await readManagedText(rt, path: "\(pushDir(for: rt))/status.json"), let data = text.data(using: .utf8) {
                 heartbeat = try JSONDecoder().decode(CompanionHeartbeat.self, from: data)
+                if heartbeat?.connected == true || (uploadedAt.map { Date().timeIntervalSince($0) > Self.heartbeatSeconds * 2 } ?? false) { freshSignIn = false }
             } else {
                 heartbeat = nil
             }
@@ -2055,7 +2126,16 @@ final class PushSetupModel {
             if keyData == nil { return "This build has no push relay, so it needs your APNs .p8 key first (step 1)." }
             if keyID.isEmpty || teamID.count != 10 { return "The Key ID and a 10-character Team ID are needed (step 1)." }
         }
+        if rt.connection.authMode != .sessionToken, companionSecretsUnreadable {
+            return "The companion's saved sign-in can't be read until \(DeviceWords.this) is unlocked. Unlock it and try again."
+        }
         if case .needsSignIn = credential(for: rt) { return "Sign in for the companion first." }
+        if rt.connection.authMode == .sessionToken, rt.connection.lacksCredentials(rt.secrets) {
+            return "This gateway's session token can't be read right now. Unlock \(DeviceWords.this) or sign in to the gateway again first."
+        }
+        if rt.connection.hasAccessHeaders, !rt.secrets.access.isConfigured {
+            return "This gateway's Access headers can't be read until \(DeviceWords.this) is unlocked. Unlock it and try again."
+        }
         return nil
     }
 
@@ -2108,6 +2188,9 @@ final class PushSetupModel {
     func upload(runtime rt: GatewayRuntime) async {
         uploading = true; defer { uploading = false }
         uploaded = []; error = nil; uploadedAt = nil
+        // A sign-in that couldn't be read is read again here, never in uploadBlocker (a view reads that one).
+        if companionSecretsUnreadable { restore(for: rt) }
+        if let blocker = uploadBlocker(for: rt) { error = blocker; return }
         let dir = pushDir(for: rt)
         guard let script = Bundle.main.url(forResource: "hermes_push", withExtension: "py", subdirectory: "hermes-push") ?? Bundle.main.url(forResource: "hermes_push", withExtension: "py"),
               let installer = Bundle.main.url(forResource: "install", withExtension: "sh", subdirectory: "hermes-push") ?? Bundle.main.url(forResource: "install", withExtension: "sh"),
@@ -2186,7 +2269,7 @@ struct CompanionSignInSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Signs the relay in to \(runtime.connection.name) with its own credentials. Use the same account you use for the dashboard.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Signs the relay in to \(runtime.connection.name) with its own credentials. Use the same account you use for the dashboard.").font(.footnote)
                 }
                 if runtime.connection.authMode == .password {
                     Section {

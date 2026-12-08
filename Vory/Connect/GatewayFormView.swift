@@ -103,6 +103,7 @@ struct GatewayFormView: View {
     /// Whether this device can guard a remembered sign-in (it has a passcode), and with what.
     @State private var canRemember = true
     @State private var guardName = "Passcode"
+    @State private var existingSecretsUnreadable = false
 
     /// A bare address on a home network or tailnet means plain http (no certificate there);
     /// anywhere else, https. Typing the scheme always wins.
@@ -305,7 +306,7 @@ struct GatewayFormView: View {
                         .textContentType(.oneTimeCode).autocorrectionDisabled()
                         .accessibilityIdentifier("gateway.sessionToken")
                         .focused($field, equals: .token)
-                    Text("The dashboard's HERMES_DASHBOARD_SESSION_TOKEN. Used when the gateway has no auth gate (loopback / trusted network).")
+                    Text("The dashboard's HERMES_DASHBOARD_SESSION_TOKEN, or after a Hermes update, the token in ~/.hermes/webapp/session-token on the gateway machine. Used when the gateway has no auth gate (loopback / trusted network).")
                         .font(.footnote).foregroundStyle(.secondary)
                 case .password:
                     providerPicker
@@ -455,7 +456,12 @@ struct GatewayFormView: View {
         kind = ConnectionKind(rawValue: c.connectionKind ?? "") ?? (c.hasAccessHeaders ? .cloudflare : c.gateway.isTailscaleHost ? .tailscale : c.gateway.isPrivateHost ? .local : .other)
         authMode = c.authMode
         providerName = c.authProvider ?? ""
-        let s = model.store.secrets(for: c.id)
+        guard let s = model.store.secretsIfReadable(for: c.id) else {
+            existingSecretsUnreadable = true
+            errorMessage = ConnectionStoreError.secretsUnreadable.errorDescription
+            return
+        }
+        existingSecretsUnreadable = false
         sessionToken = s.sessionToken ?? ""
         // Read again if it could not be at launch (the phone was locked then).
         if !model.store.remembered.isKnown { model.store.remembered.reload() }
@@ -464,6 +470,25 @@ struct GatewayFormView: View {
         cfClientId = s.access.clientId
         cfClientSecret = s.access.clientSecret
         if s.bearer != nil { bearerSecrets = s }
+    }
+
+    private func reloadExistingSecretsIfNeeded() -> Bool {
+        guard existingSecretsUnreadable, let c = existing else { return !existingSecretsUnreadable }
+        guard let s = model.store.secretsIfReadable(for: c.id) else {
+            errorMessage = ConnectionStoreError.secretsUnreadable.errorDescription
+            return false
+        }
+        existingSecretsUnreadable = false
+        if sessionToken.isEmpty { sessionToken = s.sessionToken ?? "" }
+        if cfClientId.isEmpty { cfClientId = s.access.clientId }
+        if cfClientSecret.isEmpty { cfClientSecret = s.access.clientSecret }
+        if bearerSecrets == nil, s.bearer != nil { bearerSecrets = s }
+        if !model.store.remembered.isKnown { model.store.remembered.reload() }
+        if !rememberSignIn {
+            rememberSignIn = model.store.remembered.contains(c.id)
+            rememberedAtLoad = rememberSignIn
+        }
+        return true
     }
 
     private func loadProviders() async {
@@ -535,6 +560,7 @@ struct GatewayFormView: View {
     }
 
     private func runTest() async {
+        guard reloadExistingSecretsIfNeeded() else { return }
         guard let u = normalizedURL else { return }
         testing = true; testPassed = false; errorMessage = nil
         defer { testing = false }
@@ -552,6 +578,7 @@ struct GatewayFormView: View {
 
     /// The backup address's own test: the same three legs, the same credentials.
     private func runBackupTest() async {
+        guard reloadExistingSecretsIfNeeded() else { return }
         guard let b = normalizedBackup, backupProblem == nil else { return }
         backupTesting = true; backupPassed = false; errorMessage = nil
         defer { backupTesting = false }
@@ -570,6 +597,7 @@ struct GatewayFormView: View {
     private func save() {
         guard let u = normalizedURL else { return }
         Task {
+            guard reloadExistingSecretsIfNeeded() else { return }
             do {
                 // Signed in where a test passed: the backup when only it could be reached.
                 let secrets = try await buildSecrets(at: !testPassed && backupPassed ? normalizedBackup : u)

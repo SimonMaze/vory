@@ -1,5 +1,6 @@
 import Foundation
 import LocalAuthentication
+import Security
 import VoryCore
 
 /// Face ID, Touch ID or the passcode (on the Mac, the login password), asked before a
@@ -69,7 +70,7 @@ enum RememberedSignInError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .cancelled: return "The check was cancelled. Try again, or enter the sign-in."
+        case .cancelled: return "The check was canceled. Try again, or enter the sign-in."
         case .gone: return "\(DeviceWords.This) no longer remembers a sign-in for this gateway. Enter it again."
         case .rejected: return "The gateway did not accept the remembered sign-in, so it was forgotten. Enter the current one."
         case .moved: return "This gateway's address changed after its sign-in was remembered, so the sign-in was forgotten. Enter it again."
@@ -222,7 +223,10 @@ final class RememberedSignInCoordinator {
         // for "nothing remembered".
         if !vault.isKnown { vault.reload() }
         guard decision(for: c, asked: false) == .useRemembered else { return nil }
-        do { return try await run(c, access: access, byItself: true) } catch {
+        do { return try await run(c, access: access, byItself: true) } catch let e as KeychainError where e.status == errSecInteractionNotAllowed {
+            // The device locked before the Keychain item could be opened: try again once unlocked, not declined.
+            return nil
+        } catch {
             declined.insert(c.id)
             return nil
         }

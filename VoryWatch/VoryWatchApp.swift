@@ -56,6 +56,10 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate, UNUserNotificatio
         WKApplication.shared().registerForRemoteNotifications()
     }
 
+    func applicationDidBecomeActive() {
+        Task { @MainActor in await Self.model?.reloadGatewaysIfUnreadable() }
+    }
+
     func didRegisterForRemoteNotifications(withDeviceToken deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         Task { @MainActor in Self.model?.push.deviceToken = hex; await Self.model?.syncPush() }

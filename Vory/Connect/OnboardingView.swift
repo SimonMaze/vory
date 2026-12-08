@@ -43,7 +43,7 @@ struct OnboardingView: View {
         Page(title: "Hi, I'm Vory.", says: "I'm your Hermes gateway, on your Mac. Every bot you run lives here. Step through to see what we can do together.", demo: .bots),
         Page(title: "Chats that stream.", says: "Replies arrive word by word, code and tool calls render as they happen, and every chat is a real session on your gateway.", demo: .chat),
         Page(title: "A yes from anywhere.", says: "When a bot needs permission, the card lands right here. Once, for the session, always, or deny. It waits for you.", demo: .approval),
-        Page(title: "Make each bot yours.", says: "Give every bot its own body, eyes and colour in the Creator Studio. They blink, glance, and move while they work.", demo: .studio),
+        Page(title: "Make each bot yours.", says: "Give every bot its own body, eyes and color in the Creator Studio. They blink, glance, and move while they work.", demo: .studio),
         Page(title: "Let's connect.", says: "Point me at your Hermes dashboard, whether it's on your network, over Tailscale, or behind Cloudflare. Your credentials stay in the Keychain.", demo: .connect),
     ]
     #else
@@ -52,7 +52,7 @@ struct OnboardingView: View {
         Page(title: "Chats that stream.", says: "Replies arrive word by word, code and tool calls render as they happen, and every chat is a real session on your gateway.", demo: .chat),
         Page(title: "A yes from anywhere.", says: "When a bot needs permission, the card lands on \(DeviceWords.your). Once, for the session, always, or deny. It waits for you.", demo: .approval),
         Page(title: "I keep you posted.", says: "A Live Activity follows every turn in the Dynamic Island, and the reply comes as a notification you can answer right there.", demo: .island),
-        Page(title: "Make each bot yours.", says: "Give every bot its own body, eyes and colour in the Creator Studio. They blink, glance, and move while they work.", demo: .studio),
+        Page(title: "Make each bot yours.", says: "Give every bot its own body, eyes and color in the Creator Studio. They blink, glance, and move while they work.", demo: .studio),
         Page(title: "Let's connect.", says: "Point me at your Hermes dashboard, whether it's on your Wi‑Fi, over Tailscale, or behind Cloudflare. Your credentials stay in the Keychain.", demo: .connect),
     ]
     #endif

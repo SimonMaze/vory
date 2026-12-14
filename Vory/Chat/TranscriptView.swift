@@ -1899,6 +1899,7 @@ struct RowContext: Equatable {
                       onSelectText: actions.onSelectText,
                       onShowAll: actions.onShowAll, botLabel: botLabel,
                       toolOpen: openTools.contains(id), setToolOpen: { actions.setToolOpen(id, $0) },
+                      terminalOutputs: row.terminalOutputs,
                       showToolOutput: showToolOutput, compactTools: compactTools, wide: wide, maxBubble: maxBubble,
                       cardAnswers: cardAnswers(for: row.item), surfaces: surfaces, onCardAction: actions.onCardAction)
             // Equatable on what it draws (the closures and the binding are
@@ -2441,6 +2442,9 @@ struct TranscriptRowModel: Identifiable, Equatable {
     var separator: String?
     /// The last reply before something that is not a reply (the bot sits beside this one).
     var lastOfRun = true
+    /// Terminal commands drawn together on this row, when there are at least two. The row's item
+    /// stays the first command, so its id does not change as later ones join.
+    var terminalOutputs: [ToolActivity]? = nil
     var id: String { item.id }
     /// The row's kind in one word, for its accessibility identifier.
     var kindTag: String {
@@ -2527,6 +2531,11 @@ struct TranscriptRowModel: Identifiable, Equatable {
             last = item.timestamp
             out.append(TranscriptRowModel(item: item, separator: sep))
         }
+        // Terminal commands that land between a step's reasoning and the reply share one row: a
+        // single line that opens onto each command's output. The row stays where the first command
+        // was, and reasoning that arrived after it stays after the row, so a later command updates
+        // that line instead of taking a row out or moving the ones already on screen.
+        out = groupingTerminalOutputs(out)
         // A run of replies (with tool cards between them) shows the bot and the tail once, on
         // the last one; a run of the person's messages gets one tail the same way. A step that
         // only thought is no reply: no bot beside its card, and the run goes on past it.
@@ -2543,6 +2552,46 @@ struct TranscriptRowModel: Identifiable, Equatable {
             case (.assistant, .assistant), (.user, .user): out[i].lastOfRun = false
             default: break
             }
+        }
+        return out
+    }
+
+    /// A terminal or bash call that is a command's output, not a message to another bot.
+    static func terminalOutput(_ item: TranscriptItem) -> ToolActivity? {
+        guard case .tool(let act) = item.kind, act.delivery == nil else { return nil }
+        switch act.name.lowercased() {
+        case "terminal", "bash": return act
+        default: return nil
+        }
+    }
+
+    /// Consecutive terminal outputs, including a run split only by reasoning cards, drawn as one
+    /// row at the first command. A single command stays its own card. Anything else (a reply, another
+    /// tool, a notice) ends the run.
+    static func groupingTerminalOutputs(_ rows: [TranscriptRowModel]) -> [TranscriptRowModel] {
+        var out: [TranscriptRowModel] = []
+        var i = 0
+        while i < rows.count {
+            guard terminalOutput(rows[i].item) != nil else { out.append(rows[i]); i += 1; continue }
+            var activities: [ToolActivity] = []
+            var after: [TranscriptRowModel] = []
+            var j = i
+            while j < rows.count {
+                if let act = terminalOutput(rows[j].item) {
+                    activities.append(act)
+                    j += 1
+                } else if rows[j].item.isThinkingOnly {
+                    after.append(rows[j])
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            var anchor = rows[i]
+            if activities.count >= 2 { anchor.terminalOutputs = activities }
+            out.append(anchor)
+            out.append(contentsOf: after)
+            i = j
         }
         return out
     }
@@ -2571,6 +2620,7 @@ struct TranscriptRow: View, Equatable {
             && a.resendable == b.resendable
             && a.showReasoning == b.showReasoning && a.showStats == b.showStats
             && a.reasoningOpen == b.reasoningOpen && a.toolOpen == b.toolOpen
+            && a.terminalOutputs == b.terminalOutputs
             && a.showToolOutput == b.showToolOutput && a.compactTools == b.compactTools && a.wide == b.wide
             && a.maxBubble == b.maxBubble && a.interruptCause == b.interruptCause
             && a.cardAnswers == b.cardAnswers && a.surfaces === b.surfaces
@@ -2624,6 +2674,8 @@ struct TranscriptRow: View, Equatable {
     var botLabel: String? = nil
     var toolOpen = false
     var setToolOpen: (Bool) -> Void = { _ in }
+    /// Set when this row draws several terminal commands as one line (`TranscriptRowModel.terminalOutputs`).
+    var terminalOutputs: [ToolActivity]? = nil
     var showToolOutput = true
     var compactTools = false
     /// Reply bubbles run to the right edge.
@@ -2849,6 +2901,8 @@ struct TranscriptRow: View, Equatable {
                     BotMessageNotice(handle: d.target, label: d.target, headline: "Message from \(d.target)", body: reply, pending: false, onOpen: onOpenBot, onShowAll: onShowAll)
                 }
             }
+        case .tool(_) where (terminalOutputs?.count ?? 0) > 1:
+            TerminalOutputsRow(activities: terminalOutputs ?? [], open: Binding(get: { toolOpen }, set: { @MainActor in setToolOpen($0) }), showOutput: showToolOutput, compact: compactTools)
         case .tool(let act):
             ToolCardView(activity: act, open: Binding(get: { toolOpen }, set: { @MainActor in setToolOpen($0) }), showOutput: showToolOutput, compact: compactTools)
         case .system(let text, let symbol) where symbol == "terminal":
@@ -5015,6 +5069,156 @@ struct MarkdownImageView: View {
     }
 }
 
+/// The command out of a tool's JSON args, the args as sent, or the context line.
+private func toolCommandText(_ activity: ToolActivity) -> String? {
+    if let a = activity.argsText, !a.isEmpty {
+        if let m = a.firstMatch(of: /"command"\s*:\s*"((?:[^"\\]|\\.)*)"/) {
+            return String(m.1).replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\t", with: "\t")
+        }
+        return a
+    }
+    return activity.context
+}
+
+/// Several terminal commands as one line between the reasoning and the reply. Closed, it is a
+/// single row; open, each command and its output.
+struct TerminalOutputsRow: View {
+    var activities: [ToolActivity]
+    var open: Binding<Bool>
+    var showOutput = true
+    var compact = false
+    @State private var fullIndex: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var top = CardHold.Top()
+    private var expanded: Bool { open.wrappedValue }
+
+    private var title: String {
+        let names = Set(activities.map(\.displayName))
+        return names.count == 1 ? (names.first ?? "terminal") : "terminal"
+    }
+
+    private var totalSeconds: Double? {
+        let known = activities.compactMap(\.durationSeconds)
+        return known.isEmpty ? nil : known.reduce(0, +)
+    }
+
+    /// Any command still running, else a failure, else done.
+    private var status: ToolActivity.Status {
+        if activities.contains(where: { $0.status == .running }) { return .running }
+        if activities.contains(where: { $0.status == .failed }) { return .failed }
+        return .done
+    }
+
+    private var spoken: String {
+        var s = "\(title), \(activities.count) commands"
+        switch status {
+        case .running: s += ", running"
+        case .failed: s += ", failed"
+        case .done: s += ", done"
+        }
+        return s
+    }
+
+    /// A few screens of output stay laid out through the close; more than that closes at once.
+    private var keepFold: Bool {
+        activities.reduce(0) { $0 + ($1.resultText?.utf8.count ?? 0) } <= 6_000
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+            Button { toggle() } label: {
+                HStack(spacing: 8) {
+                    statusIcon.accessibilityHidden(true)
+                    Text(title).font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium)).lineLimit(1)
+                    Text("· \(activities.count)")
+                        .font(compact ? .caption : .subheadline)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                    if let d = totalSeconds { Text(String(format: "%.1fs", d)).font(.caption2).foregroundStyle(.secondary) }
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(spoken)
+            .accessibilityHint(expanded ? "Hides the commands and their output" : "Shows the commands and their output")
+            VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+                ForEach(Array(activities.enumerated()), id: \.offset) { index, act in
+                    command(act, index: index)
+                }
+            }
+            .folded(open: expanded, spacing: compact ? 4 : 6, keep: keepFold)
+        }
+        .padding(.horizontal, compact ? 8 : 12)
+        .padding(.vertical, compact ? 6 : 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(.rect(cornerRadius: compact ? 10 : 14))
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: compact ? 10 : 14))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 10 : 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .sheet(isPresented: Binding(get: { fullIndex != nil }, set: { if !$0 { fullIndex = nil } })) {
+            if let i = fullIndex, activities.indices.contains(i) {
+                ToolCallSheet(activity: activities[i], fullCall: toolCommandText(activities[i])).sheetFrame(.wide).withAppModel().modelConfirmationCover()
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { _, y in
+            top.y = y
+            if top.armed { CardHold.shared.moved(top, to: y) }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func toggle() {
+        CardHold.shared.arm(top)
+        withAnimation(reduceMotion ? nil : .snappy) { open.wrappedValue.toggle() }
+    }
+
+    @ViewBuilder private var statusIcon: some View {
+        switch status {
+        case .running: ProgressView().controlSize(.small)
+        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Done")
+        case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(.red).accessibilityLabel("Failed")
+        }
+    }
+
+    @ViewBuilder private func command(_ act: ToolActivity, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                commandStatus(act)
+                Text(toolCommandText(act) ?? act.displayName)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let d = act.durationSeconds { Text(String(format: "%.1fs", d)).font(.caption2).foregroundStyle(.secondary) }
+            }
+            if showOutput, let r = act.resultText, !r.isEmpty {
+                CodeBlock(text: r, lineCap: 30, onShowAll: { fullIndex = index })
+                let shots = MediaScan.imagePaths(inToolOutput: r)
+                if !shots.isEmpty { MediaThumbStrip(refs: shots, profile: nil, side: 110) }
+            } else if let s = act.summary, !s.isEmpty {
+                Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+            Button { fullIndex = index } label: {
+                Label("Open the full call", systemImage: "arrow.up.left.and.arrow.down.right").font(.caption.weight(.medium))
+            }
+            .buttonStyle(.borderless)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func commandStatus(_ act: ToolActivity) -> some View {
+        switch act.status {
+        case .running: ProgressView().controlSize(.mini)
+        case .done: Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.green).accessibilityLabel("Done")
+        case .failed: Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.red).accessibilityLabel("Failed")
+        }
+    }
+}
+
 struct ToolCardView: View {
     var activity: ToolActivity
     /// Open state owned by the thread (so a recycled row keeps it and the turn's end can fold it).
@@ -5033,15 +5237,7 @@ struct ToolCardView: View {
     private var expanded: Bool { open.wrappedValue }
     /// What the tool was asked: the command out of the args when they are JSON with one, the
     /// args as sent, or the context line.
-    private var fullCall: String? {
-        if let a = activity.argsText, !a.isEmpty {
-            if let m = a.firstMatch(of: /"command"\s*:\s*"((?:[^"\\]|\\.)*)"/) {
-                return String(m.1).replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\t", with: "\t")
-            }
-            return a
-        }
-        return activity.context
-    }
+    private var fullCall: String? { toolCommandText(activity) }
     /// The todo tool's items, when this card is one: drawn as a checklist, not as JSON.
     private var todos: [TodoItem]? { TodoItem.parse(name: activity.name, argsText: activity.argsText) }
 

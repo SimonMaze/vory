@@ -5080,8 +5080,71 @@ private func toolCommandText(_ activity: ToolActivity) -> String? {
     return activity.context
 }
 
+/// One command inside a terminal group. Closed until tapped: the command on one line, then its output.
+private struct TerminalOutputLine: View {
+    var activity: ToolActivity
+    var showOutput: Bool
+    var onShowFull: () -> Void
+    /// Keeps the group where it is while this command opens (`CardHold`, through the group's own hold).
+    var hold: () -> Void
+    @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var command: String { toolCommandText(activity) ?? activity.displayName }
+    private var keepFold: Bool { (activity.resultText?.utf8.count ?? 0) <= 6_000 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { toggle() } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    commandStatus.accessibilityHidden(true)
+                    Text(command)
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(open ? 4 : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let d = activity.durationSeconds { Text(String(format: "%.1fs", d)).font(.caption2).foregroundStyle(.secondary) }
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(command)
+            .accessibilityHint(open ? "Hides the output" : "Shows the output")
+            VStack(alignment: .leading, spacing: 4) {
+                if showOutput, let r = activity.resultText, !r.isEmpty {
+                    CodeBlock(text: r, lineCap: 30, onShowAll: onShowFull)
+                    let shots = MediaScan.imagePaths(inToolOutput: r)
+                    if !shots.isEmpty { MediaThumbStrip(refs: shots, profile: nil, side: 110) }
+                } else if let s = activity.summary, !s.isEmpty {
+                    Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                }
+                Button(action: onShowFull) {
+                    Label("Open the full call", systemImage: "arrow.up.left.and.arrow.down.right").font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderless)
+            }
+            .folded(open: open, spacing: 4, keep: keepFold)
+        }
+    }
+
+    private func toggle() {
+        hold()
+        withAnimation(reduceMotion ? nil : .snappy) { open.toggle() }
+    }
+
+    @ViewBuilder private var commandStatus: some View {
+        switch activity.status {
+        case .running: ProgressView().controlSize(.mini)
+        case .done: Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.green).accessibilityLabel("Done")
+        case .failed: Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.red).accessibilityLabel("Failed")
+        }
+    }
+}
+
 /// Several terminal commands as one line between the reasoning and the reply. Closed, it is a
-/// single row; open, each command and its output.
+/// single row; open, each command is its own line, itself closed until tapped.
 struct TerminalOutputsRow: View {
     var activities: [ToolActivity]
     var open: Binding<Bool>
@@ -5146,10 +5209,10 @@ struct TerminalOutputsRow: View {
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel(spoken)
-            .accessibilityHint(expanded ? "Hides the commands and their output" : "Shows the commands and their output")
+            .accessibilityHint(expanded ? "Hides the commands" : "Shows the commands")
             VStack(alignment: .leading, spacing: compact ? 8 : 10) {
                 ForEach(Array(activities.enumerated()), id: \.offset) { index, act in
-                    command(act, index: index)
+                    TerminalOutputLine(activity: act, showOutput: showOutput, onShowFull: { fullIndex = index }, hold: holdPlace)
                 }
             }
             .folded(open: expanded, spacing: compact ? 4 : 6, keep: keepFold)
@@ -5177,44 +5240,18 @@ struct TerminalOutputsRow: View {
         withAnimation(reduceMotion ? nil : .snappy) { open.wrappedValue.toggle() }
     }
 
+    /// The group is already open: arm its place again so a command opening under it does not shift the row.
+    private func holdPlace() {
+        guard expanded else { return }
+        CardHold.shared.arm(top)
+        open.wrappedValue = true
+    }
+
     @ViewBuilder private var statusIcon: some View {
         switch status {
         case .running: ProgressView().controlSize(.small)
         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Done")
         case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(.red).accessibilityLabel("Failed")
-        }
-    }
-
-    @ViewBuilder private func command(_ act: ToolActivity, index: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                commandStatus(act)
-                Text(toolCommandText(act) ?? act.displayName)
-                    .font(.system(.caption, design: .monospaced))
-                    .lineLimit(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let d = act.durationSeconds { Text(String(format: "%.1fs", d)).font(.caption2).foregroundStyle(.secondary) }
-            }
-            if showOutput, let r = act.resultText, !r.isEmpty {
-                CodeBlock(text: r, lineCap: 30, onShowAll: { fullIndex = index })
-                let shots = MediaScan.imagePaths(inToolOutput: r)
-                if !shots.isEmpty { MediaThumbStrip(refs: shots, profile: nil, side: 110) }
-            } else if let s = act.summary, !s.isEmpty {
-                Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-            }
-            Button { fullIndex = index } label: {
-                Label("Open the full call", systemImage: "arrow.up.left.and.arrow.down.right").font(.caption.weight(.medium))
-            }
-            .buttonStyle(.borderless)
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    @ViewBuilder private func commandStatus(_ act: ToolActivity) -> some View {
-        switch act.status {
-        case .running: ProgressView().controlSize(.mini)
-        case .done: Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.green).accessibilityLabel("Done")
-        case .failed: Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.red).accessibilityLabel("Failed")
         }
     }
 }

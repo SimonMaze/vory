@@ -7,7 +7,7 @@ import XCTest
 /// Back, and a tap just beside the capped bar reaching the row behind it.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock, with --extra-sessions 60 for a long list).
-/// HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the demo copy.
+/// HERMES_E2E_BUNDLE=com.maze.vory.demo drives the demo copy.
 @MainActor
 final class BarSizeUITests: XCTestCase {
     private var app: XCUIApplication!

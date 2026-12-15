@@ -7,7 +7,7 @@ import XCTest
 /// must still be animated with a coordinator (the push's start is where 1.5 (18)'s regression
 /// was), and the bar must come back on the pop. Add Gateway, a sheet, is checked too.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy. Wants the mock with --extra-sessions 60 --extra-bots 12.
 @MainActor
 final class OwnBarPagesUITests: XCTestCase {

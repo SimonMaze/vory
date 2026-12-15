@@ -29,7 +29,7 @@ final class ColdOpenUITests: XCTestCase {
         }
         continueAfterFailure = true
         let cycles = Int(e["HERMES_E2E_CYCLES"] ?? "") ?? 6
-        let app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
+        let app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.maze.vory.demo")
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
                                "-vory-coldopen-probe"] + (e["HERMES_E2E_GEOMETRY"] == "1" ? ["-vory-geometry-log"] : [])
         // The clean opens' numbers (2026-10-19, 24 per kind on 27 and 28): a long chat at most 5 moves and about 0.6 s to settle,
@@ -86,7 +86,7 @@ final class ColdOpenUITests: XCTestCase {
             throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         continueAfterFailure = true
-        let app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
+        let app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.maze.vory.demo")
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", "chats",
                                "-vory-coldopen-probe"] + (e["HERMES_E2E_GEOMETRY"] == "1" ? ["-vory-geometry-log"] : [])
         app.launch()

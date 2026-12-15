@@ -148,4 +148,24 @@ import A2UISwiftCore
         #expect(A2UICard.answeredSurfaceIDs(in: items) == ["s"])
         #expect(A2UICard.userDisplay("plain").replied == false)
     }
+
+    @Test func hermesLiveBookingCardDecodesCleanly() throws {
+        let hermesCard = """
+        [
+          {"version":"v0.9","createSurface":{"surfaceId":"booking","catalogId":"https://a2ui.org/specification/v0_9/basic_catalog.json","sendDataModel":true}},
+          {"version":"v0.9","updateComponents":{"surfaceId":"booking","components":[
+            {"id":"root","component":"Column","children":["title","date","time","go"]},
+            {"id":"title","component":"Text","text":"Book a meeting","variant":"h4"},
+            {"id":"date","component":"TextField","label":"Date","value":{"path":"/date"},"placeholder":"e.g. 2026-11-02"},
+            {"id":"time","component":"TextField","label":"Time","value":{"path":"/time"},"placeholder":"e.g. 14:30"},
+            {"id":"go","component":"Button","child":"goLabel","variant":"primary","action":{"event":{"name":"book","context":{"date":{"path":"/date"},"time":{"path":"/time"}}}}},
+            {"id":"goLabel","component":"Text","text":"Book"}
+          ]}},
+          {"version":"v0.9","updateDataModel":{"surfaceId":"booking","value":{"date":"","time":""}}}
+        ]
+        """
+        let messages = try A2UICard.messages(from: hermesCard)
+        #expect(messages.count == 3)
+        #expect(A2UICard.surfaceID(in: messages) == "booking")
+    }
 }

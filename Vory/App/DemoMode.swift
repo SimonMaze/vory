@@ -24,7 +24,7 @@ enum DemoMode {
 
     /// The launch arguments, and for a copy opened from Finder (where arguments cannot be
     /// given: they read as documents to open) the same words from its own settings:
-    /// `defaults write com.vorantx.vory.demo vory.demo.launchArgs "-vory-demo-gateway <url> <token> <name>"`.
+    /// `defaults write com.maze.vory.demo vory.demo.launchArgs "-vory-demo-gateway <url> <token> <name>"`.
     static var arguments: [String] {
         let given = ProcessInfo.processInfo.arguments
         guard let saved = UserDefaults.standard.string(forKey: "vory.demo.launchArgs"), !given.contains("-vory-demo-gateway") else { return given }

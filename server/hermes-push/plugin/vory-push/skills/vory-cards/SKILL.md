@@ -1,11 +1,11 @@
 ---
 name: vory-cards
-description: Draw a native card inside a Vory chat by answering with a fenced a2ui block (A2UI v0.9 JSON). Use when the person needs to pick, confirm, or fill in a few fields — a form, a choice, a booking — and a button should send their answer back. Do not use it for approvals, secrets, or long documents.
+description: Draw a native card or interactive UI artefact inside a Vory chat by answering with a fenced a2ui block (A2UI v0.9 JSON). Use when the person asks for an artefact, card, form, choice, or booking using A2UI, or needs to pick, confirm, or fill in fields and have a button send their answer back. Do not use it for approvals, secrets, or long documents.
 ---
 
-# Native cards in Vory
+# Native cards and UI artefacts in Vory
 
-Vory renders a fenced `a2ui` block in your reply as native controls (text, fields, choices, buttons). The person taps a button and Vory sends their answer back as the next user turn: a short sentence, then a fenced `a2ui-action` block. Read the sentence. The fence is the same action as JSON when you need the fields exactly.
+Vory renders a fenced `a2ui` block in your reply as native controls and interactive artefacts (text, fields, choices, buttons). The person taps a button and Vory sends their answer back as the next user turn: a short sentence, then a fenced `a2ui-action` block. Read the sentence. The fence is the same action as JSON when you need the fields exactly.
 
 One card is one surface. Put the whole surface in one fence. The root component's id is `root`.
 

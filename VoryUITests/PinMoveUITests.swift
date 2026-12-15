@@ -6,7 +6,7 @@ import XCTest
 /// pinned row opens as any other. The marks are wall-clock, to line up with a recording of the run.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy, pointed at the gateway by launch argument.
+/// com.maze.vory.demo drives the demo copy, pointed at the gateway by launch argument.
 @MainActor
 final class PinMoveUITests: XCTestCase {
     private var app: XCUIApplication!

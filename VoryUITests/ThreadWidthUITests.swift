@@ -7,7 +7,7 @@ import XCTest
 /// wider once (the iPad turned and back) kept it, and the page with it. The iPhone cannot turn; the iPad shows it.
 ///
 /// Wants the mock with MOCK_WIDE_NOTE=1 (the export chat's notice gets a 300-character token, a long command and a
-/// URL). Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the
+/// URL). Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo drives the
 /// demo copy. HERMES_E2E_SHOTS names a folder for the stills.
 @MainActor
 final class ThreadWidthUITests: XCTestCase {

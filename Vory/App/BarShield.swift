@@ -44,7 +44,7 @@ import UIKit
         shield.findGlass()
         #if DEBUG
         let host = region.host.map { String(describing: type(of: $0)).prefix(40) } ?? "none"
-        Logger(subsystem: "com.vorantx.vory", category: "bars").notice("bar shield: a shape in \(host, privacy: .public)")
+        Logger(subsystem: "com.maze.vory", category: "bars").notice("bar shield: a shape in \(host, privacy: .public)")
         #endif
     }
 
@@ -74,7 +74,7 @@ import UIKit
             guard name.contains("FlexInteraction") else { continue }
             glass.add(g)
             #if DEBUG
-            Logger(subsystem: "com.vorantx.vory", category: "bars").notice("bar shield: found \(name, privacy: .public)")
+            Logger(subsystem: "com.maze.vory", category: "bars").notice("bar shield: found \(name, privacy: .public)")
             #endif
         }
     }

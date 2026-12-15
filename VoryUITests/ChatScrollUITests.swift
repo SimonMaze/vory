@@ -10,7 +10,7 @@ import XCTest
 /// up, as typing the prompt leaves it, and with it closed first.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy, pointed at the gateway by launch argument.
+/// com.maze.vory.demo drives the demo copy, pointed at the gateway by launch argument.
 @MainActor
 final class ChatScrollUITests: XCTestCase {
     private var app: XCUIApplication!

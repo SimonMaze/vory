@@ -8,7 +8,7 @@ import XCTest
 /// text drawn; it must stay under the graphics card's 16,384 px. Frames land where HERMES_E2E_SHOTS says, and each
 /// step prints a `LONGTEXT` line with the time, for the host's memory samples.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set; HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set; HERMES_E2E_BUNDLE=com.maze.vory.demo drives the demo
 /// copy, pointed at the gateway by launch argument.
 @MainActor
 final class LongTextUITests: XCTestCase {

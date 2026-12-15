@@ -5,7 +5,7 @@ import XCTest
 /// as Markdown; a long press keeps the reply's own menu. Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the
 /// mock gateway answers a prompt starting "wide" with markdown reasoning and a six-column table).
 ///
-/// HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the demo copy instead (Tools/dev/
+/// HERMES_E2E_BUNDLE=com.maze.vory.demo drives the demo copy instead (Tools/dev/
 /// make-demo-app-sim.sh), pointed at the gateway by launch argument: nothing saved on the
 /// simulator is used or changed. HERMES_E2E_SHOTS names a folder for the screenshots.
 final class TableRenderUITests: XCTestCase {

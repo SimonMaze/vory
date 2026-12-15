@@ -6,7 +6,7 @@ import XCTest
 /// for Bots, "Cpu Chip" for Model). On each, no element on screen is read as one of those descriptions, alone or at the
 /// head of a row's words, and the states are read as words.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock). HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock). HERMES_E2E_BUNDLE=com.maze.vory.demo drives
 /// the demo copy.
 @MainActor
 final class SymbolLabelsUITests: XCTestCase {

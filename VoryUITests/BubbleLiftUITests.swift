@@ -6,7 +6,7 @@ import XCTest
 /// bubble, the bot's untailed and tailed ones, in light and dark; at rest the chat is kept whole
 /// for comparing builds.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy.
 @MainActor
 final class BubbleLiftUITests: XCTestCase {

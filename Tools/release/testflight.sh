@@ -31,7 +31,7 @@ ROOT="$PWD"
 [ -f Tools/release/.env ] && . Tools/release/.env
 
 PROJECT="Vory.xcodeproj"
-BUNDLE_ID="com.vorantx.vory"
+BUNDLE_ID="com.maze.vory"
 PLATFORM="${PLATFORM:-ios}"
 case "$PLATFORM" in
     ios)   SCHEME="Vory";    DESTINATION='generic/platform=iOS';   EXPORT_OPTIONS="Tools/release/ExportOptions.plist";       ARCHIVE_PREFIX="Vory" ;;

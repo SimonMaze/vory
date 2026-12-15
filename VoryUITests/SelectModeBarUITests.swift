@@ -6,7 +6,7 @@ import XCTest
 /// had Done behind the bot circle and the actions behind + and the filters, out of reach.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy. HERMES_E2E_SHOTS names a folder for the stills.
+/// com.maze.vory.demo drives the demo copy. HERMES_E2E_SHOTS names a folder for the stills.
 @MainActor
 final class SelectModeBarUITests: XCTestCase {
     private var app: XCUIApplication!

@@ -4,7 +4,7 @@ import XCTest
 /// answer shows as the bot's reply with a real table, not as a "Reasoning" card of raw markdown,
 /// and it is still the reply after the app is relaunched and the chat reopened from history.
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock gateway answers a prompt
-/// with "power rankings" in it this way). HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the
+/// with "power rankings" in it this way). HERMES_E2E_BUNDLE=com.maze.vory.demo drives the
 /// demo copy, pointed at the gateway by launch argument.
 final class ReasoningReplyUITests: XCTestCase {
     private var app: XCUIApplication!

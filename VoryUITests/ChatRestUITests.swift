@@ -6,7 +6,7 @@ import XCTest
 /// than the finger: on a short chat, on one about a screen long and on a long one. (The simulator
 /// rests at the end on all three, before the fix too: the phone is where it came to rest past it.)
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy.
 @MainActor
 final class ChatRestUITests: XCTestCase {

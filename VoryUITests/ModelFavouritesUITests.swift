@@ -7,7 +7,7 @@ import XCTest
 ///
 /// Against the mock with `--extra-models 1000` (600 under OpenRouter, 400 under Together, named
 /// "<vendor>/model-NNNN"). Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set; HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy.
+/// com.maze.vory.demo drives the demo copy.
 @MainActor
 final class ModelFavouritesUITests: XCTestCase {
     private var app: XCUIApplication!

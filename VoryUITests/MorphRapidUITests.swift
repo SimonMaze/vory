@@ -6,7 +6,7 @@ import XCTest
 /// and its taps land: the list's +, a chat's Back. The run is recorded from outside
 /// (`simctl io recordVideo`) for the frames in between.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy.
 @MainActor
 final class MorphRapidUITests: XCTestCase {

@@ -7,7 +7,7 @@ import XCTest
 /// HERMES_E2E_SHOTS says.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy, pointed at the gateway by launch argument.
+/// com.maze.vory.demo drives the demo copy, pointed at the gateway by launch argument.
 @MainActor
 final class ProfileCardUITests: XCTestCase {
     private var app: XCUIApplication!

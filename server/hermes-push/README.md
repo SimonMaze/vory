@@ -52,7 +52,7 @@ export HERMES_PUSH_GATEWAY_TOKEN=<HERMES_DASHBOARD_SESSION_TOKEN> # loopback / u
 export HERMES_PUSH_APNS_KEY_FILE=$HOME/AuthKey_XXXXXXXXXX.p8
 export HERMES_PUSH_APNS_KEY_ID=XXXXXXXXXX
 export HERMES_PUSH_APNS_TEAM_ID=YYYYYYYYYY
-export HERMES_PUSH_APNS_TOPIC=com.vorantx.vory        # the bundle id you build the app with
+export HERMES_PUSH_APNS_TOPIC=com.maze.vory        # the bundle id you build the app with
 
 $HERMES_HOME/hermes-agent/venv/bin/python hermes_push.py
 ```

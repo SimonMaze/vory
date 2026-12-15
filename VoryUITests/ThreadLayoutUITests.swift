@@ -9,7 +9,7 @@ import XCTest
 /// the status line are "thread.typing" and "thread.status"), so each check compares the frames
 /// of neighbours in thread order: the next one must start below the one before it ends.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy (Tools/dev/make-demo-app-sim.sh), pointed at the gateway by launch
 /// argument. HERMES_E2E_SHOTS names a folder for the screenshots.
 @MainActor

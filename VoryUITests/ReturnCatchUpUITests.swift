@@ -10,7 +10,7 @@ import XCTest
 /// and the app marks the catch-up with an "away catch-up" signpost (Points of Interest).
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy. HERMES_E2E_STEPS: the marathon's steps (150);
+/// com.maze.vory.demo drives the demo copy. HERMES_E2E_STEPS: the marathon's steps (150);
 /// HERMES_E2E_AWAY: seconds away (45; the turn ends while away at the mock's default pace).
 final class ReturnCatchUpUITests: XCTestCase {
     private var app: XCUIApplication!

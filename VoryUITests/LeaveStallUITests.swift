@@ -17,7 +17,7 @@ final class LeaveStallUITests: XCTestCase {
             throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set")
         }
         continueAfterFailure = true
-        app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.vorantx.vory.demo")
+        app = XCUIApplication(bundleIdentifier: e["HERMES_E2E_BUNDLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.maze.vory.demo")
         // HERMES_E2E_422_ARGS: more launch arguments, space-separated (-vory-no-defaults-probe, say).
         let more = (e["HERMES_E2E_422_ARGS"] ?? "").split(separator: " ").map(String.init)
         app.launchArguments = ["-vory-demo-gateway", url, token, "Workshop", "-companionPromptShown", "YES", "-launchTab", tab,

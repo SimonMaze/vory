@@ -6,7 +6,7 @@ import XCTest
 /// top, its middle) opens Bot info, as the pill does. Before, the face's own tap took the touch:
 /// neither opened.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy.
 @MainActor
 final class FaceTapUITests: XCTestCase {

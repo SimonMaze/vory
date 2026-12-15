@@ -6,7 +6,7 @@ import XCTest
 /// the system file picker cannot be driven; the mock runs with `--no-pdf-tools`.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy, pointed at the gateway by launch argument.
+/// com.maze.vory.demo drives the demo copy, pointed at the gateway by launch argument.
 final class AttachRefusalUITests: XCTestCase {
     private var app: XCUIApplication!
 

@@ -8,7 +8,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.vorantx.vory.links</string>
+			<string>com.maze.vory.links</string>
 			<key>CFBundleURLSchemes</key>
 			<array><string>vory</string></array>
 		</dict>
@@ -44,7 +44,7 @@
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>INSendMessageIntent</string>
-		<string>com.vorantx.vory.chat</string>
+		<string>com.maze.vory.chat</string>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

@@ -5,7 +5,7 @@ import XCTest
 /// Delete bot…, which asks first. The lift shows the bot and its pill only: frames of it are kept
 /// in light and dark.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy.
 @MainActor
 final class BotCardMenuUITests: XCTestCase {

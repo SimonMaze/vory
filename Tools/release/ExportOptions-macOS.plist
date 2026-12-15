@@ -24,11 +24,11 @@
 	<string>3rd Party Mac Developer Installer</string>
 	<key>provisioningProfiles</key>
 	<dict>
-		<key>com.vorantx.vory</key>
+		<key>com.maze.vory</key>
 		<string>Vory Mac App Store</string>
-		<key>com.vorantx.vory.notifications</key>
+		<key>com.maze.vory.notifications</key>
 		<string>Vory Mac Notification Service App Store</string>
-		<key>com.vorantx.vory.widgets</key>
+		<key>com.maze.vory.widgets</key>
 		<string>Vory Mac Widgets App Store</string>
 	</dict>
 </dict>

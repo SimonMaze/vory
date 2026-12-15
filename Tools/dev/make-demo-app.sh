@@ -10,11 +10,11 @@
 #   <output folder>/Vory.app/Contents/MacOS/Vory -vory-demo-gateway http://127.0.0.1:9119 mock-token Workshop
 # or, to start from the first screen with an iCloud backup to restore:
 #   <output folder>/Vory.app/Contents/MacOS/Vory -vory-demo-cloud http://127.0.0.1:9119 mock-token Workshop
-# Its settings are in the defaults domain com.vorantx.vory.demo (defaults delete … starts over).
+# Its settings are in the defaults domain com.maze.vory.demo (defaults delete … starts over).
 set -euo pipefail
 SRC="${1:?path to the Debug Vory.app}"
 OUT="${2:?output folder}"
-DEMO_ID="com.vorantx.vory.demo"
+DEMO_ID="com.maze.vory.demo"
 
 [ -d "$SRC" ] || { echo "no app at $SRC" >&2; exit 1; }
 if ! LC_ALL=C grep -q -r -a -- "-vory-demo-gateway" "$SRC/Contents/MacOS"; then

@@ -4,7 +4,7 @@ import XCTest
 /// level and opens a short list of levels; the model list no longer nests it.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy, pointed at the gateway by launch argument.
+/// com.maze.vory.demo drives the demo copy, pointed at the gateway by launch argument.
 @MainActor
 final class ReasoningMenuUITests: XCTestCase {
     private var app: XCUIApplication!

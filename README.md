@@ -26,8 +26,8 @@ the `/api/ws` JSON-RPC socket. Nothing is hardcoded: on first launch you enter t
 - For push notifications from the background: an Apple Developer team (APNs key) and the `server/hermes-push` companion.
 
 Open `Vory.xcodeproj`, set your team and bundle identifier on the `Vory` and `HermesLiveActivity`
-targets, and run. The app ships as `com.vorantx.vory`, with the Live Activity extension as
-`com.vorantx.vory.LiveActivity`.
+targets, and run. The app ships as `com.maze.vory`, with the Live Activity extension as
+`com.maze.vory.LiveActivity`.
 
 ### Installing on a physical device
 
@@ -262,7 +262,7 @@ gateway restart (one tap in the same screen). The systemd/launchd installer rema
 
 ## Apple Watch, widgets and complications
 
-- **Watch app** (`VoryWatch/`, bundle `com.vorantx.vory.watchkitapp`): recent chats with the ones waiting for
+- **Watch app** (`VoryWatch/`, bundle `com.maze.vory.watchkitapp`): recent chats with the ones waiting for
   you on top, a chat view that streams through the same `VoryCore` runtime as the phone, approval / question /
   secret cards sized for the wrist, and a dictation composer. Gateways arrive from the iPhone over
   WatchConnectivity (every saved gateway plus its secrets, as the application context — encrypted by the
@@ -275,7 +275,7 @@ gateway restart (one tap in the same screen). The systemd/launchd installer rema
   `HermesLiveActivity` extension. Both read `Widgets/VoryWidgets.swift`. The Overview widget fetches fresh
   numbers itself every half hour.
 - **Data path**: the running app writes a `WidgetSnapshot` (attention count, recent chats, context %) into a
-  Keychain access group shared by the app, its widgets and the watch app (`…com.vorantx.vory.shared`), so no
+  Keychain access group shared by the app, its widgets and the watch app (`…com.maze.vory.shared`), so no
   App Group is needed. Providers refresh the session list themselves when the snapshot is older than ten
   minutes. `hermes-push` sends the watch `complication` pushes (throttled to one per three minutes) so faces
   update while nothing is open; it never sends the watch alert pushes, because the phone's are mirrored.
@@ -417,14 +417,14 @@ route for them:
    License Agreement waiting, and uploads are rejected until the Account Holder accepts it.
 2. Create the API key with **App Manager** access. A Developer-role key can upload builds but
    cannot create the app record.
-3. Create the app record for `com.vorantx.vory`.
+3. Create the app record for `com.maze.vory`.
 
 App Store Connect fields for that record:
 
 | Field | Value |
 |---|---|
 | Name (30 char limit) | `Vory: Hermes Agent UI` |
-| Bundle ID | `com.vorantx.vory` |
+| Bundle ID | `com.maze.vory` |
 | SKU | `vory-ios` |
 | Primary language | English (U.S.) |
 

@@ -5,7 +5,7 @@ import XCTest
 /// a close with the thread at its very end brings the rows above down in one smooth motion. Read from the app's DEBUG
 /// probe (`-vory-card-probe`, `CardMotionProbe`): the toggled card's top at each layout since the tap.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock). HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock). HERMES_E2E_BUNDLE=com.maze.vory.demo drives
 /// the demo copy.
 @MainActor
 final class CardMotionUITests: XCTestCase {

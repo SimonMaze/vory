@@ -7,7 +7,7 @@ import XCTest
 /// app comes back on its own, without a quit, and works. Also: a Reconnect (which makes the REST session afresh) in the
 /// middle of a turn loses neither the message nor its approval, and a long time away comes back working.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock). HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set (the mock). HERMES_E2E_BUNDLE=com.maze.vory.demo drives
 /// the demo copy. Shots to HERMES_E2E_SHOTS.
 @MainActor
 final class ReconnectFaultUITests: XCTestCase {

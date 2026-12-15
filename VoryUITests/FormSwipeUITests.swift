@@ -4,7 +4,7 @@ import XCTest
 /// Neither the edge swipe nor the full-screen pan pops it: the swipe dropped its edits unasked.
 /// The pages around it still go back by a swipe: Gateways, Status and a chat.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy.
 @MainActor
 final class FormSwipeUITests: XCTestCase {

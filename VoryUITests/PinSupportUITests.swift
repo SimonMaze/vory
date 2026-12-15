@@ -7,7 +7,7 @@ import XCTest
 ///
 /// Each test needs the mock in its mode, named in HERMES_E2E_ARGS: "no-pins" with the mock's
 /// `--no-pins`, "refuse-pins" with its `--refuse-pins`; skipped otherwise. HERMES_E2E_URL /
-/// HERMES_E2E_TOKEN as usual; HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the demo copy.
+/// HERMES_E2E_TOKEN as usual; HERMES_E2E_BUNDLE=com.maze.vory.demo drives the demo copy.
 @MainActor
 final class PinSupportUITests: XCTestCase {
     private var app: XCUIApplication!

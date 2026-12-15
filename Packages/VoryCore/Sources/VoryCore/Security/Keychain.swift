@@ -17,7 +17,7 @@ public enum Keychain {
         }
         return base
     }
-    /// `TEAMID.com.vorantx.vory.shared` (from `keychain-access-groups`); nil keeps the default group.
+    /// `TEAMID.com.maze.vory.shared` (from `keychain-access-groups`); nil keeps the default group.
     nonisolated(unsafe) public static var accessGroup: String?
 
     #if DEBUG

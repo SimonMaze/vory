@@ -11,7 +11,7 @@ import XCTest
 /// promptly, the arrow has to reach the end, and the report has to be there.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy, pointed at the gateway by launch argument.
+/// com.maze.vory.demo drives the demo copy, pointed at the gateway by launch argument.
 /// HERMES_E2E_AWAY sets the seconds away (60 by default); HERMES_E2E_STEPS the turn's steps.
 final class LongTurnReturnUITests: XCTestCase {
     private var app: XCUIApplication!

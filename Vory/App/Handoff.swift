@@ -6,7 +6,7 @@ import VoryCore
 /// carries it between devices signed in to the same iCloud account; nothing goes through Vory.
 @MainActor
 enum ChatHandoff {
-    nonisolated static let activityType = "com.vorantx.vory.chat"
+    nonisolated static let activityType = "com.maze.vory.chat"
 
     /// What travels: which chat, whose, and on which gateway (its address, since each device
     /// keeps its own id for a saved gateway).

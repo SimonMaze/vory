@@ -5,7 +5,7 @@ import XCTest
 /// change and its answer on its own queue, the closures had taken the viewer's main-actor
 /// isolation, and Swift's runtime check trapped). Skipped unless HERMES_E2E_URL /
 /// HERMES_E2E_TOKEN are set (the mock gateway's Disk cleanup chat has a picture in its reply).
-/// HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the demo copy, pointed at the gateway by launch
+/// HERMES_E2E_BUNDLE=com.maze.vory.demo drives the demo copy, pointed at the gateway by launch
 /// argument. The Photos permission must be unanswered so its prompt shows: reset it before the
 /// run (xcrun simctl privacy <udid> reset all <bundle id>).
 final class SaveToPhotosUITests: XCTestCase {

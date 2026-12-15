@@ -89,6 +89,15 @@ def _claim_single_instance(hermes_push) -> bool:
 
 
 def register(ctx) -> None:
+    skills_dir = Path(__file__).resolve().parent / "skills"
+    if skills_dir.is_dir():
+        for child in sorted(skills_dir.iterdir()):
+            skill_md = child / "SKILL.md"
+            if child.is_dir() and skill_md.exists():
+                try:
+                    ctx.register_skill(child.name, skill_md)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("vory-push skill %s skipped: %s", child.name, exc)
     t = threading.Thread(target=_run, name="vory-push", daemon=True)
     t.start()
     try:

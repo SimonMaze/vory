@@ -7,7 +7,7 @@ import XCTest
 /// hold the compose circle), two bots in To:, a first message to @all. The mock gateway opens
 /// every bot's turn at once for a group message with @all, and they answer a few seconds apart.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy (Tools/dev/make-demo-app-sim.sh). HERMES_E2E_SHOTS names a folder for
 /// the screenshots.
 @MainActor

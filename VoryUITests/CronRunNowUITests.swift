@@ -5,7 +5,7 @@ import XCTest
 /// one run, not two, and a confirmation follows; pressed while the task already runs, the
 /// gateway's refusal reads as plain words. Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN
 /// point at the mock gateway, which holds a Run now for a few seconds the way a real task does
-/// and lists every one it gets at /api/_mock/cron-triggers. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// and lists every one it gets at /api/_mock/cron-triggers. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy, pointed at the gateway by launch argument.
 final class CronRunNowUITests: XCTestCase {
     private var app: XCUIApplication!

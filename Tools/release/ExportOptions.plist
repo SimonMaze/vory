@@ -22,17 +22,17 @@
 	<string>Apple Distribution</string>
 	<key>provisioningProfiles</key>
 	<dict>
-		<key>com.vorantx.vory.notifications</key>
+		<key>com.maze.vory.notifications</key>
 		<string>Vory Notification Service App Store</string>
-		<key>com.vorantx.vory.notificationcontent</key>
+		<key>com.maze.vory.notificationcontent</key>
 		<string>Vory Notification Content App Store</string>
-		<key>com.vorantx.vory.watchkitapp</key>
+		<key>com.maze.vory.watchkitapp</key>
 		<string>Vory Watch App Store</string>
-		<key>com.vorantx.vory.watchkitapp.complications</key>
+		<key>com.maze.vory.watchkitapp.complications</key>
 		<string>Vory Watch Complications App Store</string>
-		<key>com.vorantx.vory</key>
+		<key>com.maze.vory</key>
 		<string>Vory App Store</string>
-		<key>com.vorantx.vory.LiveActivity</key>
+		<key>com.maze.vory.LiveActivity</key>
 		<string>Vory LiveActivity App Store</string>
 	</dict>
 </dict>

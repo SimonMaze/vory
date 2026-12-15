@@ -6,7 +6,7 @@ import XCTest
 /// slid off the left edge with larger text or long names.) Checked on a group chat with a long
 /// name and four bots, made on the mock, and on a single chat with a long title.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy (Tools/dev/make-demo-app-sim.sh). HERMES_E2E_SHOTS names a folder for
 /// the screenshots.
 @MainActor

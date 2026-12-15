@@ -9,7 +9,7 @@ import XCTest
 /// bar, 8 pt in from the screen's edge, the row must still answer: the bar takes its shapes,
 /// not a strip.
 ///
-/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.vorantx.vory.demo
+/// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=com.maze.vory.demo
 /// drives the demo copy. Wants the mock with --extra-sessions 60 --extra-bots 12.
 @MainActor
 final class TabBarGapsUITests: XCTestCase {

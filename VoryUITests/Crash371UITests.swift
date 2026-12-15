@@ -9,7 +9,7 @@ import XCTest
 /// (`-vory-perf-resources`), which a phone run copies back.
 ///
 /// Skipped unless HERMES_E2E_URL / HERMES_E2E_TOKEN are set. HERMES_E2E_BUNDLE=
-/// com.vorantx.vory.demo drives the demo copy. HERMES_E2E_STEPS: the marathon's steps (400);
+/// com.maze.vory.demo drives the demo copy. HERMES_E2E_STEPS: the marathon's steps (400);
 /// HERMES_E2E_AWAY: seconds in the background (330).
 @MainActor
 final class Crash371UITests: XCTestCase {

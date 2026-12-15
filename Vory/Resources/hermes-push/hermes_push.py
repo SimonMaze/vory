@@ -18,7 +18,7 @@ Configuration (environment variables, all HERMES_PUSH_*):
   HERMES_PUSH_APNS_KEY_FILE        path to your AuthKey_XXXXXXXXXX.p8
   HERMES_PUSH_APNS_KEY_ID          the 10-char key id
   HERMES_PUSH_APNS_TEAM_ID         your Apple Developer team id
-  HERMES_PUSH_APNS_TOPIC           the app's bundle id (default com.vorantx.vory)
+  HERMES_PUSH_APNS_TOPIC           the app's bundle id (default com.maze.vory)
   HERMES_PUSH_APNS_SANDBOX         1 for development builds (default: follow each device's apns_environment)
   HERMES_PUSH_DEVICES_DIR          default <HERMES_HOME>/push/devices
   HERMES_PUSH_POLL_SECONDS         session discovery / test-request interval (default 3)
@@ -153,7 +153,7 @@ class APNs:
         self.key_file = env("HERMES_PUSH_APNS_KEY_FILE")
         self.key_id = env("HERMES_PUSH_APNS_KEY_ID")
         self.team_id = env("HERMES_PUSH_APNS_TEAM_ID")
-        self.topic = env("HERMES_PUSH_APNS_TOPIC", "com.vorantx.vory")
+        self.topic = env("HERMES_PUSH_APNS_TOPIC", "com.maze.vory")
         self.force_sandbox = env("HERMES_PUSH_APNS_SANDBOX") in {"1", "true", "yes"}
         self._jwt = ""
         self._jwt_at = 0.0

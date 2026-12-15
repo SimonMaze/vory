@@ -8,9 +8,9 @@
 #   Tools/dev/make-demo-app-sim.sh <path to Debug-iphonesimulator Vory.app> <simulator udid>
 #
 # Then, with the mock running (Tools/mock-gateway/mock_gateway.py --port 9119 --token mock-token):
-#   xcrun simctl launch <udid> com.vorantx.vory.demo -vory-demo-gateway http://127.0.0.1:9119 mock-token Workshop
+#   xcrun simctl launch <udid> com.maze.vory.demo -vory-demo-gateway http://127.0.0.1:9119 mock-token Workshop
 # or, to start from the first screen with an iCloud backup to restore:
-#   xcrun simctl launch <udid> com.vorantx.vory.demo -vory-demo-cloud http://127.0.0.1:9119 mock-token Workshop
+#   xcrun simctl launch <udid> com.maze.vory.demo -vory-demo-cloud http://127.0.0.1:9119 mock-token Workshop
 # Add -companionPromptShown YES to keep the Companion prompt out of a recording. Running this
 # again starts the copy over (it is uninstalled first).
 set -euo pipefail
@@ -18,7 +18,7 @@ SRC="${1:?path to the Debug simulator Vory.app}"
 SIM="${2:?simulator udid}"
 # DEMO_ID: another id ending in ".demo" (the app's test for its demo copy) gives a copy whose system permissions start
 # unanswered, which an uninstall does not reset (#501's notification question).
-DEMO_ID="${DEMO_ID:-com.vorantx.vory.demo}"
+DEMO_ID="${DEMO_ID:-com.maze.vory.demo}"
 
 [ -d "$SRC" ] || { echo "no app at $SRC" >&2; exit 1; }
 if ! LC_ALL=C grep -q -a -- "-vory-demo-gateway" "$SRC/Vory"; then

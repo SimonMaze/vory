@@ -7,7 +7,7 @@ import XCTest
 /// command opens no list, so the arrows step through history past it. (Escape is not here: a
 /// hardware Escape typed by the test never reaches the app in the simulator, nor does a hardware
 /// Return; the arrows and Tab do.) Skipped unless
-/// HERMES_E2E_URL / HERMES_E2E_TOKEN are set; HERMES_E2E_BUNDLE=com.vorantx.vory.demo drives the
+/// HERMES_E2E_URL / HERMES_E2E_TOKEN are set; HERMES_E2E_BUNDLE=com.maze.vory.demo drives the
 /// demo copy (Tools/dev/make-demo-app-sim.sh), pointed at the gateway by launch argument, and
 /// HERMES_E2E_SHOTS names a folder for the screenshots.
 final class SlashMenuUITests: XCTestCase {

@@ -88,7 +88,7 @@ struct UIPasteboard {
         #if DEBUG
         // The demo copies to a pasteboard of its own: its checks never replace what the person
         // at the Mac had copied.
-        if DemoMode.isOn { return NSPasteboard(name: NSPasteboard.Name("com.vorantx.vory.demo")) }
+        if DemoMode.isOn { return NSPasteboard(name: NSPasteboard.Name("com.maze.vory.demo")) }
         #endif
         return NSPasteboard.general
     }

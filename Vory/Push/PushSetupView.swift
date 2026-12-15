@@ -388,7 +388,12 @@ struct PushSetupView: View {
                 Button(role: .destructive) { withAnimation(.snappy) { setup.signOutCompanion(runtime: rt) } } label: { Label("Sign out the companion", systemImage: "person.slash").foregroundStyle(.primary) }
             }
         } header: { sectionHeader("Credentials") } footer: {
-            Text("Same account as the dashboard. Written into the companion's config at install.")
+            Text("Same account as the dashboard. Signing in writes it to the companion and restarts the gateway so it takes effect.")
+        }
+        if setup.restartCountdownEnd != nil || setup.restartPending || setup.restarting {
+            Section {
+                RestartCountdownRows(setup: setup, runtime: rt)
+            } header: { sectionHeader("Restart") }
         }
     }
 
@@ -1146,15 +1151,7 @@ struct CompanionView: View {
         .sheet(isPresented: $showCompanionSignIn) {
             if let rt {
                 CompanionSignInSheet(runtime: rt) { secrets in
-                    setup.companionSecrets = secrets
-                    setup.rememberCompanionSecrets(for: rt)
-                    // The relay reads its token from the config on the gateway, not the keychain.
-                    // Rewrite it now, or the new sign-in only takes effect at the next full install.
-                    Task {
-                        await setup.upload(runtime: rt)
-                        // The relay reads the config once, when the gateway starts.
-                        if setup.error == nil { setup.scheduleRestartCountdown(runtime: rt) }
-                    }
+                    setup.signInCompanion(secrets, runtime: rt)
                 }.sheetFrame().withAppModel()
             }
         }
@@ -1388,6 +1385,12 @@ final class PushSetupModel {
         freshSignIn = true
         uploadedAt = nil
         rememberCompanionSecrets(for: rt)
+        // The relay reads its bearer from the config on the gateway, and only when the gateway
+        // starts. A sign-in that stays in the keychain never reaches it, so publish and restart now.
+        Task {
+            await upload(runtime: rt)
+            if error == nil { scheduleRestartCountdown(runtime: rt) }
+        }
     }
 
     func signOutCompanion(runtime rt: GatewayRuntime) {

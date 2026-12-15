@@ -1046,6 +1046,7 @@ struct CompanionView: View {
     @State private var setup = PushSetupModel()
     @State private var confirmReset = false
     @State private var resetting = false
+    @State private var showCompanionSignIn = false
 
     private var rt: GatewayRuntime? { model.runtime }
 
@@ -1105,6 +1106,26 @@ struct CompanionView: View {
                 } footer: {
                     Text(DeviceWords.isMac ? "The last notification and the last push the Companion sent." : "The last notification, the Live Activity's tokens and log, and the last push the Companion sent.")
                 }
+                Section {
+                    switch setup.credential(for: rt) {
+                    case .sessionToken:
+                        Label("Uses this gateway's session token", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                    case .needsSignIn:
+                        Button { showCompanionSignIn = true } label: { Label("Sign in for the companion", systemImage: "person.badge.key") }
+                    case .ready(let provider):
+                        Label("Signed in\(provider.map { " via \($0)" } ?? "")\(setup.companionSecrets?.userId.map { " as \($0)" } ?? "")", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Button { showCompanionSignIn = true } label: { Label("Sign in again", systemImage: "person.badge.key") }
+                    }
+                } header: { sectionHeader("Sign-in") } footer: {
+                    Text("The companion's own login, the same account as the dashboard. Sign in again when notifications stop arriving — a gateway update can end the saved sign-in while this still shows as signed in.")
+                }
+                if setup.restartCountdownEnd != nil || setup.restartPending || setup.restarting {
+                    Section {
+                        RestartCountdownRows(setup: setup, runtime: rt)
+                    } footer: {
+                        Text("A fresh sign-in only reaches the companion after the gateway restarts.")
+                    }
+                }
             } else {
                 Text("Connect a gateway first.").foregroundStyle(.secondary)
             }
@@ -1121,6 +1142,21 @@ struct CompanionView: View {
         .task {
             guard let rt else { return }
             await setup.prepare(runtime: rt)
+        }
+        .sheet(isPresented: $showCompanionSignIn) {
+            if let rt {
+                CompanionSignInSheet(runtime: rt) { secrets in
+                    setup.companionSecrets = secrets
+                    setup.rememberCompanionSecrets(for: rt)
+                    // The relay reads its token from the config on the gateway, not the keychain.
+                    // Rewrite it now, or the new sign-in only takes effect at the next full install.
+                    Task {
+                        await setup.upload(runtime: rt)
+                        // The relay reads the config once, when the gateway starts.
+                        if setup.error == nil { setup.scheduleRestartCountdown(runtime: rt) }
+                    }
+                }.sheetFrame().withAppModel()
+            }
         }
         .reloadable { if let rt { await setup.checkCompanion(runtime: rt) } }
         // The badge on Settings › Notifications follows what this page finds.

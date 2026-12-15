@@ -1,6 +1,7 @@
 import os
 import ActivityKit
 import Foundation
+import SwiftUI
 import UIKit
 import VoryCore
 
@@ -327,6 +328,16 @@ final class LiveActivityController: TurnActivityReporting {
         }
     }
 
+    /// Ends every card a gateway's chats have up: leaving the demo (#392) leaves none of its turns on the Lock Screen, nor
+    /// does a launch after the app ended inside it (#632). Returns how many it ended.
+    @discardableResult
+    static func endAll(connection: UUID) -> Int {
+        let all = Activity<HermesTurnAttributes>.activities
+        let ids = Set(DemoLeftovers.cards(all.map { (id: $0.id, connection: $0.attributes.connectionID) }, of: connection.uuidString))
+        for a in all where ids.contains(a.id) { endNow(a) }
+        return ids.count
+    }
+
     private static func endNow(_ a: Activity<HermesTurnAttributes>) {
         var st = a.content.state
         st.endedAtUnix = st.endedAtUnix ?? Date().timeIntervalSince1970
@@ -404,7 +415,9 @@ final class LiveActivityController: TurnActivityReporting {
                                                        startedAt: startedAt, contextUsed: chat.usage?.contextUsed, contextMax: chat.usage?.contextMax)
         state.voiceMode = voiceLine
         do {
-            let a = try Activity.request(attributes: attributes, content: .init(state: state, staleDate: Date().addingTimeInterval(3600)), pushType: .token)
+            let a = try Activity.request(attributes: attributes, content: .init(state: state, staleDate: Date().addingTimeInterval(3600)),
+                                     // The demo's (#392) is updated from the app alone: no push token, which the system fetches from Apple.
+                                     pushType: chat.runtime.isEphemeral ? nil : .token)
             let h = ActivityHandle(a)
             handle = h
             lastAsk = nil
@@ -428,8 +441,9 @@ final class LiveActivityController: TurnActivityReporting {
         // companion's push when one is installed; only without it does the app raise its own.
         if attention, !alertedAttention, UIApplication.shared.applicationState != .active, !LocalNotifier.companionDelivers {
             alertedAttention = true
-            let botName = handle.activity.attributes.botName ?? chat.profileName
-            handle.alert(state, title: botName, body: state.attentionKind == "input" ? "Your input is needed — tap to answer. It waits for you." : "Approval needed — tap to answer. It waits for you.")
+            // A push-started activity's names arrive sealed and empty (#497): the chat's own bot name, then.
+            let botName = handle.activity.attributes.botName.flatMap { $0.isEmpty ? nil : $0 } ?? chat.profileName
+            handle.alert(state, title: botName, body: state.attentionKind == "input" ? "Your input is needed. Tap to answer. It waits for you." : "Approval needed. Tap to answer. It waits for you.")
             Self.note("approval alert from the app (background)")
             return
         }
@@ -539,3 +553,40 @@ final class LiveActivityController: TurnActivityReporting {
 extension Notification.Name {
     static let hermesLiveActivityToken = Notification.Name("hermesLiveActivityToken")
 }
+
+#if DEBUG && os(iOS)
+/// DEBUG, for UI tests (`-vory-live-activity-count`): reports Vory's own active Live Activity count on demand
+/// on a 1 pt element (`debug.liveactivity.count`) so UI tests can prove a real demo Live Activity is live.
+@MainActor
+enum LiveActivityCountProbe {
+    nonisolated static let isOn = ProcessInfo.processInfo.arguments.contains("-vory-live-activity-count")
+
+    static func activeCount() -> Int {
+        Activity<HermesTurnAttributes>.activities
+            .filter { $0.activityState == .active && !LiveActivityController.endingIDs.contains($0.id) }
+            .count
+    }
+
+    final class ReadoutView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            accessibilityRespondsToUserInteraction = false
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isAccessibilityElement: Bool { get { true } set {} }
+        override var accessibilityIdentifier: String? { get { "debug.liveactivity.count" } set {} }
+        override var accessibilityLabel: String? { get { "Debug live activity count" } set {} }
+        /// Read when asked: queries ActivityKit only when a UI test reads the value.
+        override var accessibilityValue: String? {
+            get { String(LiveActivityCountProbe.activeCount()) }
+            set {}
+        }
+    }
+
+    struct Readout: UIViewRepresentable {
+        func makeUIView(context: Context) -> ReadoutView { ReadoutView() }
+        func updateUIView(_ uiView: ReadoutView, context: Context) {}
+    }
+}
+#endif

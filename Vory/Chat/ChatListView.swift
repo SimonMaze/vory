@@ -33,6 +33,24 @@ struct ChatRoute: Hashable, Codable {
 struct ChatListView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
+    #if os(iOS)
+    /// The closed Duo (#693, #697): single-surface list background and flat Scheduled break while the vertical
+    /// side strip sits beside the list.
+    private var closedStrip: Bool { TopBarRoom.closedStrip(barsVertical: model.tabBarVertical, size: windowGeometry.bounds.size) }
+    /// The closed Duo's list has no sections (#697): the Scheduled row, its chats, each project's header and the chats
+    /// are rows of one section. There the page is one surface (#693), and the gap the list keeps between two sections
+    /// stood as an empty band between its groups. As rows the list draws no gap, and its own line between every two.
+    private var flatGroups: Bool { closedStrip }
+    /// The break after the open Scheduled section there, before the person's chats (#673 keeps one of 16 pt or more):
+    /// half a point over, so on a 3x screen it is drawn 16 1/3 or 16 2/3 pt, never a hair under 16.
+    private static let scheduledBreak: CGFloat = 16.5
+    /// 59: the gap the system's search drawer leaves above the list's first section, as measured (testListGaps, the iPad
+    /// and the iPhone, 2026-11-17: 10 pt). The drawer is the system's and the list can't read its bottom, so the break
+    /// after the Scheduled card is this constant, and the UI test checks the two gaps stay equal.
+    private static let searchRhythm: CGFloat = 10
+    #else
+    private var flatGroups: Bool { false }
+    #endif
     /// The Mac keeps this page mounted behind the others (`macPageShown`, MainSplitView).
     @Environment(\.macPageShown) private var pageShown
     /// The Mac's split view hands in the detail column's path: chats open there, beside the list,
@@ -61,7 +79,7 @@ struct ChatListView: View {
     @State private var movingUntil = Date.distantPast
     /// How long a row's swipe action, or its menu's preview, takes to close: the row moves after.
     /// Moved while its swipe was still closing, it went with its actions out and its place blank
-    /// but for faint Pin and Archive circles, then popped in (#372, Matt on 24). 400 ms was set
+    /// but for faint Pin and Archive circles, then popped in (#372, feedback on 24). 400 ms was set
     /// while the move itself also left a blank slot; with a pinned row leaving and arriving
     /// (`listRowID`) the circles are gone about 0.1 s after the tap and the row is back by about
     /// 0.3 s, so the move starts as the swipe settles (1.5 (26); two clean runs at 250).
@@ -71,6 +89,7 @@ struct ChatListView: View {
     /// Chats the user deleted here, so a pinned row is not kept alive from memory afterwards.
     @State private var droppedIDs: Set<String> = []
     @State private var searchText = ""
+    @State private var searchPresented = false
     #if os(macOS)
     @FocusState private var searchFocused: Bool
     #endif
@@ -137,15 +156,17 @@ struct ChatListView: View {
     #if os(macOS)
     /// The list as shown, for stepping through it from the keyboard.
     private func entries(_ runtime: GatewayRuntime) -> [ListEntry] {
-        let rows = filtered(searchText.isEmpty ? sessions : searchResults, runtime: runtime)
+        let (rows, scheduled) = parts(filtered(searchText.isEmpty ? sessions : searchResults, runtime: runtime))
+        // The scheduled chats first, as drawn, while their section is open (#673).
+        let runs = prefs.scheduledOpen ? scheduled.map(ListEntry.session) : []
         let visibleRooms = prefs.groupsOnly
             ? rooms.filter { (prefs.showArchived || !archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
             : []
         if grouped(runtime) {
             // Top to bottom as drawn: each open project's visible chats, then the group chats.
-            return groups(rows, runtime: runtime).flatMap { g in collapsed.contains(g.id) ? [] : shown(g).map(ListEntry.session) } + visibleRooms.map(ListEntry.room)
+            return runs + groups(rows, runtime: runtime).flatMap { g in collapsed.contains(g.id) ? [] : shown(g).map(ListEntry.session) } + visibleRooms.map(ListEntry.room)
         }
-        return Self.merge(rows, visibleRooms, sort: prefs.sortKey)
+        return runs + Self.merge(rows, visibleRooms, sort: prefs.sortKey)
     }
 
     /// Opens the chat `direction` rows away from the open one (the first when none is open).
@@ -195,7 +216,7 @@ struct ChatListView: View {
         }
     }
 
-    private var content: some View {
+    private var listWithChrome: some View {
             Group {
                 if let runtime {
                     list(runtime)
@@ -207,11 +228,26 @@ struct ChatListView: View {
             .navigationBarTitleDisplayMode(.inline)
             #if os(iOS)
             // The search field is tucked under the title and revealed by a pull, as on the Bots
-            // and Settings pages (Matt, 2026-10-12). On iOS 26 this drawer coexists with
+            // and Settings pages (2026-10-12). On iOS 26 this drawer coexists with
             // pull-to-refresh (Bots does both), so the pinned custom field it replaced, from
             // before this iOS, is gone; the field no longer rides in and out with the bar on the
             // way back from a chat.
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search chats")
+            // On the closed Duo, Search sits at the top of the vertical side strip and presents
+            // this native search drawer (`searchPresented`), leaving top-right free for Filter.
+            // In two columns, where the list is the split view's column (`detailPath`), the field is always shown (#537).
+            // Left to the system there (`.automatic`), it was shown or tucked away afresh each time the column was laid
+            // out again (a launch with a short list, a way back from another app, the column hidden and shown, the Duo
+            // closed and opened), and tucked, the rows moved up into its place. Always shown, it no longer scrolls away
+            // under the title.
+            .searchable(text: $searchText,
+                        isPresented: $searchPresented,
+                        placement: .navigationBarDrawer(displayMode: detailPath != nil ? .always : .automatic),
+                        prompt: "Search chats")
+            // Wherever the floating bar stands over the system's band (non-Duo iPhones, #648), keep the bar while
+            // searching so the field and its Close button never ride up under the trailing capsule.
+            .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(
+                floatingBar: TopBarRoom.floatingBarOverBand(barOn: MorphTopBar.active(model), barsVertical: model.tabBarVertical,
+                                                            size: windowGeometry.bounds.size)) ? .avoidHidingContent : .automatic)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
             #endif
             // One column on a window wider than a phone (the open Duo upright, 669 pt): the
@@ -224,17 +260,7 @@ struct ChatListView: View {
             .pageHeading(selecting ? (selection.isEmpty ? "Select Chats" : "\(selection.count) Selected") : "Chats", on: !MorphTopBar.active(model))
             #endif
             #if os(iOS)
-            // The morph prototype draws the list's controls over the page (MorphTopBar): the bar
-            // stays, empty (its title removed, its items below skipped), so the rows keep the
-            // bar's room and the search drawer. Hiding the bar here made the pushed chat's own
-            // hidden bar come back (the system title and back button drew over the prototype).
-            .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
-            // Out of the accessibility tree while another tab is up (#326; TabRoot does the
-            // same for the other roots, inside their stacks where the flag is honoured).
-            .accessibilityHidden(model.selectedTab != .chats)
-            // An empty bar collapses (the Duo's search drawer rode up under the capsules): an
-            // invisible item keeps it at its height under the prototype.
-            .toolbar { if MorphTopBar.active(model) { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
+            .modifier(ChatsIOSBarChrome(inSplitColumn: detailPath != nil, searchPresented: $searchPresented))
             #endif
             .background(InteractivePopEnabler())
             // The stack's path is watched by whoever owns it (ChatsSplitPage for the model's
@@ -242,7 +268,7 @@ struct ChatListView: View {
             // path here made every path change re-run the whole list.
             .onChange(of: model.chatsPathOpen, initial: true) { was, open in
                 // Collapsed to one column, the list is back in front with nothing open beside it.
-                if !open { selectedID = nil }
+                if !open, selectedID != nil { selectedID = nil }
                 // A chat composed from another tab closes back onto that tab, not onto this list.
                 if was, !open { returnFromCompose() }
             }
@@ -250,54 +276,13 @@ struct ChatListView: View {
             .onChange(of: model.popToRoot[.chats]) { _, _ in path.wrappedValue = NavigationPath() }
             // A tap on the Chats tab while it is selected also brings the list back to the top.
             .onChange(of: model.tabReselected[.chats]) { _, _ in scrollToTop += 1 }
-            .toolbar {
-                if selecting {
-                    // Select mode outlives a page switch now that the Mac keeps this page mounted;
-                    // its Done and actions stand in the bar only while the page is on show. Under
-                    // the morph bar they are the bar's own (`AppModel.chatsSelect`): here they sat
-                    // under its capsules, out of reach (#408).
-                    if pageShown, !MorphTopBar.active(model) {
-                    ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
-                    ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
-                    }
-                } else {
-                #if os(macOS)
-                // Only while the Chats page is the one on show: the Mac keeps this page mounted
-                // behind the other pages, and its items must not stand in their toolbar.
-                if pageShown {
-                ToolbarItem(placement: .topBarLeading) { profileMenu }
-                // Two buttons, the same size, that fit over the list at its narrowest: a button
-                // each for refresh, new bot, sort and filters ran past the column's edge and sat
-                // over the chat beside it, and moved about as the window was resized.
-                ToolbarItem(placement: .primaryAction) { viewMenu }
-                ToolbarItem(placement: .primaryAction) { voiceMenu }
-                ToolbarItem(placement: .primaryAction) { composeMenu }
-                }
-                #else
-                ToolbarItem(placement: .topBarLeading) { if !MorphTopBar.active(model) { profileMenu } }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !MorphTopBar.active(model) {
-                    Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot")
-                    // One View menu (sort + filters) wherever the list is a split view's column
-                    // or shares a strip with the system's items: three buttons beside the title
-                    // truncated "Chats" in a 380 pt column, and worse in the open Duo's portrait.
-                    if model.tabBarVertical || model.wideLayout {
-                        // The system lays these items down the same strip Vory's tab bar stands in
-                        // (the closed Duo), or beside a narrow column on the open one: sort and
-                        // filters share one View menu there, so the strip and the title keep room.
-                        Menu { sortMenu; filterMenu } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
-                            .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
-                            .accessibilityLabel("View")
-                            .accessibilityIdentifier("chats.view")
-                    } else {
-                        sortMenu
-                        filterMenu
-                    }
-                    }
-                }
-                #endif
-                }
-            }
+            .toolbar { chatsToolbar() }
+    }
+
+    /// The list's compose/action handlers and sheets, split out of `content` so Swift's type
+    /// checker evaluates each modifier chain independently on both iOS and macOS.
+    private var listWithSheets: some View {
+        listWithChrome
             // Compose: one tap is a fresh chat with the current bot, straight in (a tester:
             // "I shouldn't have to name it or choose appearance"); a long press is the
             // Messages-style sheet (To: bots, project, first message, files).
@@ -308,7 +293,8 @@ struct ChatListView: View {
                 guard let r else { return }
                 model.chatListRequest = nil
                 switch r.kind {
-                case .newBot: showNewBot = true
+                // No New bot in the demo (#494): its look editor wrote the person's own bot's look.
+                case .newBot: showNewBot = !model.isInDemo
                 case .manageProjects: showProjects = true
                 case .selectChats: withAnimation(selectMotion) { selecting = true }
                 // Select's controls in the morph bar (#408).
@@ -350,21 +336,32 @@ struct ChatListView: View {
                 }
             }
             .onChange(of: searchText) { _, q in Task { await search(q) } }
+    }
+
+    private var content: some View {
+        listWithSheets
             #if os(macOS)
             .refreshable { await refresh() }
             // Chat › Refresh Chats (⌘R).
             .onReceive(NotificationCenter.default.publisher(for: .refreshChats)) { _ in Task { await refresh() } }
             #else
             // Vory's own pull-to-refresh, the wheel beside the title (PageChrome.swift): the
-            // system's pull spinner drew inside the search drawer (Matt, 2026-10-10).
-            .pullRefresh(ownWheel: true) { await refresh() }
+            // system's pull spinner drew inside the search drawer (2026-10-10).
+            // No wheel item of its own (#537): the list's wheel has a place in every layout, beside the title in two
+            // columns (`pageHeading`) and in the top bar's title capsule otherwise (`pullStates`, below). Its own item
+            // stood in the bar whenever neither had claimed the list's state yet, which a change of layout could leave so
+            // (the Duo closed and opened, a way back from another app): an empty slot at the bar's leading edge, with the
+            // bot circle and the title a slot further in.
+            .pullRefresh { await refresh() }
             // The list's pull state, for the morph bar's title capsule to host the wheel (the
             // other roots publish theirs from TabRoot; the Chats page has no TabRoot).
             .onPreferenceChange(PullRefreshKey.self) { r in Task { @MainActor in model.pullStates[.chats] = r.state } }
             #endif
             .task(id: runtime?.connection.id) { await load() }
             .task(id: runtime?.selectedProfile) { await load() }
-            .task(id: prefs.allBots) { await load() }
+            // All bots, and Archived shown or hidden: the list asks for archived chats only while they're shown
+            // (`listQuery`). One task for both: another modifier put this chain past the type checker.
+            .task(id: "\(prefs.allBots)-\(prefs.showArchived)") { await load() }
             // The bots arriving (an empty list too) or changing, a rename included: All bots lists
             // each one's chats.
             .onChange(of: loadedBotNames) { _, _ in Task { await load() } }
@@ -400,6 +397,130 @@ struct ChatListView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { Text("This removes the session and its transcript from the gateway.") }
     }
+
+    /// The list's navigation bar items, kept in their own builder so `ChatListView.content` stays
+    /// well within Swift's type-checker budget on both iOS and macOS.
+    @MainActor @ToolbarContentBuilder
+    private func chatsToolbar() -> some ToolbarContent {
+        if selecting {
+            // Select mode outlives a page switch now that the Mac keeps this page mounted;
+            // its Done and actions stand in the bar only while the page is on show. Under
+            // the morph bar they are the bar's own (`AppModel.chatsSelect`): here they sat
+            // under its capsules, out of reach (#408).
+            #if os(iOS)
+            if pageShown, !MorphTopBar.active(model) {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+            } else if MorphTopBar.active(model) {
+                ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) }
+            }
+            #else
+            if pageShown, !MorphTopBar.active(model) {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { endSelecting() }.accessibilityIdentifier("chats.select.done") }
+                ToolbarItemGroup(placement: .topBarTrailing) { selectionActions }
+            }
+            #endif
+        } else {
+            #if os(macOS)
+            // Only while the Chats page is the one on show: the Mac keeps this page mounted
+            // behind the other pages, and its items must not stand in their toolbar.
+            if pageShown {
+                ToolbarItem(placement: .topBarLeading) { profileMenu }
+                // Two buttons, the same size, that fit over the list at its narrowest: a button
+                // each for refresh, new bot, sort and filters ran past the column's edge and sat
+                // over the chat beside it, and moved about as the window was resized.
+                ToolbarItem(placement: .primaryAction) { viewMenu }
+                ToolbarItem(placement: .primaryAction) { voiceMenu }
+                ToolbarItem(placement: .primaryAction) { composeMenu }
+            }
+            #else
+            if model.isDuo {
+                // iPhone Duo (CODE-STOCKTABS):
+                // - Vertical strip (top to bottom): Search (pinnedTrailing), Bot (leading), Compose (trailing, verticalPreferred),
+                //   then Apple's stock TabView at the foot.
+                // - Chats horizontal top right: Filter (trailing, horizontalOnly), where Search was in the probe.
+                if #available(iOS 27.1, *), model.tabBarVertical, detailPath == nil {
+                    ToolbarItem(id: DuoStripItemID.search, placement: .topBarPinnedTrailing) {
+                        DuoSearchToolbarButton { searchPresented = true }
+                    }
+                    .axisBehavior(.verticalPreferred)
+                }
+                ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
+                    DuoProfileMenuButton()
+                }
+                .duoAxisVerticalPreferred(model.tabBarVertical && detailPath == nil)
+                ToolbarItem(id: DuoStripItemID.chatsFilter, placement: .topBarTrailing) {
+                    Menu { viewSortRow; viewFilterRow } label: {
+                        Label(filtering ? "Filters (on)" : "Filter",
+                              systemImage: filtering || prefs.sortKey != "recent"
+                                  ? "line.3.horizontal.decrease.circle.fill"
+                                  : "line.3.horizontal.decrease.circle")
+                    }
+                    .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                    .accessibilityLabel(filtering ? "Filters (on)" : "Filter")
+                    .accessibilityIdentifier("chats.view")
+                }
+                .duoAxisHorizontalOnly(true)
+                if detailPath == nil {
+                    ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                        DuoComposeToolbarButton()
+                    }
+                    .duoAxisVerticalPreferred(model.tabBarVertical)
+                }
+            } else if MorphTopBar.active(model) {
+                // An empty bar collapses (the Duo's search drawer rode up under the capsules): an
+                // invisible item keeps it at its height under the prototype.
+                ToolbarItem(placement: .principal) {
+                    Color.clear.frame(width: 1, height: 44).accessibilityHidden(true)
+                }
+            } else {
+                ToolbarItem(placement: .topBarLeading) { profileMenu }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !model.isInDemo { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
+                    if model.wideLayout {
+                        Menu { viewSortRow; viewFilterRow } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                            .simultaneousGesture(TapGesture().onEnded { Smooth.animate("viewMenu") })
+                            .accessibilityLabel("View")
+                            .accessibilityIdentifier("chats.view")
+                    } else {
+                        sortMenu
+                        filterMenu
+                    }
+                }
+            }
+            #endif
+        }
+    }
+
+    #if os(iOS)
+    /// iOS root bar chrome for `ChatListView`, kept in its own modifier so `ChatListView.content`
+    /// stays well within Swift's type-checker budget.
+    private struct ChatsIOSBarChrome: ViewModifier {
+        @Environment(AppModel.self) private var model
+        var inSplitColumn: Bool
+        @Binding var searchPresented: Bool
+
+        func body(content: Content) -> some View {
+            content
+                // The morph prototype draws the list's controls over the page (MorphTopBar): the bar
+                // stays, empty (its title removed, its items below skipped), so the rows keep the
+                // bar's room and the search drawer. Hiding the bar here made the pushed chat's own
+                // hidden bar come back (the system title and back button drew over the prototype).
+                .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
+                // Out of the accessibility tree while another tab is up (#326; TabRoot does the
+                // same for the other roots, inside their stacks where the flag is honoured).
+                .accessibilityHidden(model.selectedTab != .chats)
+                // Registers the Chats stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
+                .background(TopBarRoomProbe(tab: .chats, room: 0).frame(width: 0, height: 0))
+                .onChange(of: model.focusSearchRequest, initial: true) { _, r in
+                    guard r != nil else { return }
+                    model.focusSearchRequest = nil
+                    searchPresented = true
+                }
+                .background(DuoChatsRootBarBridge(active: model.isDuo && !inSplitColumn && !model.wideLayout))
+        }
+    }
+    #endif
 
     /// The compose circle's tap: a fresh chat with the current bot, in the project the list is
     /// narrowed to, with nothing to fill in first.
@@ -450,9 +571,10 @@ struct ChatListView: View {
             // A rendered, untinted image: live glass went murky on the toolbar's glass and a
             // painted view picked up the toolbar's tint in light mode.
             // Memoised: drawn afresh on every pass it flashed while the bar re-laid out (a pull).
-            Image(uiImage: BotAvatarImage.cached(profile: model.listChipProfile ?? "?", size: 26, scheme: colorScheme)).renderingMode(.original)
+            BarFaceCircle(profile: model.listChipProfile ?? "?", size: 26, scheme: colorScheme)
                 .accessibilityLabel("Profile: \(model.listChipProfile ?? "none")")
         }
+        .accessibilityIdentifier("chats.profile")
         .id("\(prefs.botColorsRaw)|\(prefs.botAvatarsRaw)|\(prefs.glassAll)|\(colorScheme == .light)")
     }
 
@@ -536,11 +658,35 @@ struct ChatListView: View {
         .accessibilityIdentifier("chats.filters")
     }
 
+    /// The View menu's two rows (#698). Inside another menu a submenu's row is drawn from its label, and a label
+    /// that is an image alone made a row with a symbol and no word. Each row here is a stock labeled row, the word
+    /// with its symbol, and holds what the button of the same name holds where it stands alone in a bar
+    /// (`sortMenu`, `filterMenu`, which stay symbol only). The symbols still tell the state: filled when the order
+    /// is not Recent, filled when a filter is on.
+    private var viewSortRow: some View {
+        Menu {
+            sortItems
+        } label: {
+            MenuLabel("Sort", systemImage: prefs.sortKey == "recent" ? "arrow.up.arrow.down" : "arrow.up.arrow.down.circle.fill")
+        }
+        .accessibilityIdentifier("chats.sort")
+    }
+
+    private var viewFilterRow: some View {
+        Menu {
+            filterItems
+        } label: {
+            MenuLabel("Filter", systemImage: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .accessibilityIdentifier("chats.filters")
+    }
+
     private var filterItems: some View { ChatListFilterItems() }
 
     /// The filters and the sort applied to the loaded (or searched) sessions.
     private func filtered(_ list: [StoredSession], runtime: GatewayRuntime) -> [StoredSession] {
-        var out = list
+        // A scheduled task's run with no messages is never listed, nor found (#673).
+        var out = list.filter(ScheduledChats.isListed)
         if prefs.pinnedOnly { out = out.filter { $0.pinned == true } }
         if prefs.needsYouOnly { out = out.filter { runtime.needsAttention.contains($0.id) } }
         if prefs.liveOnly { out = out.filter { runtime.chatForStored($0.id)?.isRunning ?? false } }
@@ -573,7 +719,7 @@ struct ChatListView: View {
     private func connectionSymbol(_ s: SocketState) -> String {
         switch s {
         case .open: return "checkmark.circle.fill"
-        case .connecting, .reconnecting: return "arrow.triangle.2.circlepath"
+        case .connecting, .reconnecting, .unreachable(.restarting, _): return "arrow.triangle.2.circlepath"
         case .authRejected, .failed: return "xmark.octagon.fill"
         case .unreachable: return "exclamationmark.triangle.fill"
         case .idle: return "circle"
@@ -614,43 +760,56 @@ struct ChatListView: View {
     #endif
 
     @ViewBuilder private func list(_ runtime: GatewayRuntime) -> some View {
-        let rows = filtered(searchText.isEmpty ? sessions : searchResults, runtime: runtime)
+        let drawn = parts(filtered(searchText.isEmpty ? sessions : searchResults, runtime: runtime))
+        let rows = drawn.chats
+        let scheduled = drawn.scheduled
         #if DEBUG
         let _ = Perf.tick("chatlist-body")
         #endif
         ScrollViewReader { proxy in
         List {
-            // Not signed in on this device: the banner above says so and has the button; the
-            // gateway's own "session expired" line under it would only repeat it in red.
-            if let errorText, model.needsSignIn == nil { Text(errorText).foregroundStyle(.red).font(.footnote) }
-            // Which project the list is narrowed to, since the rows' own chips are hidden then.
-            if !prefs.projectFilter.isEmpty {
-                HStack(spacing: 8) {
-                    if let p = runtime.projects.project(id: prefs.projectFilter) { ProjectIcon(project: p, size: 22); Text(p.name).font(.subheadline.weight(.medium)) }
-                    else { Image(systemName: "folder.badge.questionmark").foregroundStyle(.secondary); Text("Chats in no project").font(.subheadline.weight(.medium)) }
-                    Spacer()
-                    Button("Show all") { withAnimation { prefs.projectFilter = "" } }.font(.subheadline).buttonStyle(.borderless)
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 16))
-            }
             // With the "Group chats" filter on, rooms sit among the chats by recency, as chats.
             let visibleRooms = prefs.groupsOnly
                 ? rooms.filter { (prefs.showArchived || !archivedRooms.contains($0.roomId)) && (searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)) }
                 : []
+            #if os(macOS)
+            topRows(runtime)
+            // The scheduled tasks' chats, above the person's own, in a section of their own (#673).
+            if !scheduled.isEmpty { scheduledSection(scheduled, runtime: runtime) }
+            #else
+            if flatGroups && prefs.scheduledOpen && !scheduled.isEmpty {
+                // The closed Duo with the Scheduled section open (#697): the rows down to its last chat are the list's one
+                // section, so the list's own gap after it is the break before the person's chats (#673), at the size
+                // set below (`scheduledBreak`). Nothing else on the page ends a section there.
+                Section {
+                    topRows(runtime)
+                    scheduledRows(scheduled, runtime: runtime)
+                }
+            } else {
+                topRows(runtime)
+                // The scheduled tasks' chats, above the person's own, in a section of their own (#673).
+                if !scheduled.isEmpty { scheduledSection(scheduled, runtime: runtime) }
+            }
+            #endif
             if grouped(runtime) {
                 groupedRows(rows, rooms: visibleRooms, runtime: runtime)
             } else {
                 let entries = Self.merge(rows, visibleRooms, sort: prefs.sortKey)
-                if entries.isEmpty && !loading {
+                if entries.isEmpty && scheduled.isEmpty && !loading {
                     if let waiting = model.needsSignIn {
                         ContentUnavailableView("Sign in to see your chats", systemImage: "person.badge.key",
                                                description: Text("\(waiting.name) has no sign-in on \(DeviceWords.this) yet."))
                             .listRowSeparator(.hidden)
+                            #if os(iOS)
+                            .listRowBackground(closedStrip ? Color.clear : nil)   // #693 (B2)
+                            #endif
                     } else {
                         ContentUnavailableView(searchText.isEmpty ? "No chats yet" : "No results", systemImage: "bubble.left.and.bubble.right",
                                                description: Text(searchText.isEmpty ? "Start a new chat with the compose button." : "Try another search."))
                             .listRowSeparator(.hidden)
+                            #if os(iOS)
+                            .listRowBackground(closedStrip ? Color.clear : nil)   // #693 (B2)
+                            #endif
                     }
                 }
                 ForEach(entries) { entry in
@@ -662,6 +821,14 @@ struct ChatListView: View {
             }
         }
         .listStyle(.insetGrouped)
+        #if os(iOS)
+        // #693 (B2): on the closed Duo the page is one surface, as the Bots page is, so the side column stands on one
+        // color from top to bottom. The rows' own backgrounds are cleared where the rows are made (the same tag).
+        .scrollContentBackground(closedStrip ? .hidden : .automatic)
+        .background(closedStrip ? Color(.systemBackground) : Color.clear)
+        // #697: there the list's one gap between sections is the break after the open Scheduled section.
+        .listSectionSpacing(flatGroups ? .custom(Self.scheduledBreak) : .default)
+        #endif
         #if os(macOS)
         // The search field sits over the list it searches (in the top inset below), as in
         // Messages: in the window's toolbar it landed at the far end, over the open chat.
@@ -670,13 +837,21 @@ struct ChatListView: View {
         .onChange(of: model.chatStepRequest?.id) { _, _ in if let r = model.chatStepRequest { step(r.direction, runtime: runtime) } }
         #endif
         // Wider rows: the card hugs the screen edges and the rows their card.
+        #if os(iOS)
+        // On the closed Duo the trailing side keeps the list's own margin, so the rows end left of the side column as
+        // every other tab's rows do (#693). The leading side is as it was.
+        .contentMargins(.leading, ChatRowStyle.cardInset, for: .scrollContent)
+        .contentMargins(.trailing, closedStrip ? nil : ChatRowStyle.cardInset, for: .scrollContent)
+        #else
         .contentMargins(.horizontal, ChatRowStyle.cardInset, for: .scrollContent)
+        #endif
         #if os(iOS)
         // The tab bar's room at the list's end, its own and constant (it replaces the root's): the
         // root's drops to 0 while a chat is up, and a list scrolled to its end had its offset
         // clamped to the shorter content then, so after Back it sat that much lower, 59 pt, its
-        // last row under the bar (Matt on 1.5 (11): the list "drops" after a swipe back).
-        .contentMargins(.bottom, model.tabBarVertical ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
+        // last row under the bar (feedback on 1.5 (11): the list "drops" after a swipe back).
+        // On the Duo, Apple's stock TabView insets scroll content natively.
+        .contentMargins(.bottom, model.tabBarVertical || model.isDuo ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 16, for: .scrollContent)
         #endif
         #if os(macOS)
         // The list runs a little way under the column's edge, which cut the scroll bar in half
@@ -699,7 +874,7 @@ struct ChatListView: View {
         .overlay(alignment: .bottom) { SummaryStripAboveBar() }
         #endif
         // A bar, not a plain inset: the rows fade out under it the way they do under the
-        // toolbar, instead of showing through behind the search field. On the phone too (Matt):
+        // toolbar, instead of showing through behind the search field. On the phone too (by request):
         // the system's search drawer sat exactly where the pull-to-refresh spinner draws, so
         // the spinner turned inside the field; our field is pinned above the list and the
         // spinner turns below it.
@@ -707,7 +882,9 @@ struct ChatListView: View {
         .animation(.snappy, value: runtime.restartRequired == nil)
         .animation(.snappy, value: model.needsSignIn == nil)
         .onChange(of: scrollToTop) { _, _ in
-            let first = Self.merge(rows, prefs.groupsOnly ? rooms : [], sort: prefs.sortKey).first?.id ?? rows.first?.id
+            // The Scheduled section's row when there is one: it stands above the first chat (#673).
+            let first = scheduled.isEmpty ? Self.merge(rows, prefs.groupsOnly ? rooms : [], sort: prefs.sortKey).first?.id ?? rows.first?.id
+                : ScheduledChats.rowID
             if let first { withAnimation(.snappy) { proxy.scrollTo(first, anchor: .top) } }
         }
         }
@@ -733,6 +910,86 @@ struct ChatListView: View {
         }
     }
 
+    // MARK: Scheduled (#673)
+
+    /// The rows as drawn: the person's chats, and the scheduled ones for their section. A search's results are one flat
+    /// list, as they are with projects.
+    private func parts(_ rows: [StoredSession]) -> (chats: [StoredSession], scheduled: [StoredSession]) {
+        searchText.isEmpty ? ScheduledChats.split(rows) : (rows, [])
+    }
+
+    /// The Scheduled section: its row, which opens and closes it, and its chats while it's open, in the list's order.
+    @ViewBuilder private func scheduledSection(_ runs: [StoredSession], runtime: GatewayRuntime) -> some View {
+        #if os(macOS)
+        // Open, its chats end in a band before the person's: the Mac's inset list draws no gap between sections and
+        // no line of its own at a section's end, as the iPhone's and iPad's groups do, so the person's chats ran
+        // straight on from them. The band is the list's own footer row: its content 16 pt of space with no words, its
+        // line running the list's full width. Closed, its row is the break, and there's no band. The rows are the
+        // iPhone's and iPad's, below.
+        Section {
+            ScheduledSectionRow(count: runs.count, open: prefs.scheduledOpen,
+                                working: runs.filter { runtime.chatForStored($0.id)?.isRunning ?? false }.count,
+                                waiting: runs.filter { runtime.needsAttention.contains($0.id) }.count,
+                                onToggle: { withAnimation(.snappy) { prefs.scheduledOpen.toggle() } })
+                .listRowInsets(EdgeInsets(top: 6, leading: ChatRowStyle.rowInset, bottom: 6, trailing: 8))
+                .id(ScheduledChats.rowID)
+            if prefs.scheduledOpen {
+                ForEach(runs, id: \.listRowID) { s in sessionRow(s, runtime: runtime) }
+            }
+        } footer: {
+            if prefs.scheduledOpen { Color.clear.frame(height: 16).accessibilityHidden(true) }
+        }
+        #else
+        if flatGroups {
+            // The closed Duo, the section closed (#697): its row is a row among the others. Open, the list makes the one
+            // section itself (`list`).
+            scheduledRows(runs, runtime: runtime)
+        } else {
+            Section { scheduledRows(runs, runtime: runtime) }
+                // 59 (feedback on 58's open Duo): the break after the Scheduled card is the gap above it, between the
+                // search field and the card, one rhythm down the column (it was the list's default, 35 pt, against 10).
+                // This section alone: the project groups keep the list's default gap.
+                .listSectionSpacing(.custom(Self.searchRhythm))
+        }
+        #endif
+    }
+
+    /// The rows above every chat: the gateway's error line, and the project the list is narrowed to.
+    @ViewBuilder private func topRows(_ runtime: GatewayRuntime) -> some View {
+        // Not signed in on this device: the banner above says so and has the button; the
+        // gateway's own "session expired" line under it would only repeat it in red.
+        if let errorText, model.needsSignIn == nil { Text(errorText).foregroundStyle(.red).font(.footnote) }
+        // Which project the list is narrowed to, since the rows' own chips are hidden then.
+        if !prefs.projectFilter.isEmpty {
+            HStack(spacing: 8) {
+                if let p = runtime.projects.project(id: prefs.projectFilter) { ProjectIcon(project: p, size: 22); Text(p.name).font(.subheadline.weight(.medium)) }
+                else { Image(systemName: "folder.badge.questionmark").foregroundStyle(.secondary); Text("Chats in no project").font(.subheadline.weight(.medium)) }
+                Spacer()
+                Button("Show all") { withAnimation { prefs.projectFilter = "" } }.font(.subheadline).buttonStyle(.borderless)
+            }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 16))
+        }
+    }
+
+    #if !os(macOS)
+    /// The Scheduled section's rows on the iPhone and iPad: its own row, and its chats while it's open.
+    @ViewBuilder private func scheduledRows(_ runs: [StoredSession], runtime: GatewayRuntime) -> some View {
+        ScheduledSectionRow(count: runs.count, open: prefs.scheduledOpen,
+                            working: runs.filter { runtime.chatForStored($0.id)?.isRunning ?? false }.count,
+                            waiting: runs.filter { runtime.needsAttention.contains($0.id) }.count,
+                            onToggle: { withAnimation(.snappy) { prefs.scheduledOpen.toggle() } })
+            .listRowInsets(EdgeInsets(top: 6, leading: ChatRowStyle.rowInset, bottom: 6, trailing: 8))
+            #if os(iOS)
+            .listRowBackground(closedStrip ? Color.clear : nil)   // #693 (B2)
+            #endif
+            .id(ScheduledChats.rowID)
+        if prefs.scheduledOpen {
+            ForEach(runs, id: \.listRowID) { s in sessionRow(s, runtime: runtime) }
+        }
+    }
+    #endif
+
     // MARK: Grouped by project
 
     private var collapsed: Set<String> { ChatProjectGroups.collapsed(prefs.collapsedRaw) }
@@ -757,32 +1014,53 @@ struct ChatListView: View {
     @ViewBuilder private func groupedRows(_ rows: [StoredSession], rooms: [Room], runtime: GatewayRuntime) -> some View {
         ForEach(groups(rows, runtime: runtime)) { g in
             let folded = collapsed.contains(g.id)
-            Section {
-                if !folded {
-                    let visible = shown(g)
-                    ForEach(visible, id: \.listRowID) { s in sessionRow(s, runtime: runtime, showProject: false) }
-                    if visible.count < g.sessions.count {
-                        Button { withAnimation(.snappy) { _ = shownInFull.insert(g.id) } } label: {
-                            Text("Show all \(g.sessions.count)").font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                    if g.sessions.isEmpty {
-                        Text("No chats here yet.").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-            } header: {
-                ProjectSectionHeader(group: g, collapsed: folded,
-                                     working: g.sessions.filter { runtime.chatForStored($0.id)?.isRunning ?? false }.count,
-                                     waiting: g.sessions.filter { runtime.needsAttention.contains($0.id) }.count,
-                                     showBot: prefs.allBots,
-                                     onToggle: { withAnimation(.snappy) { prefs.collapsedRaw = ChatProjectGroups.toggled(prefs.collapsedRaw, g.id) } },
-                                     onNewChat: selecting ? nil : { startChat(in: g, runtime: runtime) })
+            if flatGroups {
+                // A row where a section's header was (#697): the header's own room around it, said as a header.
+                projectHeader(g, folded: folded, runtime: runtime, asRow: true)
+                    .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
+                    .listRowBackground(Color.clear)
+                projectRows(g, folded: folded, runtime: runtime)
+            } else {
+                Section { projectRows(g, folded: folded, runtime: runtime) } header: { projectHeader(g, folded: folded, runtime: runtime, asRow: false) }
             }
         }
         if !rooms.isEmpty {
-            Section("Group chats") { ForEach(rooms.sorted { $0.updatedAt > $1.updatedAt }, id: \.roomId) { roomRow($0, runtime: runtime) } }
+            if flatGroups {
+                Text("Group chats").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                    .listRowBackground(Color.clear)
+                ForEach(rooms.sorted { $0.updatedAt > $1.updatedAt }, id: \.roomId) { roomRow($0, runtime: runtime) }
+            } else {
+                Section("Group chats") { ForEach(rooms.sorted { $0.updatedAt > $1.updatedAt }, id: \.roomId) { roomRow($0, runtime: runtime) } }
+            }
         }
+    }
+
+    /// A project's chats under its header: the first few, "Show all", or the line that says there are none.
+    @ViewBuilder private func projectRows(_ g: ChatProjectGroup, folded: Bool, runtime: GatewayRuntime) -> some View {
+        if !folded {
+            let visible = shown(g)
+            ForEach(visible, id: \.listRowID) { s in sessionRow(s, runtime: runtime, showProject: false) }
+            if visible.count < g.sessions.count {
+                Button { withAnimation(.snappy) { _ = shownInFull.insert(g.id) } } label: {
+                    Text("Show all \(g.sessions.count)").font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+            }
+            if g.sessions.isEmpty {
+                Text("No chats here yet.").font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func projectHeader(_ g: ChatProjectGroup, folded: Bool, runtime: GatewayRuntime, asRow: Bool) -> ProjectSectionHeader {
+        ProjectSectionHeader(group: g, collapsed: folded,
+                             working: g.sessions.filter { runtime.chatForStored($0.id)?.isRunning ?? false }.count,
+                             waiting: g.sessions.filter { runtime.needsAttention.contains($0.id) }.count,
+                             showBot: prefs.allBots,
+                             asRow: asRow,
+                             onToggle: { withAnimation(.snappy) { prefs.collapsedRaw = ChatProjectGroups.toggled(prefs.collapsedRaw, g.id) } },
+                             onNewChat: selecting ? nil : { startChat(in: g, runtime: runtime) })
     }
 
     /// The + on a project: a fresh chat with that project's bot, working in its folder.
@@ -840,6 +1118,12 @@ struct ChatListView: View {
             actionFailure = ActionFailure(title: failed.count == 1 ? "Could not archive \u{201C}\(first.displayTitle)\u{201D}" : "Could not archive \(failed.count) chats",
                                           message: PinSupport.reason(error))
         }
+        // The chats archived marked so in the list before it's read again, as a row's own Archive does (`patch`): the
+        // gateway may leave them out of its list now (#474), and the list keeps a left-out chat's flags as they were.
+        let done = Set(list.filter { s in s.archived != true && !failed.contains { $0.0.id == s.id } }.map(\.id))
+        withAnimation(.snappy) {
+            for i in sessions.indices where done.contains(sessions[i].id) { sessions[i].archived = true; sessions[i].pinned = false }
+        }
         await load()
     }
 
@@ -882,6 +1166,19 @@ struct ChatListView: View {
     /// answered for its bots (an empty answer counts: such a gateway lists no chats).
     static func canList(allBots: Bool, botsLoaded: Bool) -> Bool { !allBots || botsLoaded }
 
+    /// The list's request: the most recent chats, a page of `limit`, with archived chats asked for only while the
+    /// Archived filter shows them (#474). A Hermes that leaves them out unless asked (`archived=exclude`, its default
+    /// since 1eda335a) sent none, so turning Archived on showed nothing; and with them hidden, they aren't asked for, so
+    /// the page's rows aren't spent on chats nobody sees. An older Hermes ignores the parameter and lists every chat;
+    /// the filter on the device (`filtered`) still hides the archived ones there. Without the scheduled tasks' chats,
+    /// which are asked for apart (`ScheduledChats.query`): on a gateway whose tasks run every few minutes, a page of 100
+    /// held only hours of their runs, and the person's own chats fell off it (#673).
+    nonisolated static func listQuery(limit: Int, showArchived: Bool) -> [URLQueryItem] {
+        [URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "limit", value: String(limit)),
+         URLQueryItem(name: "archived", value: showArchived ? "include" : "exclude"),
+         URLQueryItem(name: "exclude_sources", value: ScheduledChats.source)]
+    }
+
     private func load(attempt: Int = 0) async {
         guard let runtime else { return }
         let cacheProfile = prefs.allBots ? "*" : runtime.selectedProfile
@@ -892,7 +1189,7 @@ struct ChatListView: View {
         }
         // All bots before the bots are known (a cold launch: every trigger, the socket's opening
         // included, can come before /api/profiles answers): nothing to ask for yet, and the empty
-        // answer wiped the list until another page loaded it again (Matt on 1.5 (20)). The list
+        // answer wiped the list until another page loaded it again (feedback on 1.5 (20)). The list
         // loads once the bots arrive (the `profiles` trigger above).
         guard Self.canList(allBots: prefs.allBots, botsLoaded: runtime.profilesLoaded) else { return }
         loading = sessions.isEmpty; defer { loading = false }
@@ -905,16 +1202,26 @@ struct ChatListView: View {
             var all: [StoredSession] = []
             if prefs.allBots {
                 let profiles = runtime.profiles.map(\.name)
+                let showArchived = prefs.showArchived
                 // Each bot's rows in the bots' own order, whichever answered first: a chat the
                 // gateway lists under several bots kept whichever listing arrived first, so its
-                // bot and avatar flipped between loads (Matt, 2026-10-12: "the bots and chats
+                // bot and avatar flipped between loads (2026-10-12: "the bots and chats
                 // glitch out").
                 var byProfile: [String: [StoredSession]] = [:]
                 try await withThrowingTaskGroup(of: (String, [StoredSession]).self) { group in
                     for p in profiles {
                         group.addTask {
-                            let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: [URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "limit", value: "50")], profile: p)
-                            return (p, r.sessions.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = p }; return s })
+                            // The bot's chats, and apart from them its scheduled chats with a reply (#673).
+                            let rows = try await ScheduledChats.fetch(
+                                chats: {
+                                    let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 50, showArchived: showArchived), profile: p)
+                                    return r.sessions
+                                },
+                                scheduled: {
+                                    let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: ScheduledChats.query(limit: ScheduledChats.limit, showArchived: showArchived), profile: p)
+                                    return r.sessions
+                                })
+                            return (p, rows.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = p }; return s })
                         }
                     }
                     for try await (p, part) in group { byProfile[p] = part }
@@ -928,8 +1235,18 @@ struct ChatListView: View {
                 // Each row carries the bot it was listed for: opening it later must not depend
                 // on which bot is selected by then.
                 let listed = runtime.selectedProfile
-                let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: [URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "limit", value: "100")], profile: listed)
-                all = r.sessions.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = listed }; return s }
+                let showArchived = prefs.showArchived
+                // Its chats, and apart from them its scheduled chats with a reply (#673).
+                let rows = try await ScheduledChats.fetch(
+                    chats: {
+                        let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: Self.listQuery(limit: 100, showArchived: showArchived), profile: listed)
+                        return r.sessions
+                    },
+                    scheduled: {
+                        let r: SessionListResponse = try await runtime.api.get("/api/sessions", query: ScheduledChats.query(limit: ScheduledChats.limit, showArchived: showArchived), profile: listed)
+                        return r.sessions
+                    })
+                all = rows.map { var s = $0; if s.profile == nil || s.profile!.isEmpty { s.profile = listed }; return s }
             }
             pinsKept = PinSupport.kept(rows: all, connection: runtime.connection.id)
             // Chats open in the app that the gateway does not list yet: a new chat gets its
@@ -941,6 +1258,10 @@ struct ChatListView: View {
             // pinned chat itself, so the only rows such a keep held were stale ones (a chat
             // compressed onto a new id, one deleted elsewhere), and those could never be
             // unpinned or archived again (the row was the app's own copy).
+            // Such a row keeps the pin and archive the list last had for it: a Hermes that lists archived chats only
+            // when asked (#474) leaves out a chat archived here on purpose, and added as unarchived it came straight
+            // back, unarchived, while Archived was hidden. Kept archived, the filter decides.
+            let before = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let now = Date().timeIntervalSince1970
             for chat in runtime.chats where !listed.contains(chat.storedID) && !chat.storedID.isEmpty
                 && (chat.isRunning || !chat.items.isEmpty)
@@ -950,13 +1271,14 @@ struct ChatListView: View {
                                          preview: chat.items.first.flatMap { if case .user(let t, _) = $0.kind { return t }; return nil },
                                          source: "ios", model: chat.modelName.isEmpty ? nil : chat.modelName,
                                          startedAt: chat.items.first?.timestamp.timeIntervalSince1970 ?? now, lastActive: max(last, now - 1),
-                                         messageCount: chat.items.count, isActive: chat.isRunning, archived: false, pinned: false, profile: chat.profileName))
+                                         messageCount: chat.items.count, isActive: chat.isRunning,
+                                         archived: before[chat.storedID]?.archived ?? false, pinned: before[chat.storedID]?.pinned ?? false,
+                                         profile: chat.profileName))
             }
             // A chat keeps its place until it has new messages: the gateway counts an attach as
             // activity, so the chat just read floated to the top on the way back and every row
-            // shifted (Matt, 2026-10-12: "the chats list jumps ... we want it to remain the same
+            // shifted (2026-10-12: "the chats list jumps ... we want it to remain the same
             // when going into a chat and out of"). Its old time stays until something was said.
-            let before = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             all = all.map { s in
                 guard let p = before[s.id], p.messageCount == s.messageCount, let was = p.lastActive, (s.lastActive ?? 0) > was else { return s }
                 var kept = s; kept.lastActive = was; return kept
@@ -977,10 +1299,14 @@ struct ChatListView: View {
             withTransaction(tx) {
                 sessions = all.sorted { ($0.pinned ?? false ? 1 : 0, $0.lastActive ?? 0) > ($1.pinned ?? false ? 1 : 0, $1.lastActive ?? 0) }
             }
-            // What Siri can name without the app on screen: the bots and the recent chats' titles (#310).
-            SiriCatalog.rememberBots(runtime.profiles)
-            SiriCatalog.rememberChats(sessions)
-            SessionCache.save(sessions, connection: runtime.connection.id, profile: cacheProfile)
+            // What Siri can name without the app on screen: the bots and the recent chats' titles (#310); and the list
+            // for the next launch. Neither for the demo (#392): its bots and chats stay out of Siri, Spotlight and the cache.
+            if !runtime.isEphemeral {
+                SiriCatalog.rememberBots(runtime.profiles)
+                // Not the scheduled tasks' empty runs, which aren't listed (#673).
+                SiriCatalog.rememberChats(sessions.filter(ScheduledChats.isListed))
+                SessionCache.save(sessions, connection: runtime.connection.id, profile: cacheProfile)
+            }
             errorText = nil
             // Group chats live on the gateway's room driver; none when it has no rooms.
             if let r: GroupsListResult = try? await runtime.rpc("groups.list", ["limit": 50], timeout: 10).decode() {
@@ -1084,6 +1410,7 @@ struct ChatListView: View {
                 if let face { BotAmbient.shared.tap(profile: face.profile, session: face.session) }
                 open(route)
             } label: { label().contentShape(.rect) }.buttonStyle(.plain)
+                #if os(macOS)
                 // The open chat's row, tinted like the selected conversation in Messages. Drawn
                 // here: the Mac's list did not show a listRowBackground on these rows.
                 .background {
@@ -1092,10 +1419,26 @@ struct ChatListView: View {
                             .padding(.horizontal, -8).padding(.vertical, -7)
                     }
                 }
+                #endif
         } else {
             NavigationLink(value: route) { label() }
         }
     }
+
+    #if os(iOS)
+    /// 59 (feedback on 58's open Duo): the open chat's row beside a detail column (the iPad, the open Duo), outside Select
+    /// mode. Never on the closed Duo's list, which pushes its chats.
+    private func isOpenRow(_ selected: Bool) -> Bool { selected && detailPath != nil && !selecting && !closedStrip }
+    /// The row's background: on the closed Duo the page's one surface (#693, B2, as before); the open chat's row is the
+    /// List's own row background, the section's grey with the accent's tint over it, so the List draws it to the cell's
+    /// edges and clips it to the section's corners (the stock look), with no line beside it. It was a rounded tint inside
+    /// the row: 4 pt in on the left, 3 at the top and bottom, flush on the right, its line still drawn.
+    private func rowBackground(selected: Bool) -> AnyView? {
+        if closedStrip { return AnyView(Color.clear) }
+        if isOpenRow(selected) { return AnyView(Color(.secondarySystemGroupedBackground).overlay(Color.accentColor.opacity(0.16))) }
+        return nil
+    }
+    #endif
 
     /// The bot beside each chat: with All bots on the phone, always on the Mac (the list reads
     /// like a list of conversations with someone).
@@ -1120,6 +1463,11 @@ struct ChatListView: View {
                         .task(id: "\(s.id)-\(s.lastActive ?? 0)-\(aiSummaries)") { if aiSummaries { summarizer.refresh(s, runtime: runtime, profile: prefs.allBots ? s.profile : nil) } }
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: ChatRowStyle.rowInset, bottom: 10, trailing: 8))
+                #if os(iOS)
+                .listRowBackground(rowBackground(selected: selectedID == s.id))   // #693 (B2); 59: the open chat's row
+                .listRowSeparator(isOpenRow(selectedID == s.id) ? .hidden : .automatic, edges: .all)
+                .accessibilityAddTraits(isOpenRow(selectedID == s.id) ? .isSelected : [])
+                #endif
                 .accessibilityFocused($spokenRow, equals: s.id)
                 #if os(macOS)
                 // A firm press on the trackpad peeks the conversation, as the long press does on the phone.
@@ -1191,6 +1539,11 @@ struct ChatListView: View {
                     }
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: ChatRowStyle.rowInset, bottom: 10, trailing: 8))
+                #if os(iOS)
+                .listRowBackground(rowBackground(selected: selectedID == ChatNavigation.selectionID(ofRoom: room.roomId)))   // #693 (B2); 59
+                .listRowSeparator(isOpenRow(selectedID == ChatNavigation.selectionID(ofRoom: room.roomId)) ? .hidden : .automatic, edges: .all)
+                .accessibilityAddTraits(isOpenRow(selectedID == ChatNavigation.selectionID(ofRoom: room.roomId)) ? .isSelected : [])
+                #endif
                 .task(id: "\(room.roomId)-\(room.latestSeq ?? 0)-\(aiSummaries)") {
                     if roomLogs[room.roomId] == nil || (room.latestSeq ?? 0) > (roomLogs[room.roomId]?.last?.seq ?? 0),
                        let r: GroupsLogResult = try? await runtime.rpc("groups.log", ["room_id": .string(room.roomId), "since_seq": 0, "limit": 40], timeout: 10).decode() {
@@ -1280,7 +1633,9 @@ struct ChatListView: View {
         if case .bool(let v)? = body["archived"] { archived = v }
         if afterClose { heldRows[s.id] = was }
         // Fenced on a newer Hermes (#467): the chat's revision with the edit.
-        async let sent: Void = SessionMutation.patch(runtime.api, id: s.id, profile: s.profile ?? runtime.selectedProfile, fields: body)
+        let targetProfile = s.profile ?? runtime.selectedProfile
+        let api = runtime.api
+        async let sent: Void = SessionMutation.patch(api, id: s.id, profile: targetProfile, fields: body)
         if afterClose { try? await Task.sleep(for: Self.closeBeforeMove) }
         // Shown now, by the row's id (a reload in the wait may have reordered the list); the
         // gateway's answer decides whether it stays that way.
@@ -1334,6 +1689,7 @@ enum PinSupport {
 
     static func refused(_ connection: UUID) -> Bool { (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(connection.uuidString) }
     static func noteRefused(_ connection: UUID) {
+        guard connection != GatewayConnection.demoID else { return }
         var ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         ids.insert(connection.uuidString)
         UserDefaults.standard.set(Array(ids), forKey: key)
@@ -1391,7 +1747,7 @@ extension StoredSession {
     /// A chat's row identity in the list, which changes with its pin: List animates a move by
     /// sliding the row underneath the opaque rows it passes, so a pinned row vanished from its
     /// place, a blank slot opened at the top and the row popped into it, and an unpinned one flew
-    /// up over the search field before landing (Matt on 1.5 (25): "a really weird animation").
+    /// up over the search field before landing (feedback on 1.5 (25): "a really weird animation").
     /// As one row leaving and another arriving, each place animates on its own: the row fades
     /// out where it was while the rows close up, and fades in where it goes as they open.
     var listRowID: String { (pinned == true ? "pinned:" : "") + id }
@@ -1428,7 +1784,11 @@ struct SessionRow: View {
                 // While the bot works: what it is working on, over one line of the preview, so
                 // the row keeps its height.
                 if live { ChatGoalLine(storedID: session.id, step: step) }
-                Text(summary?.summary ?? session.preview ?? "").font(.subheadline).foregroundStyle(.secondary).lineLimit(live ? max(1, ChatRowStyle.previewLines - 1) : ChatRowStyle.previewLines)
+                // A scheduled task's chat with no preview has no empty line under its title: its row is as tall as its words.
+                let preview = summary?.summary ?? session.preview ?? ""
+                if !(preview.isEmpty && ScheduledChats.isScheduled(session)) {
+                    Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(live ? max(1, ChatRowStyle.previewLines - 1) : ChatRowStyle.previewLines)
+                }
                 HStack(spacing: 8) {
                     if let project { ProjectChip(project: project) }
                     if let m = session.model, !m.isEmpty { Text(m).font(.caption2).foregroundStyle(.tertiary).lineLimit(1) }
@@ -1582,7 +1942,7 @@ private struct SummaryStripAboveBar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.windowGeometry) private var windowGeometry
     var body: some View {
-        SummaryProgressStrip().padding(.bottom, model.tabBarHidden || model.tabBarVertical ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 6)
+        SummaryProgressStrip().padding(.bottom, model.tabBarHidden || model.tabBarVertical || model.isDuo ? 0 : VoryTabBar.reservedHeight(in: windowGeometry) + 6)
     }
 }
 #endif
@@ -1652,7 +2012,7 @@ struct ChatListFilterItems: View {
         }
 }
 
-/// The bot picker, All bots, the connection and the gateway switch.
+/// The bot picker, All bots, the connection and the gateway switch. In the demo, the connection and Leave demo first.
 struct ChatListProfileItems: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -1660,6 +2020,19 @@ struct ChatListProfileItems: View {
     private var runtime: GatewayRuntime? { model.runtime }
     @ViewBuilder var body: some View {
             if let runtime {
+                // In the demo (#392), the way out is here too, not in Settings only: it leaves as Settings' Leave demo does.
+                // Its section comes first, so Leave demo is in reach at every text size (at the largest the menu scrolls,
+                // and as its last row it was out of sight).
+                if model.isInDemo {
+                    Section(sectionTitle(runtime)) {
+                        Label(runtime.socketState.label, systemImage: connectionSymbol(runtime.socketState))
+                        if case .open = runtime.socketState {} else {
+                            Button { Task { await runtime.reconnectNow() } } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
+                        }
+                        Button { Task { await model.endDemo() } } label: { Label("Leave demo", systemImage: "rectangle.portrait.and.arrow.right") }
+                            .accessibilityIdentifier("chats.leaveDemo")
+                    }
+                }
                 Picker("Profile", selection: Binding(get: { runtime.selectedProfile ?? "" }, set: { runtime.selectedProfile = $0 })) {
                     ForEach(runtime.profiles) { p in
                         Label { Text(p.label) } icon: { Image(uiImage: BotAvatarImage.cached(profile: p.name, scheme: colorScheme)).renderingMode(.original) }.tag(p.name)
@@ -1667,14 +2040,15 @@ struct ChatListProfileItems: View {
                 }
                 Toggle(isOn: Bindable(prefs).allBots) { Label("All bots", systemImage: "person.2") }
                 #if os(macOS)
-                Button { model.chatListRequest = .init(.newBot) } label: { Label("New Bot…", systemImage: "plus") }
+                if !model.isInDemo { Button { model.chatListRequest = .init(.newBot) } label: { Label("New Bot…", systemImage: "plus") } }
                 #endif
-                Divider()
-                // With a backup address (#283), the address in use beside the gateway's name.
-                Section([runtime.connection.name, runtime.addressLabel].compactMap { $0 }.joined(separator: " · ")) {
-                    Label(runtime.socketState.label, systemImage: connectionSymbol(runtime.socketState))
-                    if case .open = runtime.socketState {} else {
-                        Button { Task { await runtime.reconnectNow() } } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
+                if !model.isInDemo {
+                    Divider()
+                    Section(sectionTitle(runtime)) {
+                        Label(runtime.socketState.label, systemImage: connectionSymbol(runtime.socketState))
+                        if case .open = runtime.socketState {} else {
+                            Button { Task { await runtime.reconnectNow() } } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
+                        }
                     }
                 }
                 // Two gateways (a main machine and a homelab, say): switch here instead of
@@ -1688,10 +2062,14 @@ struct ChatListProfileItems: View {
                 }
             }
             }
+    /// The connection's section title: with a backup address (#283), the address in use beside the gateway's name.
+    private func sectionTitle(_ runtime: GatewayRuntime) -> String {
+        [runtime.connection.name, runtime.addressLabel].compactMap { $0 }.joined(separator: " · ")
+    }
     private func connectionSymbol(_ s: SocketState) -> String {
         switch s {
         case .open: return "checkmark.circle.fill"
-        case .connecting, .reconnecting: return "arrow.triangle.2.circlepath"
+        case .connecting, .reconnecting, .unreachable(.restarting, _): return "arrow.triangle.2.circlepath"
         case .authRejected, .failed: return "xmark.octagon.fill"
         case .unreachable: return "exclamationmark.triangle.fill"
         case .idle: return "circle"

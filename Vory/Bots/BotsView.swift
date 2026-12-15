@@ -11,6 +11,7 @@ struct BotsView: View {
     @State private var error: String?
     @State private var showNewBot = false
     @State private var searchText = ""
+    @State private var searchPresented = false
     /// A bot being edited in the same sheet that creates one.
     @State private var editing: ProfileInfo?
     /// A bot whose folder is being renamed, and one about to be deleted, from its menu (#139).
@@ -33,8 +34,29 @@ struct BotsView: View {
     /// Press and hold a bot: its settings page (colour, look, description, model, instructions).
     struct BotSettingsRoute: Hashable { var profile: String }
 
+    private func pushToStack<V: Hashable>(_ value: V) {
+        #if os(iOS)
+        if model.isDuo {
+            DuoState.shared.pathBox(for: .bots).path.append(value)
+            return
+        }
+        #endif
+        path.append(value)
+    }
+
     var body: some View {
-        NavigationStack(path: $path) {
+        #if os(iOS)
+        if model.isDuo {
+            DuoTabNavigationStack(tab: .bots) { stackContent }
+        } else {
+            NavigationStack(path: $path) { stackContent }
+        }
+        #else
+        NavigationStack(path: $path) { stackContent }
+        #endif
+    }
+
+    @ViewBuilder private var stackContent: some View {
             ScrollView {
                 pageContent
                     // Cards the size of the phone's, in a column, not pills the width of the window.
@@ -42,23 +64,22 @@ struct BotsView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             }
             .onScrollPhaseChange { _, phase in BotAmbient.shared.scrolling = phase != .idle }
+            .modifier(DuoRootLiveScope(tab: .bots))
             .navigationTitle("Bots")
-            .pageSearchable(text: $searchText, prompt: "Search bots")
+            .pageSearchable(text: $searchText, isPresented: $searchPresented, prompt: "Search bots")
             .tabRoot(.bots)
             .background(InteractivePopEnabler())
             .overlay {
                 #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("-vory-shape-grid") { ShapeSeatGrid() }
                 if ProcessInfo.processInfo.arguments.contains("-vory-motion-demo") { MotionDemoView() }
-                // The brief's measuring scene (section 6): six bots on screen, one of them working.
+                // The measuring scene: six bots on screen, one of them working.
                 if ProcessInfo.processInfo.arguments.contains("-vory-motion-bench") { MotionDemoView(bench: true) }
                 #endif
             }
-            .pageToolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if !MorphTopBar.active(model) { Button { showNewBot = true } label: { Image(systemName: "plus") }.accessibilityLabel("New bot") }
-                }
-            }
+            .modifier(BotsNewBotToolbar(show: !MorphTopBar.active(model) && !model.isInDemo, isDuo: model.isDuo) {
+                showNewBot = true
+            })
             .sheet(isPresented: $showNewBot) { if let rt = model.runtime { NewBotSheet(runtime: rt).sheetFrame().withAppModel() } }
             .sheet(item: $editing) { p in if let rt = model.runtime { NewBotSheet(runtime: rt, editing: p).sheetFrame().withAppModel() } }
             .sheet(item: $renaming) { p in BotRenameSheet(profileName: p.name) { _ in renaming = nil }.sheetFrame().withAppModel() }
@@ -70,13 +91,17 @@ struct BotsView: View {
             .navigationDestination(for: BotSettingsRoute.self) { r in ProfileCardView(profileName: r.profile).untitledPage() }
             .navigationDestination(for: Room.self) { RoomView(room: $0).pushedPage() }
             .navigationDestination(for: ChatRoute.self) { ConversationView(route: $0).pushedPage() }
-            .reloadable { await load() }
+            .reloadable(ownWheel: !(model.isDuo && !wide)) { await load() }
             .task(id: model.runtime?.connection.id) { await load() }
             .onChange(of: model.pageRequest) { _, r in
                 guard let r, r.kind == .botsNewBot else { return }
-                model.pageRequest = nil; showNewBot = true
+                model.pageRequest = nil; showNewBot = !model.isInDemo
             }
-        }
+            .onChange(of: DuoState.shared.tabSearchRequest?.id) { _, _ in
+                guard DuoState.shared.tabSearchRequest?.tab == .bots else { return }
+                DuoState.shared.tabSearchRequest = nil
+                searchPresented = true
+            }
     }
 
     /// The grid of bots and the group chats under it.
@@ -90,25 +115,23 @@ struct BotsView: View {
                     Button {
                         #if os(macOS)
                         // The Mac: a click opens the bot's settings (its look, instructions and
-                        // model); its chats and the rest are a right-click away (Matt, 2026-10-13).
+                        // model); its chats and the rest are a right-click away (2026-10-13).
                         path.append(BotSettingsRoute(profile: p.name))
                         #else
                         BotAmbient.shared.tap(profile: p.name)
                         // The push covers the card at once: the bot page's face plays it as it lands.
                         BotAmbient.shared.markArrival(profile: p.name)
-                        path.append(p)
+                        pushToStack(p)
                         #endif
                     } label: {
-                        BotCard(profile: p, isActive: rt.selectedProfile == p.name,
-                                working: rt.chats.contains { $0.profileName == p.name && $0.isRunning },
-                                slot: i, slots: rt.profiles.count)
+                        BotCardCell(runtime: rt, profile: p, slot: i, slots: rt.profiles.count)
                     }
                     .buttonStyle(.plain)
                     // VoiceOver: the menu's items as the card's actions, from the same list.
                     .accessibilityActions { botActions(p, rt) }
                     .accessibilityIdentifier("bots.card.\(p.name)")
                     // Press and hold (a right-click on the Mac): the bot's menu. The … that also
-                    // opened it is gone (Matt on 1.5 (21): "just press and hold").
+                    // opened it is gone (feedback on 1.5 (21): "just press and hold").
                     .modifier(BotCardLift(profile: p.name))
                     .contextMenu { botActions(p, rt) }
                 }
@@ -117,7 +140,10 @@ struct BotsView: View {
             if rt.profiles.isEmpty {
                 Text("No profiles reported by this gateway.").foregroundStyle(.secondary).font(.footnote).padding()
             }
+            // Words, not a control: where the line fits on one line it's 16 pt tall, and the audit took it for a tap target
+            // that's too small (#652). VoiceOver still reads it.
             Text("Each bot is a Hermes profile: its own SOUL.md, model and sessions. \(DeviceWords.Tap) one for its chats.")
+                .accessibilityRespondsToUserInteraction(false)
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .padding(.horizontal, 28).padding(.top, 14)
             if capabilities != nil, !rooms.isEmpty {
@@ -144,17 +170,18 @@ struct BotsView: View {
     /// changing it, then deleting it, last and in red. The default bot's folder is fixed, so it
     /// has neither Rename nor Delete (Edit Bot says why).
     @ViewBuilder private func botActions(_ p: ProfileInfo, _ rt: GatewayRuntime) -> some View {
-        Button { path.append(ChatRoute(storedID: nil, title: nil, profile: p.name)) } label: { Label("New chat", systemImage: "square.and.pencil") }
-        Button { path.append(p) } label: { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
+        Button { pushToStack(ChatRoute(storedID: nil, title: nil, profile: p.name)) } label: { Label("New chat", systemImage: "square.and.pencil") }
+        Button { pushToStack(p) } label: { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
         if rt.selectedProfile != p.name {
             Button { rt.selectedProfile = p.name } label: { Label("Make active", systemImage: "checkmark.circle") }
         }
         Divider()
-        Button { editing = p } label: { Label("Edit bot…", systemImage: "pencil") }
+        // Not in the demo (#494): Edit Bot has the look editor, which wrote the person's own bot's look.
+        if !rt.isEphemeral { Button { editing = p } label: { Label("Edit bot…", systemImage: "pencil") } }
         if renameSupported, p.isDefault != true {
             Button { renaming = p } label: { Label("Rename bot…", systemImage: "folder.badge.gearshape") }
         }
-        Button { path.append(BotSettingsRoute(profile: p.name)) } label: { Label("Bot settings", systemImage: "slider.horizontal.3") }
+        Button { pushToStack(BotSettingsRoute(profile: p.name)) } label: { Label("Bot settings", systemImage: "slider.horizontal.3") }
         if p.isDefault != true {
             Divider()
             Button(role: .destructive) { deleting = p } label: { Label("Delete bot…", systemImage: "trash") }
@@ -180,6 +207,51 @@ struct BotsView: View {
     }
 }
 
+/// Attaches Bots' trailing New Bot toolbar button only when it is shown, avoiding an empty
+/// `.toolbar` item in demo mode or under `MorphTopBar`.
+private struct BotsNewBotToolbar: ViewModifier {
+    var show: Bool
+    var isDuo: Bool
+    var action: @MainActor () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if show {
+            content.pageToolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { action() } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("New bot")
+                        .accessibilityIdentifier("bots.newBot")
+                }
+                .duoAxisHorizontalOnly(isDuo)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Isolates each bot card's `runtime.chats` / `isRunning` observation from `BotsView.body`,
+/// pausing working-state reads while `\.botsLive` is false (another tab or covered by a push)
+/// while keeping the last live status so a covered page or swipe-back never flashes idle.
+private struct BotCardCell: View {
+    var runtime: GatewayRuntime
+    var profile: ProfileInfo
+    var slot: Int
+    var slots: Int
+    @Environment(\.botsLive) private var botsLive
+    @State private var lastWorking = false
+
+    var body: some View {
+        let working = botsLive
+            ? runtime.chats.contains { $0.profileName == profile.name && $0.isRunning }
+            : lastWorking
+        BotCard(profile: profile, isActive: runtime.selectedProfile == profile.name, working: working, slot: slot, slots: slots)
+            .onChange(of: working, initial: true) { _, next in
+                if botsLive, lastWorking != next { lastWorking = next }
+            }
+    }
+}
+
 /// A bot on the Bots page: the bot floating above a glass pill with its name and model, like the
 /// header of its chat. It blinks and glances on its own; while it works it moves.
 struct BotCard: View {
@@ -197,7 +269,7 @@ struct BotCard: View {
     /// bottom); the overlap is measured from the shape's real base so each bot sits the same.
     /// From the stored looks this view reads, so a changed shape re-seats it: read from the store
     /// directly, the card kept the old shape's seat (a cloud changed to a circle sat 10 pt low,
-    /// over its own name; Matt on 1.5 (17): "it now broke the look").
+    /// over its own name; feedback on 1.5 (17): "it now broke the look").
     private var overlap: CGFloat {
         Self.overlap(shape: BotAvatarStore.choice(for: profile.name, overrides: BotLookMaps.map(avatarsRaw)).spec(hex: "").shape)
     }
@@ -231,7 +303,7 @@ struct BotCard: View {
 
 /// A bot card's outline: the bot's own silhouette over its name pill. Its press and hold lifts
 /// just the bot and its name; the card's rectangle lifted on a light platter read as a window
-/// behind it (Matt on 1.5 (21)).
+/// behind it (feedback on 1.5 (21)).
 struct BotCardOutline: Shape {
     /// The body at rest; nil for a photo, a circle.
     var head: BotBodyShape?
@@ -373,9 +445,9 @@ struct RoomCard: View {
 enum GroupChats {
     static func create(runtime: GatewayRuntime, name: String, profiles: [ProfileInfo]) async throws -> Room {
         // The gateway does not mint room ids: the client sends one (a string, letters/digits/-._:).
-        let roomID = "room-" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased()
+        let roomID = GroupCreate.newRoomID()
         let list: [JSONValue] = profiles.prefix(6).map { .object(["member_id": .string($0.name), "handle": .string($0.name), "profile": .string($0.name), "display_name": .string($0.label)]) }
-        let r = try await runtime.rpc("groups.create", ["room_id": .string(roomID), "name": .string(String(name.prefix(200))), "members": .array(list)])
+        let r = try await runtime.rpc("groups.create", GroupCreate.params(name: String(name.prefix(200)), members: list, roomID: roomID))
         // Gateways answer in different shapes (the room, {room}, or an id only); the room list is
         // the one source that always has the full record, so the new room is taken from there.
         let createdID = r["room_id"]?.stringValue ?? r["room"]?["room_id"]?.stringValue ?? r["id"]?.stringValue ?? roomID
@@ -444,7 +516,7 @@ struct NewRoomSheet: View {
             .object(["member_id": .string($0.name), "handle": .string($0.name), "profile": .string($0.name), "display_name": .string($0.label)])
         }
         do {
-            _ = try await runtime.rpc("groups.create", ["name": .string(name.trimmingCharacters(in: .whitespaces)), "members": .array(list)])
+            _ = try await runtime.rpc("groups.create", GroupCreate.params(name: name.trimmingCharacters(in: .whitespaces), members: list))
             await onCreated()
             dismiss()
         } catch { self.error = error.localizedDescription }
@@ -477,6 +549,8 @@ struct BotDetailView: View {
     @Environment(AppModel.self) private var model
     var profile: ProfileInfo
     @State private var sessions: [StoredSession] = []
+    /// The gateway has answered for the list (or there is none to ask): until then it is not known to be empty.
+    @State private var loaded = false
     @State private var error: String?
     @State private var pendingDelete: StoredSession?
     @State private var composing = false
@@ -493,7 +567,7 @@ struct BotDetailView: View {
             }
             Section {
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
-                if sessions.isEmpty, error == nil {
+                if sessions.isEmpty, loaded, error == nil {
                     Text("No chats with this bot yet.").foregroundStyle(.secondary).font(.footnote)
                 }
                 ForEach(sessions) { s in
@@ -525,11 +599,12 @@ struct BotDetailView: View {
     }
 
     private func load() async {
-        guard let rt = model.runtime else { return }
+        guard let rt = model.runtime else { loaded = true; return }
         do {
             let r: SessionListResponse = try await rt.api.get("/api/sessions", query: [URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "limit", value: "100")], profile: profile.name)
             sessions = r.sessions
             error = nil
+            loaded = true
         } catch { self.error = error.localizedDescription }
     }
 

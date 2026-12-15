@@ -23,6 +23,8 @@ struct ModelChooserSheet: View {
     @State private var error: String?
     @State private var query = ""
     @State private var favourites = FavouriteModels.shared
+    /// A pick on its way to the gateway: the rows wait for its answer.
+    @State private var busy = false
     /// When the sheet was made, for the perf log's "ready in" (DEBUG).
     @State private var madeAt = DispatchTime.now()
 
@@ -45,7 +47,7 @@ struct ModelChooserSheet: View {
             let groups = filtered(q)
             List {
                 if !favs.isEmpty {
-                    Section("Favourites") {
+                    Section("Favorites") {
                         ForEach(favs) { f in row(f, inFavourites: true) }
                             // Reordered in the whole list only: a search shows some of them.
                             .onMove(perform: q.isEmpty ? { favourites.move(gateway, from: $0, to: $1) } : nil)
@@ -80,6 +82,8 @@ struct ModelChooserSheet: View {
             }
             .accessibilityIdentifier("models.sheet")
         }
+        // A pick the gateway asks about is asked here, over the list: the chat or the bot card under it can't present it.
+        .modelConfirmationHost(chat, in: .sheet, onUse: { dismiss() })
         .task { await load(refresh: false) }
         .onAppear { Perf.stamp("models: list appeared, \(Self.ms(since: madeAt)) ms after it was made") }
         // How long a keystroke takes to be drawn: the filter and the list's update, to the next turn of the main loop.
@@ -124,31 +128,35 @@ struct ModelChooserSheet: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(!offered)
+            .disabled(!offered || busy)
             if current { Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true) }
             Button { withAnimation(.snappy) { favourites.toggle(f, gateway) } } label: {
                 Image(systemName: isFav ? "star.fill" : "star").foregroundStyle(isFav ? AnyShapeStyle(.yellow) : AnyShapeStyle(.secondary))
                     .frame(width: 30, height: 30).contentShape(.rect)
             }
             .buttonStyle(.borderless)
-            .help(isFav ? "Remove from favourites" : "Add to favourites")
-            .accessibilityLabel(isFav ? "Remove from favourites" : "Add to favourites")
+            .help(isFav ? "Remove from favorites" : "Add to favorites")
+            .accessibilityLabel(isFav ? "Remove from favorites" : "Add to favorites")
             .accessibilityIdentifier("models.star.\(f.id)")
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([f.model, provider, current ? "current" : nil, offered ? nil : "unavailable", isFav ? "favourite" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([f.model, provider, current ? "current" : nil, offered ? nil : "unavailable", isFav ? "favorite" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { if offered { pick(f) } }
-        .accessibilityAction(named: isFav ? "Remove from favourites" : "Add to favourites") { favourites.toggle(f, gateway) }
+        .accessibilityAction(named: isFav ? "Remove from favorites" : "Add to favorites") { favourites.toggle(f, gateway) }
         .accessibilityIdentifier(inFavourites ? "models.favrow.\(f.id)" : "models.row.\(f.id)")
     }
 
     private func pick(_ f: FavouriteModel) {
+        guard !busy else { return }
+        busy = true
         Task {
             do { try await chat.setModel(provider: f.provider, model: f.model) }
             catch { chat.banner = error.localizedDescription }
+            busy = false
+            // The gateway asks first: the list stays for its question. Use closes it; Cancel leaves the list up.
+            if chat.pendingModelConfirmation == nil { dismiss() }
         }
-        dismiss()
     }
 
     private func load(refresh: Bool) async {

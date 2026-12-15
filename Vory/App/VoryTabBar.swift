@@ -2,8 +2,8 @@ import SwiftUI
 import VoryCore
 
 /// Our own tab bar, drawn to the system Liquid Glass tab bar on iOS 27: a glass capsule of
-/// equal-width, icon-only tabs, a clear glass lens over the selected one (its label shows under
-/// the icon only there), and a detached glass compose circle the full height of the capsule.
+/// equal-width tabs, each an icon over its name along the bottom, a clear glass lens over the
+/// selected one, and a detached glass compose circle the full height of the capsule.
 /// The system TabView cannot draw this on the current iOS (a search-role tab renders inline),
 /// so the tab pages sit in a ZStack behind it instead.
 ///
@@ -13,10 +13,6 @@ import VoryCore
 struct VoryTabBar: View {
     @Environment(AppModel.self) private var model
     var tabs: [AppModel.AppTab]
-    /// Horizontal along the bottom (every phone, the open Duo held upright), or a vertical
-    /// strip on a side edge where the system lays its own bars that way (the closed iPhone
-    /// Duo, the open Duo in landscape): the same capsule and circles, stacked.
-    var axis: Axis = .horizontal
     var compose: () -> Void
     /// The full New Message sheet (bots, project, files).
     var composeFull: () -> Void = {}
@@ -29,13 +25,11 @@ struct VoryTabBar: View {
     /// takes the room). Applies as it is switched, no relaunch.
     @AppStorage(Self.showVoiceKey) private var showVoice = true
     static let showVoiceKey = "tabBar.showVoice"
-    /// Settings › Appearance › Tab labels: the word under the selected tab's icon, or icons only.
-    @AppStorage(Self.showLabelsKey) private var showLabels = true
-    static let showLabelsKey = "tabBar.showLabels"
 
     private func run(_ action: ComposeAction) {
         switch action {
         case .quick: compose()
+        case .voice: voice(nil)
         case .sheet: composeFull()
         case .none: break
         }
@@ -45,7 +39,7 @@ struct VoryTabBar: View {
     @State private var dragX: CGFloat?
     @State private var pressStart: Date?
     /// The tab the lens is over while it is dragged: tinted, not yet shown. The page switches
-    /// when the lens is dropped (Matt, 2026-10-11: switching as it passed made the drag lag,
+    /// when the lens is dropped (2026-10-11: switching as it passed made the drag lag,
     /// each pass cross-faded two whole pages under a live glass lens).
     @State private var hoverTab: AppModel.AppTab?
     /// True while a finger is on the capsule; back to false on a lift and on a cancel alike,
@@ -78,122 +72,121 @@ struct VoryTabBar: View {
     nonisolated static func reservedHeight(safeBottom: CGFloat) -> CGFloat { 56 - overhang(safeBottom: safeBottom) + max(0, 13 - safeBottom) }
     /// The same, for this window as it is now.
     static func reservedHeight(in geometry: WindowGeometry) -> CGFloat { reservedHeight(safeBottom: geometry.safeArea.bottom) }
-    /// What a vertical strip takes from the window's width when the bar stands beside it (a strip
-    /// too narrow to hold it): the capsule plus a margin each side.
-    static let reservedWidth: CGFloat = 56 + 2 * 10
-    /// The system's strip items, measured on the closed iPhone Duo: 50 pt wide, their centre
-    /// line 48 pt in from the window's edge, 10 pt between groups; the status items at the top
-    /// of the strip end about 150 pt down. Ours line up with them (Matt).
+    /// Minimum side safe-area width of a Duo status strip (`statusStrip`, `StripItemsFinder`, `ChatHeader`).
     static let stripItemWidth: CGFloat = 50
-    static let stripCentreFromEdge: CGFloat = 48
-    static let stripGroupGap: CGFloat = 10
-    static let stripStatusAllowance: CGFloat = 156
+    /// The side of a status strip like the Duo's (closed, or open on its side: the safe area 84 on one side, 0 on the
+    /// other): one side deep enough for the strip's items, the other none. Nil anywhere else, an iPhone held sideways among
+    /// them (its Dynamic Island's inset on both sides) (#542).
+    static func statusStrip(_ safe: EdgeInsets) -> HorizontalEdge? {
+        if safe.trailing >= stripItemWidth, safe.leading < 1 { return .trailing }
+        if safe.leading >= stripItemWidth, safe.trailing < 1 { return .leading }
+        return nil
+    }
     /// The longest the bar group (the capsule and the circles) runs along the bottom: its length on the
     /// widest iPhone, the 17 Pro Max (440 pt wide, less the two 21 pt side margins), so no iPhone
     /// reaches it (the iPhone app is portrait-only). An iPad and the open Duo upright keep the
-    /// iPhone's bar, centred, instead of one stretched across the window (Matt for 1.5 (26)); a
+    /// iPhone's bar, centred, instead of one stretched across the window (asked for in 1.5 (26)); a
     /// window narrower than that (a small Stage Manager window, a window tiled to half the screen)
     /// is filled, as on an iPhone. A compact height (the closed Duo, the open Duo on its side) has
     /// the vertical strip instead. If the iPhone's portrait lock is ever lifted, a phone on its side
     /// would get this capped, centred bar too, as an iPad does: look at it then.
     static let maxHorizontalLength: CGFloat = 440 - 2 * 21
-    /// Down a strip the bar is compact, like the system's vertical bars: icons only, in 46 pt
-    /// slots and circles, so it fits under the navigation items the strip already holds.
-    private let verticalSlot: CGFloat = 42
-    private var circleSize: CGFloat { axis == .vertical ? 42 : barHeight }
+    /// The name's row under each icon: one line of the 10 pt bold label, kept on every slot whether the name shows or not.
+    static let nameRow: CGFloat = 12
+    private var circleSize: CGFloat { barHeight }
 
     var body: some View {
-        let gap = axis == .horizontal ? circleGap : Self.stripGroupGap
-        GlassEffectContainer(spacing: gap) {
-            // The capsule then the circles, side by side along the bottom or stacked down a strip.
-            let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: gap)) : AnyLayout(VStackLayout(spacing: gap))
-            layout {
+        GlassEffectContainer(spacing: circleGap) {
+            HStack(spacing: circleGap) {
                 capsule
-                // Voice: one tap is a fresh chat with the current bot, straight into voice mode;
-                // held, it offers the bots (#237). With four tabs at most the capsule keeps 49 pt
-                // slots on the narrowest phone. Off in Settings › Appearance, it is not there and
-                // the capsule is wider (voice mode still starts from a chat and the + panel).
-                if showVoice {
-                    Menu {
-                        ForEach(model.runtime?.profiles ?? []) { p in
-                            Button { voice(p.name) } label: { Label(p.label, systemImage: "person.fill") }
-                        }
-                    } label: {
-                        Image(systemName: "mic.fill").font(.system(size: axis == .vertical ? 19 : 22, weight: .medium))
-                            .frame(width: circleSize, height: circleSize)
-                            .glassEffect(.regular.interactive(), in: .circle)
-                    } primaryAction: {
-                        voice(nil)
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    // Its own glass presses with the finger: left out of the bar's shield.
-                    .barShieldCircle("mic")
-                    .disabled(model.runtime == nil)
-                    .accessibilityLabel("Voice chat")
-                    .accessibilityHint("Tap for a voice chat with the current bot; press and hold to choose a bot")
-                    .accessibilityIdentifier("chats.voice")
-                    .transition(.scale.combined(with: .opacity))
-                }
-                Button { run(ComposeAction.tap(tapRaw)) } label: {
-                    // Centred on the square, not the glyph: the pencil hangs off its top-right
-                    // corner. Measured from a simulator screenshot (the square sat 2.5 pt low).
-                    Image(systemName: "square.and.pencil").font(.system(size: axis == .vertical ? 20 : 23, weight: .medium))
-                        .offset(x: 0, y: -2.5)
-                        .frame(width: circleSize, height: circleSize)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                }
-                .buttonStyle(.plain)
-                .barShieldCircle("compose")
-                .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
-                    let action = ComposeAction.hold(holdRaw)
-                    guard action != .none else { return }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    run(action)
-                })
-                .disabled(model.runtime == nil)
-                .accessibilityLabel("New Chat")
-                .accessibilityHint("Tap to \(ComposeAction.tap(tapRaw).spoken); press and hold to \(ComposeAction.hold(holdRaw).spoken)")
-                .accessibilityIdentifier("chats.new")
+                if showVoice { voiceCircle }
+                composeCircle
             }
         }
         // Capped before the shield is drawn round it, so the shield is the capped bar's and a touch
         // beside it reaches the page, as beside the bar on an iPhone.
-        .frame(maxWidth: axis == .horizontal ? Self.maxHorizontalLength : nil)
+        .frame(maxWidth: Self.maxHorizontalLength)
         // The bar's own shape takes the touches that miss its buttons: in the gaps between the
         // capsule and the circles, or at the glass's edge, they reached the page behind and
-        // opened the row there (Matt on (18): "I can tap it when touching the nav bar"). One
+        // opened the row there (feedback on (18): "I can tap it when touching the nav bar"). One
         // capsule around the capsule and the circles, a little wider than what is drawn, under
         // them: the lens drag and the buttons sit on top and keep their touches. Only the
         // shapes, not a strip: beside the bar the list still answers. The same shape keeps the
         // page's glass still under the bar (`BarShield`, #344).
         .barShieldShape(catches: true, margin: Self.touchMargin)
-        .padding(axis == .horizontal ? .horizontal : .vertical, axis == .horizontal ? sideMargin : 0)
+        .padding(.horizontal, sideMargin)
         // Along the bottom: reserve only the part above the home-indicator area, like the
-        // system bar group; the capsule itself is drawn overflowing into it. Down a strip: the
-        // strip's width, the stack kept to its top like the system's.
-        .frame(width: axis == .vertical ? Self.stripItemWidth : nil, height: axis == .horizontal ? Self.reservedHeight(in: windowGeometry) : nil,
-               alignment: axis == .horizontal ? .top : .top)
+        // system bar group; the capsule itself is drawn overflowing into it.
+        .frame(height: Self.reservedHeight(in: windowGeometry), alignment: .top)
         .animation(.snappy(duration: 0.25), value: showVoice)
+    }
+
+    /// Voice: one tap is a fresh chat with the current bot, straight into voice mode; held, it offers the bots (#237). With
+    /// four tabs at most the capsule keeps 49 pt slots on the narrowest phone. Off in Settings > Appearance, it is not there
+    /// and the capsule is wider (voice mode still starts from a chat and the + panel).
+    private var voiceCircle: some View {
+        Menu {
+            ForEach(model.runtime?.profiles ?? []) { p in
+                Button { voice(p.name) } label: { Label(p.label, systemImage: "person.fill") }
+            }
+        } label: {
+            Image(systemName: "mic.fill").font(.system(size: 22, weight: .medium))
+                .frame(width: circleSize, height: circleSize)
+                .glassEffect(.regular.interactive(), in: .circle)
+        } primaryAction: {
+            voice(nil)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        // Its own glass presses with the finger: left out of the bar's shield.
+        .barShieldCircle("mic")
+        .disabled(model.runtime == nil)
+        .accessibilityLabel("Voice chat")
+        .accessibilityHint("Tap for a voice chat with the current bot; press and hold to choose a bot")
+        .accessibilityIdentifier("chats.voice")
+        .transition(.scale.combined(with: .opacity))
+    }
+
+    /// Compose: a tap runs the tap action, a hold the hold action (Settings).
+    private var composeCircle: some View {
+        Button { run(ComposeAction.tap(tapRaw)) } label: {
+            // Centred on the square, not the glyph: the pencil hangs off its top-right
+            // corner. Measured from a simulator screenshot (the square sat 2.5 pt low).
+            Image(systemName: "square.and.pencil").font(.system(size: 23, weight: .medium))
+                .offset(x: 0, y: -2.5)
+                .frame(width: circleSize, height: circleSize)
+                .glassEffect(.regular.interactive(), in: .circle)
+        }
+        .buttonStyle(.plain)
+        .barShieldCircle("compose")
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+            let action = ComposeAction.hold(holdRaw)
+            guard action != .none else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            run(action)
+        })
+        .disabled(model.runtime == nil)
+        .accessibilityLabel("New Chat")
+        .accessibilityHint("Tap to \(ComposeAction.tap(tapRaw).spoken); press and hold to \(ComposeAction.hold(holdRaw).spoken)")
+        .accessibilityIdentifier("chats.new")
     }
 
     private var capsule: some View {
         GeometryReader { geo in
-            // The slots run along the capsule's length (x along the bottom, y down a strip).
-            let length = axis == .horizontal ? geo.size.width : geo.size.height
-            let thickness = axis == .horizontal ? geo.size.height : geo.size.width
+            let length = geo.size.width
+            let thickness = geo.size.height
             let slotAlong = max(1, (length - inset * 2) / CGFloat(max(1, tabs.count)))
             let slotAcross = thickness - inset * 2
-            let slotWidth = axis == .horizontal ? slotAlong : slotAcross
-            let slotHeight = axis == .horizontal ? slotAcross : slotAlong
+            let slotWidth = slotAlong
+            let slotHeight = slotAcross
             let selectedIndex = CGFloat(tabs.firstIndex(of: model.selectedTab) ?? 0)
             let dragging = dragX != nil
             let lensAlong: CGFloat = {
                 guard let x = dragX else { return inset + selectedIndex * slotAlong }
                 return min(max(inset, x - slotAlong / 2), length - inset - slotAlong)
             }()
-            let lensX = axis == .horizontal ? lensAlong : inset
-            let lensY = axis == .horizontal ? inset : lensAlong
+            let lensX = lensAlong
+            let lensY = inset
             ZStack(alignment: .topLeading) {
                 // The lens: clear glass under the selected slot, or wherever the finger holds it
                 // (grown a little while lifted). Under the icons at rest so the selected one stays
@@ -231,14 +224,18 @@ struct VoryTabBar: View {
             .gesture(barGesture(slotAlong: slotAlong), including: gestureMask)
             .onChange(of: touching) { _, on in if !on { DispatchQueue.main.async { dragGone() } } }
         }
-        .frame(width: axis == .vertical ? verticalSlot + inset * 2 : nil,
-               height: axis == .horizontal ? barHeight : CGFloat(max(1, tabs.count)) * verticalSlot + inset * 2)
+        .frame(height: barHeight)
         .glassEffect(.regular, in: .capsule)
+        // The system's own feedback, one for the whole drag (#796; a new generator was made at each tab it passed): a
+        // light tap as the lens lifts, and a selection tick at each tab it passes, not at the drop.
+        .sensoryFeedback(.impact(weight: .light), trigger: dragX != nil) { was, now in !was && now }
+        .sensoryFeedback(.selection, trigger: hoverTab) { _, now in now != nil }
+        // A bar that goes away mid-drag (no drop, no cancel) leaves no drag interval open.
+        .onDisappear { Smooth.end("tabDrag") }
     }
 
     private func iconRow(slotWidth: CGFloat, slotHeight: CGFloat, dragging: Bool) -> some View {
-        let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-        return layout {
+        HStack(spacing: 0) {
             ForEach(tabs, id: \.self) { tab in
                 slot(tab, dragging: dragging).frame(width: slotWidth, height: slotHeight)
             }
@@ -246,32 +243,54 @@ struct VoryTabBar: View {
         .padding(inset)
     }
 
-    /// One tab: a large icon on its own, or a smaller icon over its label when it is selected
-    /// (no labels at all while the lens is being dragged, like the system bar, or when
-    /// Settings › Appearance › Tab labels is off).
+    /// One tab: its icon over its name. Along the bottom every tab shows its name, at rest and
+    /// while the lens is dragged, as the system's bottom bar does.
     @ViewBuilder private func slot(_ tab: AppModel.AppTab, dragging: Bool) -> some View {
         let selected = (hoverTab ?? model.selectedTab) == tab
-        let labelled = selected && !dragging && showLabels && axis == .horizontal
-        VStack(spacing: 2) {
-            icon(for: tab, size: axis == .vertical ? 21 : (labelled ? 21 : 25))
-                .frame(height: axis == .vertical ? 26 : (labelled ? 24 : 30))
-            if labelled {
-                Text(tab.title).font(.system(size: 10, weight: .semibold))
-                    .lineLimit(1).minimumScaleFactor(0.8)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-        }
+        bottomContent(tab, labelled: true)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(selected ? Color.vory : Color.primary)
-        .animation(.snappy(duration: 0.24), value: labelled)
+        .foregroundStyle(Color.primary)
         .overlay(alignment: .top) {
             if let b = badge(for: tab) { b.offset(x: 14, y: 4) }
         }
         .accessibilityElement(children: .ignore)
+        // The whole slot is the tab's for VoiceOver and the accessibility audit, not just its icon, which was all the
+        // element took without a shape of its own (#588; as the chat's dock, #564). Accessibility only: a touch still goes
+        // through the bar's gesture.
+        .contentShape(.accessibility, Rectangle())
         .accessibilityLabel(tab.title)
         .accessibilityIdentifier("tab.\(tab.rawValue)")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
         .accessibilityAction { select(tab) }
+        // The label keeps its fixed size, as the system tab bar's does. At the accessibility text sizes a press and hold
+        // shows the tab's icon and title enlarged instead (the large content viewer).
+        .accessibilityShowsLargeContentViewer {
+            Label(tab.title, systemImage: tab.symbol)
+        }
+    }
+
+    /// Along the bottom: every tab's icon over its name, at rest and while the lens is dragged, as the system's bottom
+    /// bar does (as before #796's side bar changes).
+    @ViewBuilder private func bottomContent(_ tab: AppModel.AppTab, labelled: Bool) -> some View {
+        VStack(spacing: 2) {
+            icon(for: tab, size: 21)
+                .frame(height: 24)
+            Color.clear
+                .frame(height: Self.nameRow)
+                .overlay {
+                    if labelled {
+                        // Bold, not semibold: at 2x the thinner strokes of a longer word (Settings) fell short of contrast
+                        // on the glass in dark mode. The same size as the system's label.
+                        Text(tab.title).font(.system(size: 10, weight: .bold))
+                            // The label color, not the accent, which fell short of contrast on the glass in dark mode. The
+                            // icons take it too (below), so the lens alone marks the selected tab.
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.18), value: labelled)
+        }
     }
 
     /// A press moves the lens under the finger once it is held for a moment or slides sideways;
@@ -283,13 +302,16 @@ struct VoryTabBar: View {
             .onChanged { v in
                 if pressStart == nil { pressStart = Date() }
                 let held = Date().timeIntervalSince(pressStart ?? Date()) > 0.22
-                let slid = abs(axis == .horizontal ? v.translation.width : v.translation.height) > 8
+                let slid = abs(v.translation.width) > 8
                 guard dragX != nil || held || slid else { return }
-                if dragX == nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-                let along = axis == .horizontal ? v.location.x : v.location.y
+                if dragX == nil {
+                    // The lens lifts: the drag is one animation interval for the hitch metrics (`Smooth`), to its drop or
+                    // its cancel. Its tap and the tick at each tab it passes are the capsule's `sensoryFeedback`.
+                    Smooth.begin("tabDrag")
+                }
+                let along = v.location.x
                 dragX = along
                 if let tab = tab(at: along, slotAlong: slotAlong), tab != (hoverTab ?? model.selectedTab) {
-                    UISelectionFeedbackGenerator().selectionChanged()
                     hoverTab = tab
                     #if DEBUG
                     if tab != model.selectedTab { TabBarDragTesting.cancelSoon { testCancel = $0 } }
@@ -297,7 +319,8 @@ struct VoryTabBar: View {
                 }
             }
             .onEnded { v in
-                let along = axis == .horizontal ? v.location.x : v.location.y
+                Smooth.end("tabDrag")
+                let along = v.location.x
                 let dropped = dragX != nil
                 dragX = nil
                 pressStart = nil
@@ -322,12 +345,13 @@ struct VoryTabBar: View {
     /// The finger is off the capsule. After a lift `onEnded` has already put everything away; a
     /// drag the system cancelled (its edge gesture, or the window's glass recognizer that won the
     /// touch) never gets `onEnded`, and left the lens and the tint on the tab it was over with the
-    /// page unchanged until the next touch (Matt on 24, #375). Run a turn later, so a lift's
+    /// page unchanged until the next touch (feedback on 24, #375). Run a turn later, so a lift's
     /// `onEnded` always comes first: here only a cancel is left. A lifted lens then goes on to the
     /// tab it was over, the page with it, as if dropped there; a press that had not lifted it
     /// (a cancelled tap) does nothing. The tint and the page never disagree.
     private func dragGone() {
         guard dragX != nil || pressStart != nil else { return }
+        Smooth.end("tabDrag")
         let lifted = dragX != nil
         let target = hoverTab
         dragX = nil
@@ -389,7 +413,7 @@ struct HidesTabBar: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear {
-                guard countedOn == nil, model.selectedTab != .chats else { return }
+                guard countedOn == nil, !model.isDuo, model.selectedTab != .chats else { return }
                 countedOn = model.selectedTab
                 model.tabBarHiders[model.selectedTab, default: 0] += 1
             }
@@ -409,18 +433,20 @@ struct TabRoot: ViewModifier {
     /// The page's pull-to-refresh state when its `.reloadable` is applied outside this marker
     /// (Bots, Files): by environment then, by preference when it sits inside (Home, Projects,
     /// the Board, Status, Sessions, Tasks). The bar's title capsule hosts the wheel either way;
-    /// Bots and Files had no wheel (Matt, 2026-10-12).
+    /// Bots and Files had no wheel (2026-10-12).
     @Environment(PullRefreshState.self) private var pullAround: PullRefreshState?
     @State private var pullBelow: PullRefreshState?
     var tab: AppModel.AppTab
-    private func publishPull() { model.pullStates[tab] = pullBelow ?? pullAround }
+    private func publishPull() { guard !model.isDuo else { return }; model.pullStates[tab] = pullBelow ?? pullAround }
     func body(content: Content) -> some View {
         content
             // The bar draws this page's actions (`barTab`); the page leaves its own out.
             .environment(\.barTab, tab)
-            // Every root page shares the Chats page's heading (Matt, 2026-10-12); the pull-to-
+            // Every root page shares the Chats page's heading (2026-10-12); the pull-to-
             // refresh wheel sits beside it on the pages that can refresh.
-            .pageHeading(tab.title, on: !model.wideLayout && !MorphTopBar.on)
+            .pageHeading(tab.title, on: !model.wideLayout && !MorphTopBar.active(model))
+            // On the Duo, every root tab carries the shared vertical strip items (Search, Bot, Compose) or upright Compose.
+            .duoRootToolbar(tab: tab)
             // Out of the accessibility tree while another tab is up. RootView hides the whole
             // page, but that flag sits outside the navigation stack, a UIKit container the flag
             // does not pass through: Home's blocks, bots and chat rows stayed in the Chats
@@ -429,27 +455,41 @@ struct TabRoot: ViewModifier {
             // The page's pull-to-refresh state, for the bar's title capsule to host its wheel.
             .onPreferenceChange(PullRefreshKey.self) { r in Task { @MainActor in pullBelow = r.state; publishPull() } }
             .onChange(of: pullAround.map(ObjectIdentifier.init), initial: true) { _, _ in publishPull() }
-            // Under the morph prototype the bar draws the title: the stack's own (large by
-            // default on a root) goes, as it does on Chats, so no root shows two.
-            .navigationBarTitleDisplayMode(MorphTopBar.active(model) ? .inline : .automatic)
-            .toolbar(removing: MorphTopBar.active(model) ? .title : nil)
-            // An empty bar collapses (on the Duo the search drawer rode up under the capsules):
-            // an invisible item keeps the bar at its height under the prototype.
-            .toolbar { if MorphTopBar.active(model) { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
-            // "At root" is set by the probe below: on a swipe back SwiftUI's onAppear fires as
-            // the pop begins, and the bar's capsules came back over the pushed page before it
-            // had moved (Matt, 2026-10-12: "swiping back on other pages is broken"). The probe
-            // waits for an interactive pop to finish (and stays put if it is cancelled).
-            .onDisappear { model.tabAtRoot[tab] = false }
+            // Registers this tab's stack for `TabPageAccessibility` on non-Duo iPhones; room is 0.
+            .background(TopBarRoomProbe(tab: tab, room: 0).frame(width: 0, height: 0))
             .background(PopToRootProbe(tab: tab))
-            .background(RootArrivalProbe(tab: tab, active: MorphTopBar.active(model), popOne: model.popOne[tab, default: 0]) { model.tabAtRoot[tab] = true })
+            // Non-Duo MorphTopBar chrome & arrival probe only; on Duo, `.pageHeading`, `.duoRootToolbar`,
+            // and `DuoChatsRootBarBridge` own the stock bar and root tracking with no extra child VC.
+            .modifier(TabRootMorphChrome(tab: tab, morphActive: MorphTopBar.active(model), isDuo: model.isDuo))
+    }
+}
+
+/// Applies `MorphTopBar`-only navigation bar modifiers and `RootArrivalProbe` on non-Duo iPhones and iPad;
+/// no-op on iPhone Duo so stock `.pageHeading` + `.duoRootToolbar` match `ChatListView` without stacking
+/// an extra empty `.toolbar`, `.automatic` title mode, or `RootArrivalProbe` child controller.
+private struct TabRootMorphChrome: ViewModifier {
+    @Environment(AppModel.self) private var model
+    var tab: AppModel.AppTab
+    var morphActive: Bool
+    var isDuo: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if isDuo {
+            content
+        } else {
+            content
+                .navigationBarTitleDisplayMode(morphActive ? .inline : .automatic)
+                .toolbar(removing: morphActive ? .title : nil)
+                .toolbar { if morphActive { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 44).accessibilityHidden(true) } } }
+                .onDisappear { model.tabAtRoot[tab] = false }
+                .background(RootArrivalProbe(tab: tab, active: morphActive, popOne: model.popOne[tab, default: 0]) { model.tabAtRoot[tab] = true })
+        }
     }
 }
 
 /// Under a tab's root page, a view that watches the stack's UIKit navigation controller:
 /// - tells the root it has arrived (at once on a plain appearance or a Back button's pop, at
 ///   the end of an interactive pop, not at all if the swipe is cancelled), for `tabAtRoot`;
-/// - drives the morph bar for a pushed page (Matt, 2026-10-12: the title capsule morphs into
+/// - drives the morph bar for a pushed page (2026-10-12: the title capsule morphs into
 ///   the Back arrow and back, following the swipe like a chat);
 /// - hides the pushed page's own back button under the bar's Back (its title stays);
 /// - pops one page when the bar's Back bumps `popOne`.
@@ -459,7 +499,7 @@ struct TabRoot: ViewModifier {
 /// from it, so a page at any depth hides its own Back; and a display link runs only while a
 /// finger has a pop back to the root, for the scrub. Nothing runs at rest (the battery rule, #248;
 /// the 60 Hz poll this replaced cost 1.3% CPU on a root at rest). Not the stack's delegate:
-/// wrapped in a forwarder, SwiftUI pushed every page without its slide (1.5 (18), Matt: "there's
+/// wrapped in a forwarder, SwiftUI pushed every page without its slide (1.5 (18): "there's
 /// no longer an animation when clicking into panes").
 struct RootArrivalProbe: UIViewControllerRepresentable {
     /// The last decision, for the geometry probe's banner (a UI test reads it; observable, so the
@@ -546,7 +586,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// A page's own-bar marker came or went: it can arrive with the page's first layout, after
         /// the push started, or with its content (the Board's chooser comes with its boards).
         @objc private func markerChanged() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             settleSoon(nav)
         }
 
@@ -568,7 +608,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
                 Perf.stamp("root probe: arrived at once (\(why))"); RootArrivalProbe.last = "at once (\(why))"
                 arrived?()
             }
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             if let c = nav.transitionCoordinator { follow(c, in: nav) } else { settle(nav) }
         }
 
@@ -577,7 +617,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// counts: a full-screen cover or a window move also takes a root out of view, and read as
         /// a push it would send the bar away over no page. Anything else settles.
         fileprivate func pageWillHide(_ page: UIViewController?, animated: Bool, coordinator c: UIViewControllerTransitionCoordinator?) {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             let inStack = c.map { isInStack($0, nav) } ?? false
             // A push (the page coming in sits deeper than the one going): its record, for the tests
             // (the geometry probe's banner) and the log. A push without a coordinator records too.
@@ -593,7 +633,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
 
         /// The root is being uncovered: a pop back to it starts (one inside this stack only).
         fileprivate func rootWillShow(coordinator c: UIViewControllerTransitionCoordinator?) {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             if let c, isInStack(c, nav) { follow(c, in: nav) } else { settleSoon(nav) }
         }
 
@@ -615,7 +655,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
 
         /// The root's appearance has settled either way (a cancelled pop ends covered again).
         fileprivate func rootSettled() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             settleSoon(nav)
         }
 
@@ -675,10 +715,10 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
             watchPage(vc)
             let first = !wasPushed
             wasPushed = true
-            guard active, let nav else { return }
+            guard active, let nav else { giveBackItem(under: vc); return }
             // A page that keeps its own bar keeps its back and title, and the bar's state under it
             // stays as it was (the root's, or the Back of the page it came from).
-            if ownsBar(vc, in: nav) { return }
+            if ownsBar(vc, in: nav) { giveBackItem(under: vc); return }
             hideChrome(of: vc)
             guard first else { return }
             Perf.stamp("root probe \(tab.rawValue): push seen")
@@ -721,7 +761,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
         /// back) or narrowed again (the bar's Back takes over). The bar's state comes from
         /// `MorphState.showTab` as it reappears.
         func chromeForWidth() {
-            guard tab != .chats, let nav else { return }
+            guard tab != .chats, !DuoState.shared.isDuo, let nav else { return }
             for vc in nav.viewControllers.dropFirst() { active && !ownsBar(vc, in: nav) ? hideChrome(of: vc) : showChrome(of: vc) }
         }
 
@@ -748,7 +788,7 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
             MorphState.shared.scrub(min(1, max(0, max(CGFloat(c.percentComplete), slid))))
         }
 
-        /// A pushed page's own title stays, in the middle where the system puts it (Matt,
+        /// A pushed page's own title stays, in the middle where the system puts it (noted
         /// 2026-10-12, on a bot's page: "it shows up in the middle where it should be but then
         /// disappears ... just have it actually stay appeared"). This is the one switch if that
         /// turns out to be for a bot's page only (`tab == .bots`).
@@ -762,18 +802,45 @@ struct RootArrivalProbe: UIViewControllerRepresentable {
             chromeTaken.add(vc)
             let item = vc.navigationItem
             item.hidesBackButton = true
+            // The page under it gives no Back either. Where the system's bars stand in a side strip (the closed iPhone
+            // Duo), the strip drew a Back from the page underneath's own back item whenever something walked the page's
+            // accessibility tree (VoiceOver, Voice Control, Full Keyboard Access), whatever `hidesBackButton` said: a
+            // second Back beside the bar's.
+            if let under = page(under: vc), under.navigationItem.backBarButtonItem == nil {
+                under.navigationItem.backBarButtonItem = HiddenBack()
+            }
             let titled = keepsTitle && !(item.title ?? "").isEmpty
             if !titled, !(item.titleView is BarHolder) { item.titleView = BarHolder() }
             else if titled, item.titleView is BarHolder { item.titleView = nil }
         }
         /// An empty title view: holds an untitled pushed page's bar at its height.
         private final class BarHolder: UIView {}
+        /// The back item the bar puts on the page under a pushed one, hidden; only this one is taken back.
+        private final class HiddenBack: UIBarButtonItem {
+            override init() { super.init(); isHidden = true }
+            required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        }
+
+        /// The page a pushed page sits on, in this stack.
+        private func page(under vc: UIViewController) -> UIViewController? {
+            guard let pages = nav?.viewControllers, let i = pages.firstIndex(of: vc), i > 0 else { return nil }
+            return pages[i - 1]
+        }
 
         private func showChrome(of vc: UIViewController) {
             guard chromeTaken.contains(vc) else { return }
             chromeTaken.remove(vc)
             vc.navigationItem.hidesBackButton = false
+            giveBackItem(under: vc)
             if vc.navigationItem.titleView is BarHolder { vc.navigationItem.titleView = nil }
+        }
+
+        /// A page keeps the system's Back after all (a wide window, or a page with its own bar): the page under it gets
+        /// its back item back, where the bar had hidden it.
+        private func giveBackItem(under vc: UIViewController) {
+            if let under = page(under: vc), under.navigationItem.backBarButtonItem is HiddenBack {
+                under.navigationItem.backBarButtonItem = nil
+            }
         }
 
         /// This page keeps its own bar: it, or a page under it other than the root, carries the
@@ -830,6 +897,46 @@ struct OwnBarMarker: UIViewControllerRepresentable {
             queue += c.children
         }
         return false
+    }
+}
+
+/// The top bar's room on a tab's navigation stack (#340, `TopBarRoom`): the stack's additional safe area at the top, so
+/// its pages and the system's search drawer start under the bar's row where nothing of the system's keeps a band for it
+/// (the closed iPhone Duo, the open Duo upright). On the stack, not the page: the drawer belongs to the stack's bar and
+/// stays where the stack's safe area puts it (a page's own inset moved its rows and left the drawer under the row, as did
+/// a SwiftUI inset or padding). Pages pushed on the stack get it too: they start that much lower there, never under the
+/// row. A child view controller of the root page applies it when it changes and when the page appears, never in the
+/// middle of a transition (again as the transition completes): nothing is read back from the page.
+struct TopBarRoomProbe: UIViewControllerRepresentable {
+    /// The tab whose root this is: the room each root applied is kept by tab (`AppliedRoom`).
+    var tab: AppModel.AppTab
+    var room: CGFloat
+    func makeUIViewController(context: Context) -> Probe { Probe() }
+    func updateUIViewController(_ probe: Probe, context: Context) {
+        probe.rootTab = tab
+        probe.room = room
+        DispatchQueue.main.async { probe.apply() }
+    }
+
+    final class Probe: UIViewController {
+        /// Not `tab`: UIKit's view controllers have one of their own.
+        var rootTab: AppModel.AppTab = .chats
+        var room: CGFloat = 0
+        override func loadView() { let v = UIView(); v.isUserInteractionEnabled = false; v.backgroundColor = .clear; view = v }
+        override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); apply() }
+
+        func apply() {
+            guard let nav = navigationController else { return }
+            if let transition = nav.transitionCoordinator {
+                transition.animate(alongsideTransition: nil) { [weak self] _ in self?.apply() }
+                return
+            }
+            // Only on a change: the readouts observe these, and every root applies on every update.
+            if TopBarRoom.lastRoom != room { TopBarRoom.lastRoom = room }
+            if AppliedRoom.shared.rooms[rootTab] != room { AppliedRoom.shared.rooms[rootTab] = room }
+            guard nav.additionalSafeAreaInsets.top != room else { return }
+            nav.additionalSafeAreaInsets.top = room
+        }
     }
 }
 

@@ -90,7 +90,7 @@ public enum BotFace {
             // A speech bubble: a wide ellipse with a short tail toward the bottom-left, as one
             // outline. Two overlapping shapes drew the tail as a lighter triangle with a white
             // wedge where it met the body (their windings cancelled there, and the rim and the
-            // glass drew the ellipse's edge across the tail; Matt on 1.5 (17): "Message bubble
+            // glass drew the ellipse's edge across the tail; feedback on 1.5 (17): "Message bubble
             // bot shape is also broken").
             return bubblePath(in: r)
         case "cloud":
@@ -788,7 +788,7 @@ public enum BotFace {
     nonisolated(unsafe) public static var motionEngine = false
     /// A still drawn mid-blink: set around an offscreen render of the eyes-shut picture that a
     /// list row swaps in for a blink, so a small idle face never mounts its live view (the
-    /// live face drew a shade brighter than the still around every blink, Matt 2026-10-12).
+    /// live face drew a shade brighter than the still around every blink, 2026-10-12).
     nonisolated(unsafe) public static var stillBlink: Double = 0
 
     /// The eyes' ink; on a glass bot they are dark glass, drawn a little lighter.
@@ -996,7 +996,7 @@ public enum BotFace {
 public final class BotAmbient {
     public static let shared = BotAmbient()
     /// −1…1 on each axis. Nothing drives it any more: the bots used to look where a list was
-    /// scrolling, which redrew every visible face on every scroll frame (Matt, 2026-10-10:
+    /// scrolling, which redrew every visible face on every scroll frame (2026-10-10:
     /// "get rid of look where you scroll"); the tilt lean has its own value.
     public var gaze: CGPoint = .zero
     /// −1…1: roll (x) and pitch (y) away from the resting hold. Exactly zero at the hold.
@@ -1057,6 +1057,22 @@ public final class BotAmbient {
         tapped[profile] = Date()
         if let session, !session.isEmpty { tappedSessions[session] = Date() }
     }
+    #if os(iOS)
+    /// When a foldable phone was last opened, as the faces should see it (Duo stage 4): every face on the page in front
+    /// blinks once then (`BotMotionModel.blink(at:)`, a list's still by its picture). Set by the root's hinge watch
+    /// (`HingeOpenBlink`), never on a phone that doesn't fold.
+    public var opened: Date?
+    #if DEBUG
+    /// DEBUG `-vory-blink-probe`: the opening's blink as each face plays it, a line each on standard output (`FACEBLINK`),
+    /// for the hinge legs to read against the hinge's own lines. Checked absent from Release at each cut.
+    public static let blinkProbe = ProcessInfo.processInfo.arguments.contains("-vory-blink-probe")
+    public static func blinkLog(_ s: String) {
+        guard blinkProbe else { return }
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss.SS"
+        FileHandle.standardOutput.write(Data("\(s) at \(f.string(from: Date()))\n".utf8))
+    }
+    #endif
+    #endif
     /// The tap a face reacts to: its chat's when it stands for one, else its bot's.
     public func lastTap(profile: String?, session: String?) -> Date? {
         if let session, !session.isEmpty { return tappedSessions[session] }
@@ -1065,13 +1081,17 @@ public final class BotAmbient {
 
     /// A tap whose face is covered at once by what it opens (a Bots card's push, Bot info over
     /// the chat on the iPhone): the bot's face on the page that arrives plays the reaction, once,
-    /// as that page lands (judgement call #16). Used up when it plays; three seconds at most.
+    /// as that page lands. Used up when it plays; three seconds at most.
     @ObservationIgnored public private(set) var pendingArrival: (profile: String, at: Date)?
-    /// A judgement call made while Matt was out: `-vory-tap-arrival-off` leaves the arriving face
-    /// still (the tapped face still reacts).
+    /// `-vory-tap-arrival-off` leaves the arriving face
+    /// still (the tapped face still reacts). DEBUG only: Release never reads it.
+    #if DEBUG
     public static let arrivalOff = ProcessInfo.processInfo.arguments.contains("-vory-tap-arrival-off")
+    #else
+    public static let arrivalOff = false
+    #endif
     public func markArrival(profile: String) {
-        // The Mac has no tap reaction (Matt, 2026-10-13), so no arrival either: its pages never
+        // The Mac has no tap reaction (2026-10-13), so no arrival either: its pages never
         // reported their landing, and a waiting arrival only held faces back.
         #if os(macOS)
         return
@@ -1624,6 +1644,33 @@ public struct BotFaceView: View {
             model.react(at: d.timeIntervalSinceReferenceDate)
             spinTick += 1
         }
+        #if os(iOS)
+        #if DEBUG
+        // For the hinge legs: a face is there to blink (FACEUP), with whether its page is in front.
+        .onAppear { BotAmbient.blinkLog("FACEUP live \(mood.profile ?? "-") face \(UInt(bitPattern: ObjectIdentifier(model).hashValue)) front \(windowLive && !drawn) drawn \(drawn)") }
+        .onChange(of: windowLive) { _, f in BotAmbient.blinkLog("FACEFRONT live face \(UInt(bitPattern: ObjectIdentifier(model).hashValue)) \(f && !drawn)") }
+        .onDisappear { BotAmbient.blinkLog("FACEDOWN live face \(UInt(bitPattern: ObjectIdentifier(model).hashValue))") }
+        #endif
+        // A foldable phone opened (Duo stage 4): one blink, the tap's without its squash, on the page in front only, and
+        // never with the bots still (Style, Motion effects), under Reduce Motion or while a list is moving. A face that
+        // mounts after the moment doesn't play it late.
+        .onChange(of: ambient.opened) { _, d in
+            #if DEBUG
+            // Why a face didn't blink, the first gate that stopped it (the hinge legs).
+            let skip: String? = !engine ? "engine" : !live ? "live" : d == nil ? "nil" : !BotMotionModel.Reaction.plays ? "plays"
+                : reduceMotion ? "reduceMotion" : ambient.scrolling ? "scrolling"
+                : Date().timeIntervalSince(d!) >= BotMotionModel.Reaction.blinkLength ? String(format: "late %.3f", Date().timeIntervalSince(d!)) : nil
+            if let skip { BotAmbient.blinkLog("FACESKIP live \(mood.profile ?? "-") face \(UInt(bitPattern: ObjectIdentifier(model).hashValue)) \(skip)") }
+            #endif
+            guard engine, live, let d, BotMotionModel.Reaction.plays, !reduceMotion, !ambient.scrolling,
+                  Date().timeIntervalSince(d) < BotMotionModel.Reaction.blinkLength else { return }
+            model.blink(at: d.timeIntervalSinceReferenceDate)
+            spinTick += 1
+            #if DEBUG
+            BotAmbient.blinkLog("FACEBLINK live \(mood.profile ?? "-") face \(UInt(bitPattern: ObjectIdentifier(model).hashValue))")
+            #endif
+        }
+        #endif
         // Once a finish spin has played, a nudge re-evaluates the body so the timeline pauses
         // again (nothing else changes afterwards and it would keep running otherwise).
         .task(id: "\(finished ?? 0)") {
@@ -1655,7 +1702,7 @@ public struct BotFaceView: View {
         .accessibilityHidden(true)
     }
 
-    /// The engine follows the display while it moves (60, or 120 on ProMotion; Matt,
+    /// The engine follows the display while it moves (60, or 120 on ProMotion; decided
     /// 2026-10-10: "absolutely smooth", "60-120fps"); idle stays paused, so the rate costs
     /// nothing then. The old routines (extensions and the Watch, where the engine is off) keep
     /// 30 while animating and 24 for eyes alone.

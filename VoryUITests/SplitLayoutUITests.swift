@@ -96,7 +96,7 @@ final class SplitLayoutUITests: XCTestCase {
     }
 
     /// A regular-width window that is upright and under 700 pt wide (the open Duo in portrait,
-    /// 669 pt): one column, the chat pushed over the list, as on a phone (Matt, 2026-10-10),
+    /// 669 pt): one column, the chat pushed over the list, as on a phone (2026-10-10),
     /// never the system's dimmed list overlay. Runs where the window is that shape; skipped
     /// elsewhere.
     func testOneColumnOnANarrowUprightWindow() throws {
@@ -110,8 +110,10 @@ final class SplitLayoutUITests: XCTestCase {
         XCTAssertTrue(text.waitForExistence(timeout: 40), "the chat list never showed the mock's chats")
         shot("narrow-upright-1-list")
         if let r = row("Disk cleanup") { r.tap() } else { text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-        let back = app.buttons["chat.back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "the chat did not open")
+        let stockBack = app.buttons.matching(identifier: "BackButton").firstMatch
+        let customBack = app.buttons["chat.back"].firstMatch
+        let back = stockBack.waitForExistence(timeout: 15) ? stockBack : customBack
+        XCTAssertTrue(back.exists || back.waitForExistence(timeout: 5), "the chat did not open")
         sleep(2)
         shot("narrow-upright-2-chat")
         XCTAssertLessThan(back.frame.minX, 80, "the chat does not cover the window: Back sits at \(Int(back.frame.minX))")

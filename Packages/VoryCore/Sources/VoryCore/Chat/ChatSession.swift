@@ -8,6 +8,9 @@ public struct QueuedMessage: Identifiable, Hashable, Sendable {
     public var text: String
     /// Set when the message was spoken (hands-free): it goes out with the voice params.
     public var voice: VoiceTurn? = nil
+    /// What its row says under the words: a Steer on it that the running reply didn't take (`steerRefusedNote`). Gone
+    /// once it's steered, sent or edited, and once no reply runs (#811).
+    public var note: String? = nil
 
     public init(text: String, voice: VoiceTurn? = nil) {
         self.text = text
@@ -46,6 +49,11 @@ public struct PendingCard: Identifiable, Hashable, Sendable {
     public var params: JSONValue
     /// True when the card came from `pending_approval` and must be answered with `approval.respond`.
     public var viaApprovalRPC = false
+    /// A prompt of Hermes's session authority (an `approval.request` or `clarify.request` event, or a snapshot's
+    /// `prompts`): its id and the turn's execution it belongs to, both of which its answer names (#665).
+    public var promptID: String?
+    public var generation: Int?
+    public var viaPrompt: Bool { promptID != nil }
 
     public init(id: String, method: String, params: JSONValue, viaApprovalRPC: Bool = false) {
         self.id = id; self.method = method; self.params = params; self.viaApprovalRPC = viaApprovalRPC
@@ -73,6 +81,25 @@ public struct PendingCard: Identifiable, Hashable, Sendable {
         if key == id { return true }
         guard let rid = requestID, !rid.isEmpty else { return false }
         return key == rid || key == "queue-" + rid
+    }
+}
+
+/// One try's race between its session.resume and its timeout (#641): the first to settle wins; a waiter that comes
+/// after gets it at once.
+@MainActor private final class TryRace {
+    private var outcome: Result<Void, Error>?
+    private var waiter: CheckedContinuation<Result<Void, Error>, Never>?
+
+    func settle(_ r: Result<Void, Error>) {
+        guard outcome == nil else { return }
+        outcome = r
+        waiter?.resume(returning: r)
+        waiter = nil
+    }
+
+    func wait() async -> Result<Void, Error> {
+        if let outcome { return outcome }
+        return await withCheckedContinuation { waiter = $0 }
     }
 }
 
@@ -147,6 +174,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         didSet {
             guard isRunning != oldValue else { return }
             runtime.publishSnapshot()
+            // A turn that starts while a message waits in the composer to be edited (a reply from another device, say)
+            // ends the edit: the message is no longer the chat's last. The turn a resend starts leaves it to `resend`.
+            if isRunning, editingID != nil, !resending { editingID = nil }
             if isRunning {
                 activityEndTask?.cancel(); activityEndTask = nil
                 // A missed approval frame (a proxy that drops it, another client that answered
@@ -162,6 +192,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 }
             } else {
                 approvalPollTask?.cancel(); approvalPollTask = nil
+                // A Stop refused while the turn ran is out of date once it has ended, on its own too (#684).
+                clearStopRefusal()
+                // #811: so is a refused Steer's note: the message goes when its turn comes.
+                clearSteerNotes()
                 // Every way a turn can stop (reclaim, a resume snapshot that says idle, a stray
                 // session.info) funnels through here, so the Live Activity cannot outlive the turn —
                 // but a moment later, so the brief idle blip between submit and the first token does
@@ -267,6 +301,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
     public var queue: [QueuedMessage] = []
     public var staged: [AttachmentPreview] = []
+    /// Stagings under way (`stagingBegan`): a send waits for them (`stagingSettled`), so a file dropped, pasted or picked
+    /// just before Return goes with that message, not after it.
+    private var stagingInFlight = 0
     public var composerHistory: [String] = []
     public var lastSubmitStatus: String?
     public var stale = false
@@ -283,8 +320,29 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             yield &_isResuming
         }
     }
+    /// Where the chat's thread starts drawing its rows (#729's paging, `ThreadWindow`). It's kept here so that it outlives
+    /// the thread view (a layout switch rebuilds it) and every snapshot (a re-attach, a background return, a reconnect
+    /// replaces `items`). nil means the newest page. The thread sets it as it reveals an older page
+    /// (`TranscriptView.reveal(via:)`) and clears it when it drops back to the newest page: a new open at the end, or the
+    /// thread going off screen at its end. Nothing here acts on it.
+    @ObservationIgnored private var _revealFrom: RevealFrom?
+    public private(set) var revealFrom: RevealFrom? {
+        get { access(keyPath: \.revealFrom); return _revealFrom }
+        set { setTracked(\.revealFrom, \._revealFrom, newValue) }
+        _modify {
+            access(keyPath: \.revealFrom)
+            let told = willModify(\.revealFrom)
+            defer { didModify(\.revealFrom, told) }
+            yield &_revealFrom
+        }
+    }
+    /// Sets where the thread starts drawing (`revealFrom`): the first drawn row's id, and how many rows from the end it is
+    /// now. nil goes back to the newest page.
+    public func setRevealFrom(_ id: String?, fromEnd: Int) {
+        revealFrom = id.map { RevealFrom(id: $0, fromEnd: max(0, fromEnd)) }
+    }
     /// "Syncing…" is for a chat with nothing to show yet; with the cached transcript on screen
-    /// the attach runs silently behind the title (Matt, 2026-10-12: "a Syncing… status, speed
+    /// the attach runs silently behind the title (2026-10-12: "a Syncing… status, speed
     /// that up").
     public var showsSyncing: Bool { isResuming && items.isEmpty }
     @ObservationIgnored private var _resumeError: String?
@@ -300,7 +358,37 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
     private var resumeTask: Task<Void, Never>?
     private var bannerIsReconnect = false
+    /// The words a refused Stop put in the banner, until a Stop is taken (#684).
+    private var stopRefusalShown: String?
     private var lastActivityUpdate = Date.distantPast
+
+    // The re-attach after a lost live attach (#641).
+    /// What the dock shows of it: nothing, the quiet "Reconnecting…" line, or the banner with Try again.
+    public private(set) var reattachShow: ReattachShow = .none
+    /// When this chat lost its live attach, in this stretch in front; nil while attached.
+    @ObservationIgnored private var troubleSince: Date?
+    /// Failed tries in a row since the trouble began: the schedule's n, and the next try's timeout.
+    @ObservationIgnored private var reattachFailures = 0
+    /// Bumped by every trigger and by an attach: what a try or a timer of an older one comes to is dropped, so a
+    /// superseded try says nothing by construction, whatever it throws.
+    @ObservationIgnored private var reattachGeneration = 0
+    /// The tries' schedule, and the clock that moves the line to the banner.
+    @ObservationIgnored private var reattachTimer: Task<Void, Never>?
+    @ObservationIgnored private var showTimer: Task<Void, Never>?
+    /// The replay gaps' stretch (`GapPacing`): when its last gap came and how many it has had; the re-attach for one,
+    /// in flight or waiting its turn, and which run it is; and one more marked to follow it.
+    @ObservationIgnored private var lastGapAt: Date?
+    @ObservationIgnored private var gapStreak = 0
+    @ObservationIgnored private var gapReattach: Task<Void, Never>?
+    @ObservationIgnored private var gapRun = 0
+    @ObservationIgnored private var gapPending = false
+    /// The socket went: no try of the chat's own until it's back, or Try again.
+    @ObservationIgnored private var waitingForSocket = false
+    /// How many of this chat's views are up (an iPad split or two Mac windows on one chat both hold it). A chat on
+    /// screen gets the schedule and the line; one off screen re-attaches once per trigger, through the runtime.
+    @ObservationIgnored private var screens = 0
+    /// The re-attach's clock; a test's manual one.
+    @ObservationIgnored var reattachClock = ReattachClock.live
     public var id: String { storedID }
 
     private var assembler = StreamAssembler()
@@ -309,6 +397,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// streaming row and re-lay out the thread. They are gathered and shown about 25 times a
     /// second instead, which reads the same and leaves the main thread free to scroll.
     private var streamFlush: Task<Void, Never>?
+    var isStreamFlushScheduled: Bool { streamFlush != nil }
     private var lastStatsUpdate = Date.distantPast
     /// Assistant text already sealed into earlier bubbles of the current turn, because tool calls
     /// split the stream. `message.complete` carries the WHOLE turn, so it must be reconciled
@@ -440,7 +529,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     /// The model the chat last ran with (this device's cache), or its bot's default, until the
     /// attach brings `info`: the chip said "Model" for the first frames of every reopened chat
-    /// (Matt, 2026-10-11). The bot's default is read live: the profiles may land after the open.
+    /// (2026-10-11). The bot's default is read live: the profiles may land after the open.
     private var cachedModel: String?
     public var modelName: String { pendingModel?.model ?? info?.model ?? cachedModel ?? runtime.profiles.first { $0.name == profileName }?.model ?? "" }
     public var subtitle: String {
@@ -487,11 +576,14 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     // MARK: Lifecycle
 
     public func create(cwd: String? = nil) async throws {
-        var params: [String: JSONValue] = ["cols": 80]
+        // No "cols": Hermes's canonical create (v0.23.0's session authority) refuses a key it doesn't declare, and the
+        // legacy create takes the 80 it would have said by default (#665). session.resume still sends it.
+        var params: [String: JSONValue] = [:]
         if let cwd, !cwd.isEmpty { params["cwd"] = .string(cwd); params["cwd_explicit"] = .bool(true) }
         let r = try await rpc("session.create", params)
         runtimeID = r["session_id"]?.stringValue ?? ""
         storedID = r["stored_session_id"]?.stringValue ?? runtimeID
+        noteAttach(r)
         info = try? r["info"]?.decode(SessionLiveInfo.self)
         title = info?.title?.isEmpty == false ? info!.title! : "New chat"
         items = []
@@ -515,36 +607,243 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         await apply(snapshot: r, listedAt: asked)
     }
 
-    public func reattachAfterReconnect(retrying: Bool = true) async {
-        do {
-            try await resumeFromGateway()
-            stale = false
-            if bannerIsReconnect { banner = nil; bannerIsReconnect = false }
-        } catch is CancellationError {
-            // A newer reconnect superseded this one; it will re-attach the chat itself.
+    // MARK: Re-attach (#641)
+
+    /// The banner's words, from a minute of trouble; the error's own text goes to the log only.
+    public nonisolated static let reattachFailedLine = "This chat isn't connected. Vory keeps trying."
+    /// Said to VoiceOver when a chat whose banner had come is attached again.
+    public nonisolated static let reattachBackLine = "This chat is connected again."
+
+    public var isOnScreen: Bool { screens > 0 }
+    /// In trouble, and not a chat the gateway no longer has: the runtime's triggers try it.
+    var needsReattach: Bool { troubleSince != nil && !attachGone }
+    private var socketOpen: Bool { gatewayStandIn != nil || runtime.socketState.isOpen }
+
+    /// A view of this chat came up. One that comes up while the chat isn't attached gets a try at once, and the
+    /// schedule from then.
+    public func cameOnScreen() {
+        screens += 1
+        if screens == 1, needsReattach { reattachNow() }
+    }
+
+    /// A view of this chat went. Off screen, no more scheduled tries: the runtime's triggers try it once each.
+    public func wentOffScreen() {
+        screens = max(0, screens - 1)
+        if screens == 0 { reattachTimer?.cancel() }
+    }
+
+    /// The socket left .open: a chat attached until now has lost its live attach, and waits for the socket. A chat whose
+    /// open failed, or is still opening, keeps its own path (`retryFailedAttach`).
+    func socketWent() {
+        guard !attachGone, resumeError == nil, !isResuming else { return }
+        waitingForSocket = true
+        if troubleSince == nil { troubleSince = reattachClock.now(); updateShow() }
+    }
+
+    /// Try again (the banner's button): the socket's wait between attempts cut short, and a try now.
+    public func tryAgain() {
+        let socket = runtime.socket
+        Task { await socket?.retryNow() }
+        reattachNow()
+    }
+
+    /// The app went away: the tries and the clock stop, and a replay gap's re-attach with them (the runtime's own
+    /// re-attach on the way back covers it).
+    func wentAwayForReattach() {
+        reattachGeneration += 1
+        reattachTimer?.cancel(); reattachTimer = nil
+        showTimer?.cancel(); showTimer = nil
+        stopGapReattach()
+    }
+
+    /// The app came back: a chat still in trouble counts from now (a fresh minute of the quiet line before any banner),
+    /// and its tries start over. The runtime then tries it at once.
+    func cameBackForReattach() {
+        guard needsReattach else { return }
+        troubleSince = reattachClock.now()
+        reattachFailures = 0
+        updateShow()
+    }
+
+    /// A trigger for a chat on screen: a try now, then the schedule while it fails and the chat stays on screen. While the
+    /// socket isn't open, the chat waits for it instead.
+    func reattachNow() {
+        guard !attachGone else { return }
+        if troubleSince == nil { troubleSince = reattachClock.now() }
+        reattachGeneration += 1
+        let g = reattachGeneration
+        reattachTimer?.cancel()
+        updateShow()
+        guard socketOpen else { waitingForSocket = true; return }
+        reattachTimer = Task { [weak self] in await self?.runTries(generation: g) }
+    }
+
+    /// One try, waited on: after a reconnect for a chat off screen (the runtime runs them one at a time), and the Live
+    /// Activity's re-read. A chat on screen goes on with the schedule if it fails.
+    public func reattachAfterReconnect() async {
+        guard !attachGone else { return }
+        if troubleSince == nil { troubleSince = reattachClock.now() }
+        reattachGeneration += 1
+        let g = reattachGeneration
+        reattachTimer?.cancel()
+        updateShow()
+        guard await oneTry(generation: g) == .failed, isOnScreen, g == reattachGeneration else { return }
+        reattachTimer = Task { [weak self] in
+            guard let self else { return }
+            guard await self.waitOut(generation: g) else { return }
+            await self.runTries(generation: g)
+        }
+    }
+
+    /// A replay gap (`session.replay_gap`): the gateway ended this socket's subscription to the chat, its event backlog
+    /// having overflowed, and no more of the chat's events come until it attaches again. The socket itself is up. So the
+    /// chat attaches again as after a reconnect, on screen by itself and off screen by the runtime's pass
+    /// (`reattachForGap`), and the resume brings back its state, its subscription and the turn's later events. Paced by
+    /// `GapPacing`: never two at once for a chat, and a socket that keeps falling behind waits the reconnect schedule's
+    /// delays.
+    func noteReplayGap() {
+        guard !attachGone else { return }
+        let now = reattachClock.now()
+        let (decision, streak) = GapPacing.decision(lastGapAt: lastGapAt, streak: gapStreak, inFlight: gapReattach != nil, now: now)
+        lastGapAt = now
+        gapStreak = streak
+        switch decision {
+        case .afterTheOneInFlight: gapPending = true
+        case .now: startGapReattach(after: 0)
+        case .after(let wait): startGapReattach(after: wait)
+        }
+    }
+
+    private func startGapReattach(after wait: Double) {
+        gapRun += 1
+        let run = gapRun
+        gapReattach = Task { [weak self] in await self?.reattachForGap(run: run, after: wait) }
+    }
+
+    /// The gap's re-attach: its wait, spread by the schedule's jitter, then the re-attach. One marked meanwhile follows
+    /// it, after the schedule's wait for the stretch so far.
+    /// - On screen, the chat re-attaches itself, as after a reconnect.
+    /// - Off screen, it joins the runtime's off-screen pass instead (`GatewayRuntime.reattachOffScreen`), as a chat in
+    ///   trouble: one slow socket can end every chat's subscription at once, and the pass keeps it to one off-screen
+    ///   resume in flight across them all, as #641 does for a reconnect. Coming on screen first, it re-attaches then.
+    private func reattachForGap(run: Int, after wait: Double) async {
+        if wait > 0 {
+            let spread = wait * Double.random(in: (1 - ReattachSchedule.jitter)...(1 + ReattachSchedule.jitter))
+            do { try await reattachClock.sleep(spread) } catch { return }
+        }
+        guard run == gapRun, !Task.isCancelled else { return }
+        if isOnScreen {
+            await reattachAfterReconnect()
+        } else {
+            if troubleSince == nil { troubleSince = reattachClock.now(); updateShow() }
+            runtime.reattachOffScreen()
+        }
+        guard run == gapRun, !Task.isCancelled else { return }
+        gapReattach = nil
+        if gapPending {
+            gapPending = false
+            startGapReattach(after: ReattachSchedule.delay(afterFailures: max(1, gapStreak - 1)))
+        }
+    }
+
+    /// No replay gap's re-attach any more, in flight, waiting or marked: the chat closed, or the app went away.
+    private func stopGapReattach() {
+        gapRun += 1
+        gapReattach?.cancel(); gapReattach = nil
+        gapPending = false
+    }
+
+    private func runTries(generation g: Int) async {
+        while !Task.isCancelled, g == reattachGeneration {
+            guard await oneTry(generation: g) == .failed, isOnScreen, await waitOut(generation: g) else { return }
+        }
+    }
+
+    /// The schedule's wait after the failures so far, spread by its jitter; false when superseded meanwhile.
+    private func waitOut(generation g: Int) async -> Bool {
+        let d = ReattachSchedule.delay(afterFailures: reattachFailures)
+            * Double.random(in: (1 - ReattachSchedule.jitter)...(1 + ReattachSchedule.jitter))
+        do { try await reattachClock.sleep(d) } catch { return false }
+        return !Task.isCancelled && g == reattachGeneration
+    }
+
+    private enum TryOutcome { case attached, gone, waitingForSocket, failed, superseded }
+
+    /// One session.resume, given up on after the try's timeout (30 s, then 60, then 120). The resume runs in a task of its
+    /// own, so the timeout can end the wait without waiting on it, and the caller's cancellation reaches it.
+    private func oneTry(generation g: Int) async -> TryOutcome {
+        let timeout = ReattachSchedule.tryTimeout(try: reattachFailures + 1)
+        let clock = reattachClock
+        let race = TryRace()
+        let work = Task { [weak self] in
+            guard let self else { race.settle(.failure(CancellationError())); return }
+            do { try await self.resumeFromGateway(); race.settle(.success(())) } catch { race.settle(.failure(error)) }
+        }
+        let timer = Task {
+            do { try await clock.sleep(timeout) } catch { return }
+            race.settle(.failure(SocketError.timeout("session.resume")))
+            work.cancel()
+        }
+        let result = await withTaskCancellationHandler { await race.wait() } onCancel: { work.cancel(); timer.cancel() }
+        timer.cancel()
+        // A try a newer trigger or reconnect superseded, or a cancelled one: whatever it threw is dropped, so it says
+        // nothing (a cancelled ready wait throws the socket's timeout, "gateway.ready (cancelled)", not a cancellation).
+        guard !Task.isCancelled, g == reattachGeneration else { return .superseded }
+        switch result {
+        case .success:
+            reattached()
+            return .attached
+        case .failure(let error):
+            if error is CancellationError { return .superseded }
             stale = true
-        } catch SocketError.notConnected {
-            // The socket went between the reconnect and this call (a network still settling
-            // after the app came back, a socket found dead on return): the reconnect that
-            // follows re-attaches the chat itself, so no banner for a failure the next try
-            // undoes (a tester's "Reconnected, but the chat could not be re-attached: Not
-            // connected to the gateway" after coming back).
-            stale = true
-        } catch SocketError.timeout where retrying {
-            // The gateway was slow to answer once; once more before saying so.
-            try? await Task.sleep(for: .seconds(2))
-            await reattachAfterReconnect(retrying: false)
-        } catch {
-            stale = true
-            if !(error is CancellationError), !error.localizedDescription.contains("CancellationError") {
-                let why = error.localizedDescription
-                if Self.isGone(why) {
-                    banner = Self.goneBanner
-                } else {
-                    banner = "Reconnected, but the chat could not be re-attached: \(why)"
-                }
+            if case SocketError.notConnected = error { waitingForSocket = true; return .waitingForSocket }
+            // The chat waited on the socket's ready itself (the Live Activity's re-read) and the socket didn't come: it
+            // waits for the socket, never a banner on its own.
+            if case SocketError.timeout(let what) = error, what.hasPrefix("gateway.ready") { waitingForSocket = true; return .waitingForSocket }
+            let why = error.localizedDescription
+            if Self.isGone(why) {
+                attachGone = true
+                troubleSince = nil
+                showTimer?.cancel(); showTimer = nil
+                reattachShow = .none
+                banner = Self.goneBanner
                 bannerIsReconnect = true
+                return .gone
             }
+            reattachFailures += 1
+            log.info("re-attach try \(self.reattachFailures) failed: \(why, privacy: .public)")
+            return .failed
+        }
+    }
+
+    /// Attached again: the trouble over, and the line, the banner and a reconnect's own banner gone.
+    private func reattached() {
+        stale = false
+        troubleSince = nil
+        reattachFailures = 0
+        waitingForSocket = false
+        reattachGeneration += 1
+        showTimer?.cancel(); showTimer = nil
+        reattachShow = .none
+        if bannerIsReconnect { banner = nil; bannerIsReconnect = false }
+    }
+
+    /// What shows now, from how long the trouble has lasted, and a timer to the next change (the line at 2 s, the
+    /// banner at 60 s).
+    private func updateShow() {
+        showTimer?.cancel(); showTimer = nil
+        guard let since = troubleSince, !attachGone else { reattachShow = .none; return }
+        let elapsed = reattachClock.now().timeIntervalSince(since)
+        let now = ReattachSchedule.show(after: elapsed)
+        if reattachShow != now { reattachShow = now }
+        let next = elapsed < ReattachSchedule.lineAfter ? ReattachSchedule.lineAfter
+            : elapsed < ReattachSchedule.bannerAfter ? ReattachSchedule.bannerAfter : nil
+        guard let next else { return }
+        let clock = reattachClock
+        showTimer = Task { [weak self] in
+            do { try await clock.sleep(next - elapsed) } catch { return }
+            guard let self, !Task.isCancelled, self.troubleSince == since else { return }
+            self.updateShow()
         }
     }
 
@@ -571,11 +870,11 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// Shows the last transcript this device saw for the session while `resume()` runs, or a REST
     /// page of it when nothing is cached; `resume()` then replaces both with the live snapshot.
     public func beginResume() {
-        if items.isEmpty, let cached = TranscriptCache.load(connection: runtime.connection.id, storedID: storedID), !cached.isEmpty {
+        if items.isEmpty, !runtime.isEphemeral, let cached = TranscriptCache.load(connection: runtime.connection.id, storedID: storedID), !cached.isEmpty {
             items = TranscriptItem.fromHistory(cached)
             fetchedRowIDs = Set(items.map(\.id))
         }
-        if info == nil, cachedModel == nil {
+        if info == nil, cachedModel == nil, !runtime.isEphemeral {
             cachedModel = TranscriptCache.loadInfo(connection: runtime.connection.id, storedID: storedID)?.model
             // No cache and no bots yet (a first launch whose profile load failed and was not
             // asked again): the bot's default model needs the list.
@@ -616,6 +915,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     private func saveTranscriptCache() {
+        // The demo's chats are never written to this device's cache.
+        guard !runtime.isEphemeral else { return }
         TranscriptCache.save(items, connection: runtime.connection.id, storedID: storedID)
         if let info { TranscriptCache.saveInfo(info, connection: runtime.connection.id, storedID: storedID) }
     }
@@ -633,6 +934,102 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// streamed (its rows named on the way in) came back under new ids in the next snapshot, and
     /// the thread took out every one of those rows and put it back. Rows are paired in order,
     /// looking a few rows ahead for the notes only this device shows.
+    #if os(iOS)
+    /// On iPhone and iPad, rows that are surely the same are paired first, in order. From the top,
+    /// as long as the two lists agree row for row (one id, or the same command for a tool, or the
+    /// same words), each row keeps the shown row's id; a note only this device shows is passed over.
+    /// After that, where the lists differ, a tool row whose command (its name and its context)
+    /// appears exactly once among the snapshot's rows there and exactly once among the rows shown
+    /// there is paired with that row. Every other row is then paired as before, by what it says (a
+    /// tool by its name), only within the stretch between the rows already paired, so no pair
+    /// crosses one. A tool row missing on one side (a running tool a snapshot left out) used to put
+    /// every later tool of the same name onto its neighbor's id; now it stays apart.
+    public nonisolated static func keepingIDs(_ built: [TranscriptItem], from shown: [TranscriptItem]) -> [TranscriptItem] {
+        func said(_ item: TranscriptItem) -> String? {
+            switch item.kind {
+            case .user(let t, _): return "u" + t.trimmingCharacters(in: .whitespacesAndNewlines)
+            // A step that only thought goes by its reasoning's start (by its empty words every such
+            // step said the same); the start only, as a step's reasoning can run to megabytes.
+            case .assistant(_, let r, false) where item.isThinkingOnly: return "r" + StreamAssembler.normalized(String((r ?? "").prefix(600))).prefix(300)
+            case .assistant(let t, _, let streaming): return streaming ? nil : "a" + t.trimmingCharacters(in: .whitespacesAndNewlines)
+            case .tool(let act): return "t" + act.name
+            default: return nil
+            }
+        }
+        // A tool row's command: its name and its context with each run of white space made one space,
+        // the first 80 characters (a live context may be the whole command, a stored one a preview of
+        // it). Nil for any other row and for a tool with no context.
+        func command(_ item: TranscriptItem) -> String? {
+            guard case .tool(let act) = item.kind, let context = act.context else { return nil }
+            let words = context.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            guard !words.isEmpty else { return nil }
+            return act.name + "\n" + String(words.prefix(80))
+        }
+        // Two rows that are surely the same: one id, or for a tool the same command, or for any other
+        // row the same words.
+        func same(_ a: TranscriptItem, _ b: TranscriptItem) -> Bool {
+            if a.id == b.id { return true }
+            if case .tool = a.kind { let c = command(a); return c != nil && c == command(b) }
+            if case .tool = b.kind { return false }
+            let words = said(a)
+            return words != nil && words == said(b)
+        }
+        var paired: [Int: Int] = [:]
+        // Where the lists agree from the top, row for row. A shown row that says nothing and is not a
+        // tool (a note only this device shows) is passed over; anything else that differs ends it.
+        var a = 0, b = 0
+        while a < built.count, b < shown.count {
+            if same(built[a], shown[b]) {
+                paired[a] = b
+                a += 1
+                b += 1
+            } else if said(shown[b]) == nil {
+                b += 1
+            } else {
+                break
+            }
+        }
+        // Past that, a command once on each side pairs its two rows, kept only in order.
+        var builtCount: [String: Int] = [:], shownCount: [String: Int] = [:], shownAt: [String: Int] = [:]
+        for row in built[a...] { if let c = command(row) { builtCount[c, default: 0] += 1 } }
+        for j in shown.indices[b...] { if let c = command(shown[j]) { shownCount[c, default: 0] += 1; shownAt[c] = j } }
+        var last = b - 1
+        for i in built.indices[a...] {
+            guard let c = command(built[i]), builtCount[c] == 1, shownCount[c] == 1, let j = shownAt[c], j > last else { continue }
+            paired[i] = j
+            last = j
+        }
+        // Each row's stretch ends at the shown row the next row already paired took (the list's end after the last).
+        var end = Array(repeating: shown.count, count: built.count)
+        var bound = shown.count
+        for i in built.indices.reversed() {
+            end[i] = bound
+            if let j = paired[i] { bound = j }
+        }
+        var out = built
+        var next = 0
+        var taken = Set<String>()
+        for i in out.indices {
+            if let j = paired[i] {
+                if !taken.contains(shown[j].id) {
+                    out[i].id = shown[j].id
+                } else if taken.contains(out[i].id) {
+                    out[i].id += "-\(i)"
+                }
+                next = j + 1
+            } else if let words = said(out[i]),
+               let j = shown[next..<max(next, end[i])].prefix(6).firstIndex(where: { said($0) == words }), !taken.contains(shown[j].id) {
+                out[i].id = shown[j].id
+                next = j + 1
+            } else if taken.contains(out[i].id) {
+                // Its own id went to an earlier row (rows shifted under it): never two rows with one id.
+                out[i].id += "-\(i)"
+            }
+            taken.insert(out[i].id)
+        }
+        return out
+    }
+    #else
     public nonisolated static func keepingIDs(_ built: [TranscriptItem], from shown: [TranscriptItem]) -> [TranscriptItem] {
         func said(_ item: TranscriptItem) -> String? {
             switch item.kind {
@@ -661,6 +1058,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
         return out
     }
+    #endif
 
     /// Snapshots whose rows are being made off the main actor; events wait meanwhile.
     private var snapshotsBuilding = 0
@@ -685,6 +1083,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// that appears while a snapshot is being made and is not one of these was added here (a
     /// message sent, its error): the snapshot was taken before it.
     private var fetchedRowIDs: Set<String> = []
+    /// On Hermes's session authority, the input ids this chat's own prompts were sent under, so its own entry in a
+    /// `session.info` pending list is never shown a second time (`showOthersPrompts`).
+    private var sentInputIDs: Set<String> = []
+    /// The admissions another client sent that this chat has shown, each with the id of its row. A transcript fetched
+    /// again puts the stored message in that row's place; the admission stays here, so it is never shown twice.
+    private var shownAdmissions: [String: String] = [:]
     /// Runs before each snapshot's rows are made, off the main actor; nil in the app. A test
     /// holds a build here to say what arrives while it runs.
     var beforeSnapshotRows: (@Sendable (JSONValue) async -> Void)?
@@ -724,6 +1128,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         // one the gateway gave a new id, and a reply that finished then never ended here.
         if let rid = r["session_id"]?.stringValue, !rid.isEmpty { runtimeID = rid }
         if let sid = r["stored_session_id"]?.stringValue, !sid.isEmpty { storedID = sid }
+        // On Hermes's session authority, its execution, revision and this socket's subscription (#666).
+        noteAttach(r)
         snapshotsAnswered += 1
         let order = snapshotsAnswered
         // Events held so far came before this reply: the snapshot shows them already.
@@ -841,7 +1247,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         // No reply streams in this snapshot: the one this device was drawing is history's row
         // now. Its id kept, the next turn's text went into a row no longer there, and its end
         // added the answer a second time.
-        if let id = streamingItemID, !items.contains(where: { $0.id == id }) { streamingItemID = nil; assembler.reset() }
+        if let id = streamingItemID, !items.contains(where: { $0.id == id }) { streamFlush?.cancel(); streamFlush = nil; streamingItemID = nil; assembler.reset() }
         fetchedRowIDs = Set(items.map(\.id))
         items += added
         if let q = r["queued"]?["user"]?.stringValue, !q.isEmpty { queue = [QueuedMessage(text: q)] }
@@ -878,6 +1284,15 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             var params = pa.objectValue ?? [:]
             params["session_id"] = .string(runtimeID)
             listed.append(PendingCard(id: "queue-\(rid)", method: "approval", params: .object(params), viaApprovalRPC: true))
+        }
+        // Hermes's session authority lists its open prompts (approvals, questions) with the turn's execution (#665).
+        if runtime.sessionAuthority {
+            noteGeneration(r["execution_generation"]?.intValue)
+            for prompt in r["prompts"]?.arrayValue ?? [] {
+                guard let card = Self.promptCard(prompt, sessionID: runtimeID), !listed.contains(where: { $0.id == card.id }),
+                      !removedHere(card.id, since: listedAt) else { continue }
+                listed.append(card)
+            }
         }
         // One question, under its own id or the approval queue's.
         func same(_ a: PendingCard, _ b: PendingCard) -> Bool {
@@ -936,6 +1351,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// The fallback the gateway offers for a missed approval frame: anything still waiting on
     /// this session becomes a card answered through `approval.respond`.
     public func pollPendingApprovals() async {
+        // The session authority's prompts come and go by event, and its list carries no execution to answer with.
+        guard !runtime.sessionAuthority else { return }
         let asked = Date()
         lastApprovalCheck = asked
         let asking = askingForList(at: asked)
@@ -972,6 +1389,12 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     public func loadUsage() async {
+        if runtime.sessionAuthority {
+            // Hermes's session authority doesn't serve session.usage: the counters come from session.stats, shown as its
+            // own status bar shows them (#666). The live session.usage tick is the same on both wires.
+            if let stats = try? await rpc("session.stats", ["session_id": .string(runtimeID)]) { usage = Usage(stats: stats) }
+            return
+        }
         if let u: Usage = try? (await rpc("session.usage", ["session_id": .string(runtimeID)])).decode() { usage = u }
     }
 
@@ -987,6 +1410,9 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// then answers in short plain sentences, with the recent spoken exchange in mind.
     public func send(_ rawText: String, voice: VoiceTurn? = nil) async -> String? {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A file still staging is part of this message: waited for before anything is decided, so a message of only
+        // that file is not taken for an empty one.
+        await stagingSettled()
         guard !text.isEmpty || !staged.isEmpty else { return nil }
         await awaitResume()
         if let e = resumeError { return "This chat could not be opened on the gateway: \(e)" }
@@ -1000,16 +1426,183 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         return nil
     }
 
-    private func submit(text: String, queued: Bool, voice: VoiceTurn? = nil) async {
+    // MARK: Edit & resend (#556)
+
+    /// The message the composer holds to be edited (Edit & resend): its item id, nil when none. Only the chat's last
+    /// message of the person's own can be (`lastResendableID`), since the gateway takes a chat back from its last user
+    /// turn. It ends on Cancel, on a resend that went, on leaving the chat, and when a turn starts meanwhile (a reply from
+    /// another device): not for the turn its own resend starts (`resending`).
+    public private(set) var editingID: String?
+    /// While `resend` runs: the turn it starts leaves the edit alone; `resend` ends it itself.
+    public private(set) var resending = false
+
+    /// The chat's last message of the person's own, when it can be edited and sent again: plain words, no attachments (a
+    /// resend sends words only). A notice the gateway put in the person's seat (a background process reporting, another
+    /// bot's message) standing last means none, since the gateway would take back from its own last user turn instead.
+    public var lastResendableID: String? {
+        guard let last = items.last(where: { if case .user = $0.kind { return true }; return false }),
+              case .user(let text, let attachments) = last.kind, attachments.isEmpty,
+              InjectedNote.parse(text) == nil, AgentMessage.parse(text) == nil else { return nil }
+        return last.id
+    }
+
+    /// Starts editing `id` in the composer, if it's the chat's last message of the person's own and no reply runs.
+    @discardableResult public func beginEdit(_ id: String) -> Bool {
+        guard !isRunning, !runtime.undoUnsupported, id == lastResendableID else { return false }
+        editingID = id
+        return true
+    }
+
+    /// Ends the edit (Cancel, leaving the chat). Not while a resend is on its way: that ends it itself.
+    public func cancelEdit() {
+        guard !resending else { return }
+        editingID = nil
+    }
+
+    /// How a resend ended. Only `sent` sent anything; every other case leaves the edited words to the composer.
+    public enum ResendOutcome: Equatable, Sendable {
+        case sent
+        /// A reply was running, here or on the gateway (4009).
+        case busy
+        /// The message isn't the chat's last of the person's own any more.
+        case notLast
+        /// The gateway had nothing to take back (`removed` 0).
+        case nothingRemoved
+        /// The gateway doesn't know `session.undo`: Copy to message from now on.
+        case unsupported
+        /// The old message was taken back, but the chat couldn't be read again: the words stay to send as a new message.
+        case reloadFailed(String)
+        /// The old message was taken back and the chat read again, but the new words didn't go: they stay, to send as a new
+        /// message.
+        case sendFailed
+        /// Anything else, in the gateway's words.
+        case failed(String)
+
+        /// What the person is told, or nil for a resend that went.
+        public var message: String? {
+            switch self {
+            case .sent: return nil
+            case .busy: return "A reply is running. Stop it, then send your edited message."
+            case .notLast: return "Only your last message can be edited and sent again. Your words are still in the box."
+            case .nothingRemoved: return "The gateway had no message to take back, so nothing was sent. Your words are still in the box."
+            case .unsupported: return "This gateway can't take back a sent message. Your words are still in the box: send them as a new message."
+            case .reloadFailed(let why): return "Your message was taken back, but the chat couldn't be read again (\(why)). Your words are still in the box: send them as a new message."
+            case .sendFailed: return "Your message was taken back, but the new one didn't go. Your words are still in the box: send them as a new message."
+            case .failed(let why): return "Your message couldn't be edited (\(why)). Nothing was sent; your words are still in the box."
+            }
+        }
+    }
+
+    /// Sends `rawText` in place of the message being edited (`editingID`): the gateway takes that turn and everything after
+    /// it back (`session.undo`, said as a retry), the chat is read again so the old turn leaves as one change, then the
+    /// words go as a new turn. Anything that stops it before the gateway took the turn back keeps the edit; once it did,
+    /// the edit ends whatever follows, so a second Send never takes back the turn before it.
+    public func resend(_ rawText: String) async -> ResendOutcome {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let id = editingID, !text.isEmpty else { return .failed("nothing to send") }
+        await awaitResume()
+        if let e = resumeError { return .failed(e) }
+        guard !isRunning else { return .busy }
+        guard id == lastResendableID else { return .notLast }
+        resending = true
+        defer { resending = false }
+        if runtime.sessionAuthority {
+            if let stopped = await rewindForResend(id) { return stopped }
+        } else {
+            do {
+                let r = try await rpc("session.undo", ["session_id": .string(runtimeID), "intent": "retry"])
+                guard (r["removed"]?.intValue ?? 0) > 0 else { return .nothingRemoved }
+            } catch let e as RPCError where e.code == RPCError.methodNotFound {
+                runtime.undoUnsupported = true
+                editingID = nil
+                return .unsupported
+            } catch let e as RPCError where e.code == 4009 {
+                return .busy
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        }
+        editingID = nil
+        do { try await resumeFromGateway() } catch { return .reloadFailed(error.localizedDescription) }
+        composerHistory.append(text)
+        return await submit(text: text, queued: false) ? .sent : .sendFailed
+    }
+
+    /// Edit & resend's take-back on Hermes's session authority, which has no session.undo: a rewind to the edited
+    /// message's row, which takes it and everything after it back (session.mutate, #666). A message sent from here has no
+    /// row until the chat is read again, so it's read first; a chat that moved on meanwhile (its last message of the
+    /// person's own isn't these words any more) is "not last". Nil once the gateway took the turn back, otherwise how
+    /// the resend ends.
+    private func rewindForResend(_ id: String) async -> ResendOutcome? {
+        guard case .user(let words, _)? = items.first(where: { $0.id == id })?.kind else { return .notLast }
+        var known = items.first(where: { $0.id == id })?.rowID
+        if known == nil {
+            do { try await resumeFromGateway() } catch { return .failed(error.localizedDescription) }
+            guard let last = lastOwnMessage(), Self.says(last, words) else { return .notLast }
+            known = last.rowID
+        }
+        guard let row = known else { return .nothingRemoved }
+        do {
+            let r = try await mutate("rewind", ["target_message_id": .number(Double(row))], needsGeneration: true) { [unowned self] in
+                // A fence moved: the chat is read again, and the rewind goes once more only if the message is still the last.
+                try await self.resumeFromGateway()
+                guard let last = self.lastOwnMessage(), Self.says(last, words), last.rowID == row else { throw ResendStop.notLast }
+            }
+            return (r["rewound_count"]?.intValue ?? 0) > 0 ? nil : .nothingRemoved
+        } catch ResendStop.notLast {
+            return .notLast
+        } catch let e as RPCError where e.code == RPCError.methodNotFound {
+            runtime.undoUnsupported = true
+            editingID = nil
+            return .unsupported
+        } catch let e as RPCError where e.message == "session_busy" {
+            return .busy
+        } catch let e as RPCError where e.message == "invalid_params" && e.data?["field"]?.stringValue == "target_message_id" {
+            return .nothingRemoved
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private enum ResendStop: Error { case notLast }
+
+    /// The chat's last message of the person's own that could be edited (`lastResendableID`'s item).
+    private func lastOwnMessage() -> TranscriptItem? { lastResendableID.flatMap { last in items.first { $0.id == last } } }
+
+    private nonisolated static func says(_ item: TranscriptItem, _ words: String) -> Bool {
+        if case .user(let t, _) = item.kind { return t == words }
+        return false
+    }
+
+    /// A turn's input id: a fresh uuid as lowercase hex, 32 characters (#682).
+    nonisolated static func newInputID() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+
+    @discardableResult private func submit(text: String, queued: Bool, voice: VoiceTurn? = nil) async -> Bool {
+        await stagingSettled()
         interruptCause = nil
         var outgoing = text
         var previews: [AttachmentPreview] = []
+        // Pictures Hermes's session authority staged for this turn: they go with the submit, not in its text.
+        var pictures: [StagedPicture] = []
+        let authority = runtime.sessionAuthority
         for a in staged {
+            // That authority takes at most ten pictures a message: the rest aren't sent, and each says so.
+            if authority, a.kind == .image, pictures.count >= Self.picturesPerMessage {
+                items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: Self.pictureLimitWords(name: a.name))))
+                continue
+            }
             do {
-                if let ref = try await upload(a) { outgoing += (outgoing.isEmpty ? "" : "\n") + ref }
+                switch try await upload(a, authority: authority) {
+                case .nothing: break
+                case .ref(let ref): outgoing += (outgoing.isEmpty ? "" : "\n") + ref
+                case .picture(let p): pictures.append(p)
+                }
                 previews.append(a)
             } catch {
-                items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: Self.attachmentFailure(name: a.name, kind: a.kind, error: error))))
+                // One the gateway refused says so here, in its own words: a PDF's file.attach on the authority as well. That
+                // PDF went as a file, so its row is a file's: the PDF tool's words are the legacy pdf.attach's.
+                let sentAs: AttachmentPreview.Kind = authority && a.kind == .pdf ? .file : a.kind
+                items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: Self.attachmentFailure(name: a.name, kind: sentAs, error: error))))
             }
         }
         staged = []
@@ -1021,16 +1614,30 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             var params: [String: JSONValue] = ["session_id": .string(runtimeID), "text": .string(outgoing)]
             if queued { params["queued"] = true }
             voice?.apply(to: &params)
+            // On Hermes's session authority each turn names itself (#682): it admits a prompt.submit only with a non-empty
+            // submission_id or input_id (gateway/session_controls.py submission()). The id is made once per turn, here: a
+            // new message, a queued one sent, a spoken turn and Edit & resend each get their own. The legacy handler
+            // refuses a key its contract doesn't declare, and declares neither, so that wire's submit stays as it was.
+            // Kept, so this chat knows its own prompt when the authority lists it to every viewer (`showOthersPrompts`).
+            if runtime.sessionAuthority { let inputID = Self.newInputID(); sentInputIDs.insert(inputID); params["input_id"] = .string(inputID) }
+            // The staged pictures, exactly as the authority's admission takes them, and never an empty list. Only that
+            // wire stages one, so the legacy submit never carries the key.
+            if let attachments = Self.submitAttachments(pictures).param { params["attachments"] = attachments }
             let r = try await rpc("prompt.submit", params)
             lastSubmitStatus = r["status"]?.stringValue
-            if lastSubmitStatus == "queued" { statusLine = "Queued on the gateway" }
+            // A legacy gateway answers "queued" when the message waits behind a running turn. Hermes's session authority
+            // admits every message to its own queue and answers "queued" even when the turn starts at once (#682), so
+            // there the turn's own events set the line.
+            if lastSubmitStatus == "queued" && !runtime.sessionAuthority { statusLine = "Queued on the gateway" }
             activity.start(for: self)
             runtime.pushRegistrar?.noteSend(session: storedID, runtime: runtime)
+            return true
         } catch {
             startedHere = false
             isRunning = false
             statusLine = nil
             items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: error.localizedDescription)))
+            return false
         }
     }
 
@@ -1056,20 +1663,79 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
     }
 
-    private func upload(_ a: AttachmentPreview) async throws -> String? {
-        guard let url = a.localURL, let data = try? Data(contentsOf: url) else { return nil }
-        let b64 = data.base64EncodedString()
-        switch a.kind {
-        case .image:
-            _ = try await rpc("image.attach_bytes", ["session_id": .string(runtimeID), "content_base64": .string(b64), "filename": .string(a.name)])
-            return nil
-        case .pdf:
-            _ = try await rpc("pdf.attach", ["session_id": .string(runtimeID), "content_base64": .string(b64), "filename": .string(a.name)])
-            return nil
-        case .audio, .video, .file:
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            let r = try await rpc("file.attach", ["session_id": .string(runtimeID), "data_url": .string("data:\(mime);base64,\(b64)"), "name": .string(a.name)])
-            return r["ref_text"]?.stringValue
+    /// A picture Hermes's session authority has staged for the next turn (`image.attach_bytes`): the turn gets it only
+    /// through `prompt.submit`'s `attachments`, by the path and mime the gateway answered.
+    struct StagedPicture: Equatable, Sendable {
+        var path: String
+        var mime: String
+    }
+
+    /// Hermes's session authority admits at most ten pictures with one message (`_ATTACHMENT_LIMIT`), of these four
+    /// types (`_ATTACHMENT_MIMES`, the ones `image.attach_bytes` sniffs).
+    nonisolated static let picturesPerMessage = 10
+    nonisolated static let stagedPictureMimes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+
+    /// The error row for a picture past that limit.
+    nonisolated static func pictureLimitWords(name: String) -> String {
+        "Attachment \(name) was not sent: a message takes at most \(picturesPerMessage) pictures."
+    }
+
+    /// `prompt.submit`'s `attachments` for a message's staged pictures: each exactly its path and mime, in order; nil
+    /// with none, since the gateway refuses an empty list. `over` is the indexes past the gateway's limit.
+    nonisolated static func submitAttachments(_ pictures: [StagedPicture]) -> (param: JSONValue?, over: [Int]) {
+        let sent = pictures.prefix(picturesPerMessage)
+        guard !sent.isEmpty else { return (nil, []) }
+        return (.array(sent.map { .object(["path": .string($0.path), "mime": .string($0.mime)]) }), Array(sent.count..<pictures.count))
+    }
+
+    /// What one upload leaves for its message: nothing more (the legacy wire keeps a picture or PDF in the session
+    /// itself), a reference to append to its text (a file, and a PDF on the session authority), or a picture the
+    /// authority staged for the turn.
+    private enum Uploaded { case nothing, ref(String), picture(StagedPicture) }
+
+    private func upload(_ a: AttachmentPreview, authority: Bool) async throws -> Uploaded {
+        guard let url = a.localURL else { throw CocoaError(.fileNoSuchFile) }
+        let kind = a.kind
+        let name = a.name
+        let runtimeID = self.runtimeID
+
+        enum UploadPayload: Sendable {
+            case imageOrPdf(b64: String, filename: String, isImage: Bool)
+            case file(dataUrl: String, filename: String)
+        }
+
+        let payload = try await Task.detached(priority: .userInitiated, operation: { () -> UploadPayload in
+            let data = try Data(contentsOf: url)
+            let b64 = data.base64EncodedString()
+            switch kind {
+            case .image:
+                return .imageOrPdf(b64: b64, filename: name, isImage: true)
+            case .pdf:
+                // Hermes's session authority has no pdf.attach (it answers "session not found" there): a PDF goes as a
+                // file, by its own file.attach, and the agent reads it with its file tools.
+                if authority { return .file(dataUrl: "data:application/pdf;base64,\(b64)", filename: name) }
+                return .imageOrPdf(b64: b64, filename: name, isImage: false)
+            case .audio, .video, .file:
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                return .file(dataUrl: "data:\(mime);base64,\(b64)", filename: name)
+            }
+        }).value
+
+        switch payload {
+        case .imageOrPdf(let b64, let filename, let isImage):
+            let method = isImage ? "image.attach_bytes" : "pdf.attach"
+            let r = try await rpc(method, ["session_id": .string(runtimeID), "content_base64": .string(b64), "filename": .string(filename)])
+            // On the session authority attach_bytes only stages the picture, and answers its path with a mime; the turn
+            // gets it only through the submit's attachments. The legacy wire's answer has no mime: it queued the picture
+            // in the session, as before.
+            if isImage, authority, let path = r["path"]?.stringValue, !path.isEmpty,
+               let mime = r["mime"]?.stringValue, Self.stagedPictureMimes.contains(mime) {
+                return .picture(StagedPicture(path: path, mime: mime))
+            }
+            return .nothing
+        case .file(let dataUrl, let filename):
+            let r = try await rpc("file.attach", ["session_id": .string(runtimeID), "data_url": .string(dataUrl), "name": .string(filename)])
+            return r["ref_text"]?.stringValue.map(Uploaded.ref) ?? .nothing
         }
     }
 
@@ -1078,9 +1744,19 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     nonisolated(unsafe) public static var imageTranscoder: (@Sendable (Data, String) -> (Data, String)?)?
 
     public func stageAttachment(data: Data, name: String, kind: AttachmentPreview.Kind) {
+        if data.count > 512 * 1024 {
+            // Counted now, not when the task gets to run: a send right after this waits for it.
+            stagingBegan()
+            Task { [weak self] in
+                await self?.stageOffMain(data: data, name: name, kind: kind)
+                self?.stagingEnded()
+            }
+            return
+        }
+
         var data = data, name = name
         if kind == .image, let t = Self.imageTranscoder?(data, name) { data = t.0; name = t.1 }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("staged-\(runtimeID)", isDirectory: true)
+        let dir = runtime.scratchDirectory.appendingPathComponent("staged-\(runtimeID)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(UUID().uuidString + "-" + name)
         do {
@@ -1091,27 +1767,214 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
     }
 
+    /// Asynchronous staging for large payloads off @MainActor. A send made meanwhile waits for it.
+    public func stageAttachmentAsync(data: Data, name: String, kind: AttachmentPreview.Kind) async {
+        stagingBegan()
+        await stageOffMain(data: data, name: name, kind: kind)
+        stagingEnded()
+    }
+
+    /// A staging that starts before its bytes are in hand (a drop, a file being read, photos loading): counted from
+    /// now, so a send made meanwhile waits for it. Each `stagingBegan` is matched by one `stagingEnded`, when the
+    /// file is staged or given up.
+    public func stagingBegan() { stagingInFlight += 1 }
+
+    public func stagingEnded() { stagingInFlight = max(0, stagingInFlight - 1) }
+
+    /// Returns once no staging is under way, or after `seconds` at most: a staging that never ends (a drop whose
+    /// provider never answers) holds one message up for that long, never every message after it, since what is still
+    /// counted then is given up (an end that comes later finds nothing to take away).
+    func stagingSettled(upTo seconds: Double = 60) async {
+        let deadline = Date().addingTimeInterval(seconds)
+        while stagingInFlight > 0, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        stagingInFlight = 0
+    }
+
+    private func stageOffMain(data: Data, name: String, kind: AttachmentPreview.Kind) async {
+        let dir = runtime.scratchDirectory.appendingPathComponent("staged-\(runtimeID)", isDirectory: true)
+        let transcoder = Self.imageTranscoder
+        let result: Result<AttachmentPreview, Error> = await Task.detached(priority: .userInitiated) {
+            var data = data, name = name
+            if kind == .image, let t = transcoder?(data, name) { data = t.0; name = t.1 }
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let url = dir.appendingPathComponent(UUID().uuidString + "-" + name)
+                try data.write(to: url)
+                return .success(AttachmentPreview(id: url.lastPathComponent, name: name, serverPath: nil, kind: kind, localURL: url, byteCount: data.count))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        switch result {
+        case .success(let preview):
+            staged.append(preview)
+        case .failure(let error):
+            banner = "Could not stage \(name): \(error.localizedDescription)"
+        }
+    }
+
     public func removeStaged(_ id: String) {
         if let a = staged.first(where: { $0.id == id }), let u = a.localURL { try? FileManager.default.removeItem(at: u) }
         staged.removeAll { $0.id == id }
     }
 
-    public func stop() async {
+    /// Stop: the running turn interrupted. On Hermes's session authority a Stop names the turn by its execution, as a
+    /// steer does: without it, or with an older one, the gateway refuses it (`stale_generation`) and the turn runs on
+    /// (#683). A Stop the gateway doesn't take is said in the banner, on either wire, not dropped, and its words are given
+    /// back, for a Stop made elsewhere (the Watch's, through this iPhone) to be answered with them (#684); nil for a Stop
+    /// taken or one whose call was cancelled. A Stop taken, or the turn's end, clears an earlier Stop's refusal from the
+    /// banner, and only that.
+    @discardableResult
+    public func stop() async -> String? {
+        streamFlush?.cancel(); streamFlush = nil
         interruptCause = .stopped
-        _ = try? await rpc("session.interrupt", ["session_id": .string(runtimeID)])
+        var params: [String: JSONValue] = ["session_id": .string(runtimeID)]
+        if runtime.sessionAuthority, let generation = executionGeneration { params["execution_generation"] = .number(Double(generation)) }
+        do {
+            _ = try await rpc("session.interrupt", params)
+        } catch {
+            // A Stop whose call was cancelled may have reached the gateway: nothing is said, and the cause stays.
+            guard !(error is CancellationError) else { return nil }
+            interruptCause = nil
+            let words = stopRefusal(error)
+            banner = words
+            stopRefusalShown = words
+            return words
+        }
+        // "Couldn't be stopped" stayed on screen after a later Stop had stopped the reply (#684).
+        clearStopRefusal()
+        return nil
     }
 
-    public func steer(_ text: String) async {
+    /// A refused Stop's words gone from the banner, once a Stop is taken or the turn has ended (#684). Only those: another
+    /// banner put up since has other words, and stays.
+    private func clearStopRefusal() {
+        if let shown = stopRefusalShown, banner == shown { banner = nil }
+        stopRefusalShown = nil
+    }
+
+    /// What a refused Stop says, in plain words (#683). The authority's stale_generation means the reply moved on (a newer
+    /// execution) between what the chat knew and the tap: pressing Stop again names the newer one. A reason in words is
+    /// quoted; a bare code (permission_denied, not_found) isn't, and goes to the log.
+    private func stopRefusal(_ error: Error) -> String {
+        let reason = (error as? RPCError)?.message ?? error.localizedDescription
+        if reason == "stale_generation" { return "The reply couldn't be stopped. Try Stop again." }
+        if reason.range(of: "^[a-z0-9_]*$", options: .regularExpression) != nil {
+            log.notice("session.interrupt refused: \(reason, privacy: .public)")
+            return "The reply couldn't be stopped."
+        }
+        return "The reply couldn't be stopped: \(reason)"
+    }
+
+    /// The composer's Steer now: `text` into the running turn. Gives back the words for the composer to put back, as a
+    /// failed send does: the text itself when the steer failed (said in the banner), and when no turn took it (the
+    /// gateway's "rejected": the turn had ended) whatever sending it as the next message gives back.
+    @discardableResult
+    public func steer(_ text: String) async -> String? {
         do {
-            let r = try await rpc("session.steer", ["session_id": .string(runtimeID), "text": .string(text)])
-            items.append(TranscriptItem(id: UUID().uuidString, kind: .steer(text: text, status: r["status"]?.stringValue ?? "queued")))
+            guard try await steerSending(text) == "rejected" else { return nil }
+            return await send(text)
+        } catch let e as RPCError where runtime.sessionAuthority && e.reason == "stale_generation" {
+            // The turn ended between the tap and the call (#666): the words go as the next message. The reason is read as
+            // `setModel` reads its own (#811).
+            return await send(text)
         } catch {
             banner = error.localizedDescription
+            return text
         }
     }
 
+    /// A queued message sent into the running turn (#546), as the composer's Steer now sends one. It leaves the queue
+    /// first, so the turn's end (`drainQueue`) can't send it as well. One the gateway doesn't take ("rejected": its turn
+    /// had ended) goes back where it was and is the next message. A steer that fails goes back too: still queued, said,
+    /// while the turn runs; sent as the next message if the turn ended while the steer was out.
+    /// Answers the words to say to VoiceOver (#811): the Steer's row went away with the focused button while it was out, so
+    /// a refusal (`steerRefusedNote`) or a failure (the banner's words) is said; nil when the Steer was taken or nothing
+    /// changed.
+    @discardableResult
+    public func steerQueued(_ id: UUID) async -> String? {
+        guard isRunning, let i = queue.firstIndex(where: { $0.id == id }) else { return nil }
+        let message = queue.remove(at: i)
+        do {
+            guard try await steerSending(message.text) == "rejected" else { return nil }
+            return putBackRefused(message, at: i)
+        } catch let e as RPCError where runtime.sessionAuthority && e.reason == "stale_generation" {
+            // The turn ended between the tap and the call (#666), or the reply this client still shows had ended without
+            // it hearing: the words wait their turn in the queue. The reason is read as `setModel` reads its own, so a
+            // gateway that words the message differently is still heard.
+            return putBackRefused(message, at: i)
+        } catch {
+            // An earlier refusal's note is out of date: the failure is the banner's, and said.
+            var back = message
+            back.note = nil
+            queue.insert(back, at: min(i, queue.count))
+            if isRunning { banner = error.localizedDescription; return error.localizedDescription }
+            drainQueue()
+            return nil
+        }
+    }
+
+    /// What a queued message's row says when the running reply didn't take a Steer on it (#811): it stays queued, and the
+    /// queue goes on as it always has. It promises no time: a reply whose end never reaches this chat sends nothing.
+    nonisolated public static let steerRefusedNote = "Couldn't steer. It's still queued."
+
+    /// A Steer the gateway refused ("rejected", `stale_generation`): the message goes back where it was. While the reply
+    /// still runs here its row says so (`steerRefusedNote`); once the reply has ended it has no note and goes now, as the
+    /// next message (`drainQueue`, as before).
+    private func putBackRefused(_ message: QueuedMessage, at i: Int) -> String? {
+        var back = message
+        back.note = isRunning ? Self.steerRefusedNote : nil
+        queue.insert(back, at: min(i, queue.count))
+        if !isRunning { drainQueue() }
+        return back.note
+    }
+
+    /// #811: once no reply runs, a refused Steer's note is out of date: it was about that reply.
+    private func clearSteerNotes() {
+        if queue.contains(where: { $0.note != nil }) { queue = queue.map { var m = $0; m.note = nil; return m } }
+    }
+
+    /// #811: whether the words a Steer answered (`steerQueued`) still say what the chat shows, a moment later: that message
+    /// still queued with that note, or that failure still the banner. A reply's end meanwhile clears the note and may have
+    /// sent the message, so VoiceOver is told only while this holds.
+    public func steerWordsStillShown(_ words: String, for id: UUID) -> Bool {
+        queue.contains { $0.id == id && $0.note == words } || banner == words
+    }
+
+    /// session.steer, and the gateway's answer: "queued" when the running turn takes the words (they go in after its
+    /// current tool calls), "rejected" when no turn takes them, for the client to send as its next prompt. A steer row
+    /// only for words a turn took.
+    ///
+    /// On Hermes's session authority (#666) a steer names the running turn by its execution, and a plain "rejected" may
+    /// have reached the bot (one whose acknowledgement came late): only one no agent saw (`delivered: false`) is
+    /// "rejected" here, to be sent again. The other is "unsure": not sent again, and said in the chat.
+    private func steerSending(_ text: String) async throws -> String {
+        var params: [String: JSONValue] = ["session_id": .string(runtimeID), "text": .string(text)]
+        if runtime.sessionAuthority {
+            guard let generation = executionGeneration else {
+                throw RPCError(code: 4001, message: "stale_generation", data: ["reason": "stale_generation"])
+            }
+            params["execution_generation"] = .number(Double(generation))
+        }
+        let r = try await rpc("session.steer", params)
+        if r["voice_stopped"]?.boolValue == true { return "stopped" }
+        var status = r["status"]?.stringValue ?? "queued"
+        if runtime.sessionAuthority, status == "rejected", r["delivered"]?.boolValue != false {
+            status = "unsure"
+            items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: Self.steerUnsureLine, symbol: "questionmark.circle")))
+        } else if status != "rejected" {
+            items.append(TranscriptItem(id: UUID().uuidString, kind: .steer(text: text, status: status)))
+        }
+        return status
+    }
+
+    nonisolated static let steerUnsureLine = "This may not have reached the bot. It was sent as the turn ended."
+
     public func removeQueued(_ id: UUID) { queue.removeAll { $0.id == id } }
-    public func updateQueued(_ id: UUID, text: String) { if let i = queue.firstIndex(where: { $0.id == id }) { queue[i].text = text } }
+    /// An edited message's row loses a refused Steer's note (#811): the words it was about are gone.
+    public func updateQueued(_ id: UUID, text: String) {
+        if let i = queue.firstIndex(where: { $0.id == id }) { queue[i].text = text; queue[i].note = nil }
+    }
 
     /// Voice mode is on for this chat with this state line (nil: it ended); the platform's turn
     /// surface shows it.
@@ -1154,8 +2017,54 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// the session-scoped switch, then a line in the thread saying so (or what went wrong).
     public func switchModel(provider: String?, model: String) async {
         if isDraft { pendingModel = ModelPick(provider: provider, model: model); return }
-        do { try await setModel(provider: provider, model: model); systemLine("Model set to \(model)", symbol: "cpu") }
+        do {
+            try await setModel(provider: provider, model: model)
+            // The gateway asks first: the line waits for the person's answer and says what came of it.
+            if let asked = pendingModelConfirmation {
+                if await modelConfirmationAnswer(asked) { systemLine("Model set to \(asked.model)", symbol: "cpu") } else { noteModelKept() }
+                return
+            }
+            systemLine("Model set to \(model)", symbol: "cpu")
+        }
         catch { items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: "/model: \(error.localizedDescription)"))) }
+    }
+
+    /// A pick the gateway asked about wasn't used (cancelled, refused, or dropped): the thread says which model stays.
+    public func noteModelKept() {
+        systemLine("Model unchanged: \(modelName)", symbol: "cpu")
+    }
+
+    /// Local refusal line for a slash command that the gateway marks off-limits on this surface
+    /// (`desktop` or `desktop_subcommands`), or nil when the command may run in the app.
+    nonisolated public static func localRefusalReason(name: String, arg: String?, meta: CommandsCatalog.Meta?) -> String? {
+        guard let meta else { return nil }
+        if let why = meta.desktop, why != "hidden" {
+            let reason: String
+            switch why {
+            case "terminal": reason = "it needs the terminal"
+            case "settings": reason = "use Settings instead"
+            case "composer-voice": reason = "use the mic button instead"
+            case "messaging": reason = "it belongs to the messaging setup"
+            default: reason = "it is not available in the app"
+            }
+            return "/\(name): \(reason)."
+        }
+        if let allowed = meta.desktopSubcommands {
+            let sub = arg?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
+            let allowedSet = Set(allowed.map { $0.lowercased() })
+            if let sub, allowedSet.contains(sub) { return nil }
+            let label = sub.map { "/\(name) \($0)" } ?? "/\(name)"
+            return "\(label): it needs the terminal."
+        }
+        return nil
+    }
+
+    /// Whether a `slash.exec` RPC error asks the client to retry through `command.dispatch`.
+    nonisolated public static func shouldFallbackToCommandDispatch(_ error: RPCError) -> Bool {
+        guard error.code == 4018 else { return false }
+        return error.message.hasPrefix("skill command: use command.dispatch")
+            || error.message.contains("use command.dispatch for /backup snapshot restore")
+            || error.message.contains("use command.dispatch for /snapshot restore")
     }
 
     /// Slash commands, the way the terminal and the desktop run them: a few are the app's own
@@ -1202,17 +2111,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             return nil
         default: break
         }
-        // Commands the gateway marks as terminal-only (or Settings-only) are said so, not run.
-        if let meta = catalogCache?.commands?["/" + name], let why = meta.desktop, why != "hidden" {
-            let reason: String
-            switch why {
-            case "terminal": reason = "it needs the terminal"
-            case "settings": reason = "use Settings instead"
-            case "composer-voice": reason = "use the mic button instead"
-            case "messaging": reason = "it belongs to the messaging setup"
-            default: reason = "it is not available in the app"
-            }
-            systemLine("/\(name): \(reason).", symbol: "info.circle")
+        // Commands the gateway marks as terminal-only (or Settings-only, or outside desktop_subcommands) are said so, not run.
+        let meta = catalogCache?.commands?["/" + name] ?? catalogCache?.commands?[name]
+        if let refusal = Self.localRefusalReason(name: name, arg: arg, meta: meta) {
+            systemLine(refusal, symbol: "info.circle")
             return nil
         }
         do {
@@ -1224,7 +2126,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             if let w = r["warning"]?.stringValue, !w.isEmpty { out = out.isEmpty ? w : w + "\n\n" + out }
             systemLine(out.isEmpty ? "/\(name) done" : out)
             return nil
-        } catch let e as RPCError where e.code == 4018 && (e.message.hasPrefix("skill command: use command.dispatch") || e.message.contains("use command.dispatch for /snapshot restore")) {
+        } catch let e as RPCError where Self.shouldFallbackToCommandDispatch(e) {
             return await dispatchViaCommand(name: name, arg: arg, depth: depth)
         } catch let e as RPCError where e.code == RPCError.methodNotFound {
             return await dispatchViaCommand(name: name, arg: arg, depth: depth)
@@ -1274,12 +2176,128 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
 
     // MARK: Model / effort / fast / yolo (session-scoped)
 
+    /// A model pick the gateway asks the person to confirm before it applies.
+    public struct ModelConfirmation: Hashable, Sendable, Identifiable {
+        public var model: String
+        public var provider: String?
+        public var message: String
+        /// Which offer this is, so an answer reaches only the offer it was shown for.
+        public var id = UUID()
+    }
+
+    /// The pick waiting for the person's answer, if any.
+    public private(set) var pendingModelConfirmation: ModelConfirmation?
+    /// What the pending pick sends once confirmed: the pick and the gateway's one-use token for it.
+    private var pendingModelPick: (provider: String?, model: String, token: String)?
+
+    /// How the last offer ended: its id, and whether the person's yes took it.
+    @ObservationIgnored private var lastModelConfirmationAnswer: (id: UUID, used: Bool)?
+    /// The send of the last yes from the alert, true once applied: what waits on the answer goes on after it.
+    @ObservationIgnored private var confirmedModelPick: Task<Bool, Never>?
+    /// Whatever waits on the pending offer's answer (`modelConfirmationAnswer`).
+    @ObservationIgnored private var modelConfirmationWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    /// The person said yes to the pending pick: it's sent with the gateway's token.
+    public func confirmModel() async throws {
+        guard let p = pendingModelPick else { return }
+        confirmedModelPick = nil
+        endModelConfirmation(used: true)
+        try await pickByMutation(provider: p.provider, model: p.model, confirm: p.token)
+    }
+
+    /// The alert's yes, for the offer it showed: taken at once if that offer is still the one waiting, so the alert
+    /// closes, then sent, with a refusal said in the banner. False, and nothing sent, when the offer no longer waits
+    /// (cancelled, dropped by a reconnect, or replaced by another pick).
+    @discardableResult public func acceptModelConfirmation(_ shown: ModelConfirmation) -> Bool {
+        guard pendingModelConfirmation?.id == shown.id, let p = pendingModelPick else { return false }
+        confirmedModelPick = Task { [weak self] in
+            do { try await self?.pickByMutation(provider: p.provider, model: p.model, confirm: p.token); return true }
+            catch { self?.banner = error.localizedDescription; return false }
+        }
+        endModelConfirmation(used: true)
+        return true
+    }
+
+    /// The person said no: nothing is applied or sent.
+    public func cancelModelConfirmation() { endModelConfirmation(used: false) }
+
+    /// The pending offer stops waiting: the alert closes, and whatever waits on its answer goes on.
+    private func endModelConfirmation(used: Bool) {
+        if let c = pendingModelConfirmation { lastModelConfirmationAnswer = (c.id, used) }
+        pendingModelConfirmation = nil
+        pendingModelPick = nil
+        let waiting = modelConfirmationWaiters.values
+        modelConfirmationWaiters = [:]
+        for w in waiting { w.resume() }
+    }
+
+    /// Waits for the person's answer to `asked`, the offer a pick came back with, and for a yes to be sent. True when
+    /// the yes was applied; false when the offer was cancelled, dropped (another pick, a reconnect, the chat's close),
+    /// its yes was refused, or the waiting task was cancelled, which leaves the offer waiting.
+    public func modelConfirmationAnswer(_ asked: ModelConfirmation) async -> Bool {
+        while pendingModelConfirmation?.id == asked.id, !Task.isCancelled {
+            let key = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled { c.resume() } else { modelConfirmationWaiters[key] = c }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.modelConfirmationWaiters.removeValue(forKey: key)?.resume() }
+            }
+        }
+        guard !Task.isCancelled, let a = lastModelConfirmationAnswer, a.id == asked.id, a.used else { return false }
+        return await confirmedModelPick?.value ?? true
+    }
+
+    /// A pending pick belongs to this chat as it was: a reconnect drops it, since its token may no longer hold.
+    func noteReconnected() { cancelModelConfirmation() }
+
+    /// The gateway asks before this pick applies: shown to the person, and kept with its token until they answer.
+    func offerModelConfirmation(_ c: ModelConfirmation, provider: String?, model: String, token: String) {
+        // One still waiting is over: what waits on it goes on, unanswered.
+        if pendingModelConfirmation != nil { endModelConfirmation(used: false) }
+        pendingModelConfirmation = c
+        pendingModelPick = (provider, model, token)
+    }
+
+    /// A model pick on a gateway whose session authority takes it only as a mutation (`session.mutate` operation
+    /// `model`, with the generation fence). Its answers: a confirmation to ask for, a pick deferred to the next turn,
+    /// or applied (the model line then follows the gateway's session.info).
+    private func pickByMutation(provider: String?, model: String, confirm: String?) async throws {
+        var payload: [String: JSONValue] = ["model": .string(model)]
+        if let provider, !provider.isEmpty { payload["provider"] = .string(provider) }
+        if let confirm { payload["confirm"] = .string(confirm) }
+        let r = try await mutate("model", payload, needsGeneration: true)
+        switch r["status"]?.stringValue {
+        case "confirmation_required":
+            guard let token = r["confirm"]?.stringValue, !token.isEmpty else { return }
+            let target = r["target_model"]?.stringValue ?? model
+            let message = r["confirm_message"]?.stringValue ?? "The gateway asks you to confirm this model before it's used."
+            offerModelConfirmation(ModelConfirmation(model: target, provider: r["target_provider"]?.stringValue ?? provider, message: message),
+                                   provider: provider, model: model, token: token)
+        case "deferred":
+            banner = "Model change applies at the next turn."
+        default:
+            break
+        }
+        await loadUsage()
+    }
+
     public func setModel(provider: String?, model: String) async throws {
         if isDraft { pendingModel = ModelPick(provider: provider, model: model); return }
+        // Another pick replaces one still waiting for the person's answer.
+        cancelModelConfirmation()
         var value = model
         if let provider, !provider.isEmpty { value += " --provider \(provider)" }
         value += " --session"
-        let r = try await rpc("config.set", ["key": "model", "value": .string(value), "session_id": .string(runtimeID)])
+        let r: JSONValue
+        do {
+            r = try await rpc("config.set", ["key": "model", "value": .string(value), "session_id": .string(runtimeID)])
+        } catch let e as RPCError where e.reason == "use_session_mutation_model" {
+            // A gateway whose session authority takes a model pick only as a mutation.
+            try await pickByMutation(provider: provider, model: model, confirm: nil)
+            return
+        }
         if r["confirm_required"]?.boolValue == true {
             _ = try await rpc("config.set", ["key": "model", "value": .string(value), "session_id": .string(runtimeID), "confirm_expensive_model": true])
         }
@@ -1299,7 +2317,15 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     public func setYolo(_ on: Bool) async throws {
-        _ = try await rpc("config.set", ["key": "yolo", "value": .string(on ? "on" : "off"), "session_id": .string(runtimeID), "scope": "session"])
+        let value: JSONValue = .string(on ? "on" : "off")
+        do {
+            _ = try await rpc("config.set", ["key": "yolo", "value": value, "session_id": .string(runtimeID), "scope": "session"])
+        } catch let e as RPCError where runtime.sessionAuthority && e.reason == "invalid_params" {
+            // Hermes's session authority takes a scope here only as "global"; with none, the call reaches this session's
+            // own approval bypass. So the scope is left out only there, and never sent as "global": on the legacy wire a
+            // missing scope isn't known to be this session's.
+            _ = try await rpc("config.set", ["key": "yolo", "value": value, "session_id": .string(runtimeID)])
+        }
     }
 
     // MARK: Quick answers (voice)
@@ -1317,7 +2343,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     public func beginQuickAnswers() async {
         guard VoiceSettings.quickAnswers, !quickAnswersOn else { return }
         let before = ["reasoning": info?.reasoningEffort ?? "", "fast": (info?.fast ?? false) ? "on" : "off"]
-        if !storedID.isEmpty { UserDefaults.standard.set(before, forKey: Self.quickRestoreKey(storedID)) }
+        if !storedID.isEmpty, !runtime.isEphemeral { UserDefaults.standard.set(before, forKey: Self.quickRestoreKey(storedID)) }
         quickAnswersOn = true
         try? await setReasoning(Self.quickEffort)
         try? await setFast(true)
@@ -1345,8 +2371,19 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     public func rename(_ newTitle: String) async {
-        if let r = try? await rpc("session.title", ["session_id": .string(runtimeID), "title": .string(newTitle)]), let t = r["title"]?.stringValue { title = t }
-        Self.markRenamedByPerson(storedID)
+        if runtime.sessionAuthority {
+            // Hermes's session authority renames by session.mutate (#666); a refusal is said, without its code.
+            do {
+                let r = try await mutate("rename", ["title": .string(newTitle)])
+                if let t = r["title"]?.stringValue { title = t }
+            } catch {
+                items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: Self.renameFailedLine, symbol: "exclamationmark.circle")))
+                return
+            }
+        } else if let r = try? await rpc("session.title", ["session_id": .string(runtimeID), "title": .string(newTitle)]), let t = r["title"]?.stringValue {
+            title = t
+        }
+        if !runtime.isEphemeral { Self.markRenamedByPerson(storedID) }
         // The chat list draws the gateway's stored rows, read again on this notice: without it
         // the row kept the old name until the next open or close (seen at once on the Mac,
         // where the list sits beside the chat).
@@ -1382,6 +2419,53 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         }
     }
 
+    /// A card for one of the session authority's prompts (an event's payload, or an entry of a snapshot's `prompts`),
+    /// in the shape the cards read: an approval's `request_id` is its prompt id, so a notification or the watch that
+    /// names the request finds it. Nil for anything else (#665).
+    nonisolated static func promptCard(_ prompt: JSONValue, sessionID: String) -> PendingCard? {
+        guard let id = prompt["prompt_id"]?.stringValue, !id.isEmpty, let generation = prompt["execution_generation"]?.intValue else { return nil }
+        var params: [String: JSONValue] = ["session_id": .string(sessionID)]
+        let method: String
+        switch prompt["kind"]?.stringValue {
+        case "approval":
+            method = "approval"
+            params["request_id"] = .string(id)
+            for key in ["command", "description", "choices", "timeout_s"] { if let v = prompt[key], !v.isNull { params[key] = v } }
+        case "clarify":
+            method = "clarify"
+            for key in ["question", "choices", "multi_select", "timeout_s"] { if let v = prompt[key], !v.isNull { params[key] = v } }
+        default:
+            return nil
+        }
+        var card = PendingCard(id: id, method: method, params: .object(params))
+        card.promptID = id
+        card.generation = generation
+        return card
+    }
+
+    /// The newest execution the session authority has shown this chat. A prompt card from an earlier one can't be
+    /// answered any more (the gateway would say `stale_generation`), so it goes, as the gateway's own settle would
+    /// take it.
+    private func noteGeneration(_ generation: Int?) {
+        guard let generation, generation > (executionGeneration ?? Int.min) else { return }
+        executionGeneration = generation
+        for card in cards where card.viaPrompt && (card.generation ?? generation) < generation { noLongerWaiting(card) }
+    }
+
+    /// A prompt card whose turn is over: it goes, with a line saying so.
+    private func noLongerWaiting(_ card: PendingCard) {
+        noteRemovedHere(card)
+        cards.removeAll { $0.id == card.id }
+        cardShownAt[card.id] = nil
+        cardWent()
+        runtime.cardNotifier?.cardSettled(card, chat: self)
+        items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: Self.noLongerWaitingLine(card), symbol: "clock")))
+    }
+
+    nonisolated static func noLongerWaitingLine(_ card: PendingCard) -> String {
+        card.method == "approval" ? "This approval is no longer waiting" : "This question is no longer waiting"
+    }
+
     /// When each card appeared here.
     private var cardShownAt: [String: Date] = [:]
     /// When the gateway last said each card's question was waiting: when the question came, or
@@ -1400,6 +2484,100 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// last, put it back.
     private var listsAskedAt: [UUID: Date] = [:]
     private var lastApprovalCheck = Date.distantPast
+    /// The newest execution the session authority has shown this chat (a snapshot, a prompt): a prompt card from an
+    /// earlier one can no longer be answered (#665).
+    private(set) var executionGeneration: Int?
+    /// The session's revision as the session authority last showed it (a create, a resume, `session.info`, a mutate's
+    /// answer): what a `session.mutate` presents (#666).
+    private(set) var revision: Int?
+    /// This socket's subscription to the session, from the create or the last resume: what `session.detach` names (#666).
+    private(set) var subscriptionID: String?
+
+    private func noteRevision(_ r: Int?) {
+        guard let r, r > (revision ?? Int.min) else { return }
+        revision = r
+    }
+
+    /// What a create's or a resume's answer says of the session on the authority's wire: its execution, its revision,
+    /// and this socket's subscription (#666).
+    private func noteAttach(_ r: JSONValue) {
+        guard runtime.sessionAuthority else { return }
+        takeFences(revision: r["revision"]?.intValue, generation: r["execution_generation"]?.intValue)
+        if let s = r["subscription_id"]?.stringValue, !s.isEmpty { subscriptionID = s }
+    }
+
+    /// The gateway's present word on the session (an attach's answer, a refusal's data), which comes in socket order:
+    /// taken as it is, lower or not, since a gateway that restarted counts again from its own numbers. `session.info`
+    /// and a mutate's answer only move them on (`noteRevision`, `noteGeneration`) (#666).
+    private func takeFences(revision r: Int?, generation g: Int?) {
+        if let r { revision = r }
+        guard let g else { return }
+        if let old = executionGeneration, g < old {
+            // The executions this chat knew are gone: their prompt cards go quietly, and the snapshot's `prompts` bring
+            // back any still open.
+            forgetPromptCards()
+            executionGeneration = g
+        } else {
+            noteGeneration(g)
+        }
+    }
+
+    /// Every card of the session authority's prompts goes, with no line and nothing kept as answered here.
+    private func forgetPromptCards() {
+        let gone = cards.filter(\.viaPrompt)
+        guard !gone.isEmpty else { return }
+        cards.removeAll { $0.viaPrompt }
+        for card in gone {
+            cardShownAt[card.id] = nil
+            runtime.cardNotifier?.cardSettled(card, chat: self)
+        }
+        cardWent()
+    }
+
+    /// A `session.mutate` of this chat, with its fences; the answer's revision is kept (#666).
+    private func mutate(_ operation: String, _ payload: [String: JSONValue], needsGeneration: Bool = false,
+                        beforeRetry: (@MainActor () async throws -> Void)? = nil) async throws -> JSONValue {
+        let r = try await SessionMutation.send(
+            call: { [unowned self] method, params in try await self.rpc(method, params) },
+            sessionID: runtimeID, operation: operation, payload: payload, revision: revision, generation: executionGeneration,
+            needsGeneration: needsGeneration, beforeRetry: beforeRetry,
+            fences: { [unowned self] rev, gen in self.takeFences(revision: rev, generation: gen) })
+        noteRevision(r["revision"]?.intValue)
+        return r
+    }
+
+    /// Leaves the chat on the gateway (the chat list's close; `GatewayRuntime.closeChat`). On the session authority's
+    /// wire it detaches this socket's subscription, ending the chat as the old wire's close does ("tui_close", #666);
+    /// a late detach of an old subscription only answers `detached: false`. On the old wire, `session.close`, sent as
+    /// before. Nobody waits on its answer.
+    func close() async {
+        // A pick still waiting for the person's answer leaves with the chat, and so does a replay gap's re-attach.
+        cancelModelConfirmation()
+        stopGapReattach()
+        if runtime.sessionAuthority {
+            guard let subscriptionID else { return }
+            _ = try? await rpc("session.detach", ["session_id": .string(runtimeID), "subscription_id": .string(subscriptionID),
+                                                  "end_reason": "tui_close"])
+        } else {
+            // As closeChat sent it: straight to the socket, without waiting for a ready, so a late close can't land on
+            // the chat opened again meanwhile.
+            _ = try? await runtime.socket.call("session.close", params: GatewayRuntime.params(["session_id": .string(runtimeID)], owner: profile))
+        }
+    }
+
+    nonisolated static let renameFailedLine = "The chat couldn't be renamed."
+
+    /// The name of the one tool call still running in this turn, nil when none or several (#666). Only the turn's own
+    /// count, those after the person's last message: a row an earlier turn left running (an interrupt, a dropped
+    /// socket) isn't asking.
+    private func soleRunningTool() -> String? {
+        let start = items.lastIndex { if case .user = $0.kind { return true }; return false }.map { $0 + 1 } ?? 0
+        let running = items[start...].compactMap { item -> String? in
+            if case .tool(let a) = item.kind, a.status == .running { return a.name }
+            return nil
+        }
+        return running.count == 1 ? running[0] : nil
+    }
     /// A card this fresh is never taken for answered elsewhere.
     static let cardGrace: TimeInterval = 2
 
@@ -1520,6 +2698,10 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if card.method == "approval" {
             runtime.pushRegistrar?.noteAnswer(requestID: card.approval?.requestId ?? card.id, session: storedID, runtime: runtime)
         }
+        if card.viaPrompt, let promptID = card.promptID, let generation = card.generation {
+            await respondToPrompt(card, promptID: promptID, generation: generation, result: result)
+            return
+        }
         if card.viaApprovalRPC, let rid = card.approval?.requestId {
             var params: [String: JSONValue] = ["session_id": .string(runtimeID), "request_id": .string(rid)]
             params["choice"] = result["choice"] ?? "deny"
@@ -1531,6 +2713,49 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         if card.method == "approval" {
             items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Approval: \(result["choice"]?.stringValue ?? "?")", symbol: "checkmark.shield")))
         }
+    }
+
+    /// An answer to one of the session authority's prompts: the four keys it takes and no other (#665). A turn already
+    /// over leaves the card down with a line; one answered elsewhere says so; a socket not attached again yet (an
+    /// answer from a notification right after a reconnect) waits once for the chat's re-attach. Anything else puts the
+    /// card back, with why.
+    private func respondToPrompt(_ card: PendingCard, promptID: String, generation: Int, result: JSONValue) async {
+        let isApproval = card.method == "approval"
+        var params: [String: JSONValue] = ["session_id": .string(runtimeID), "execution_generation": .number(Double(generation)),
+                                           "prompt_id": .string(promptID)]
+        if isApproval { params["choice"] = result["choice"] ?? "deny" } else { params["answer"] = result["answer"] ?? "" }
+        for attempt in 0..<2 {
+            do {
+                let r = try await rpc(isApproval ? "approval.respond" : "clarify.respond", params)
+                if r["status"]?.stringValue == "already_resolved" {
+                    items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Answered on another device", symbol: "checkmark.shield")))
+                } else if isApproval {
+                    items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Approval: \(result["choice"]?.stringValue ?? "?")", symbol: "checkmark.shield")))
+                }
+                return
+            } catch let e as RPCError where e.message == "stale_generation" {
+                items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: Self.noLongerWaitingLine(card), symbol: "clock")))
+                return
+            } catch let e as RPCError where e.message == "permission_denied" && attempt == 0 {
+                let deadline = Date().addingTimeInterval(10)
+                while isResuming, Date() < deadline { try? await Task.sleep(for: .milliseconds(250)) }
+            } catch {
+                restoreCard(card)
+                items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: error.localizedDescription)))
+                return
+            }
+        }
+        restoreCard(card)
+    }
+
+    /// A prompt card whose answer didn't go: up again, asking for attention, with no second notification.
+    private func restoreCard(_ card: PendingCard) {
+        guard !cards.contains(where: { $0.id == card.id }) else { return }
+        removedHereAt[card.id] = nil
+        cards.append(card)
+        cardShownAt[card.id] = Date()
+        runtime.setAttention(storedID: storedID, needed: true)
+        activity.update(for: self, attention: true)
     }
 
     private func cancelCard(id: String, reason: String) {
@@ -1563,6 +2788,45 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     // MARK: Events
+
+    /// What a failed turn says, from its message.complete: the transcript's row, and the turn's end for the
+    /// notification. Nil for a turn that didn't fail.
+    /// - The gateway's `error` when it sends one, as the legacy wire does.
+    /// - Else, for status "error" with no text of its own (Hermes's session authority sends no error string and an
+    ///   empty text): the words for its `failure_reason` code, which it sends only for some turns, else for its
+    ///   `error_surface` code, which it always sends; else plain words. A code is never shown as it is.
+    /// - A failed turn that left its own words (a compute host's "Error: ...") says nothing more, as before.
+    nonisolated static func turnFailure(_ p: JSONValue) -> String? {
+        if let e = p["error"]?.stringValue, !e.isEmpty { return e }
+        guard p["status"]?.stringValue == "error",
+              (p["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        for code in [p["failure_reason"]?.stringValue, p["error_surface"]?["code"]?.stringValue] {
+            if let code, let words = turnFailureWords[code.trimmingCharacters(in: .whitespacesAndNewlines)] { return words }
+        }
+        return "The turn failed."
+    }
+
+    /// Words for the codes a failed turn carries: `failure_reason`'s, as Hermes sets them (session_busy,
+    /// gateway_connection, content_policy_blocked), and the provider failure codes in `error_surface.code` that Hermes's
+    /// own clients have words for (tui_gateway/user_messages.py). Any other code says only that the turn failed.
+    nonisolated static let turnFailureWords: [String: String] = [
+        "session_busy": "Your bot is busy with another turn. Try again in a moment.",
+        "gateway_connection": "Couldn't reach your gateway.",
+        "content_policy_blocked": "The model declined this request.",
+        "auth": "The model provider rejected the API key.",
+        "auth_permanent": "The model provider rejected the API key.",
+        "billing": "The model provider reports no credit left.",
+        "billing_unverified": "The model provider reports no credit left.",
+        "rate_limit": "The model provider is limiting requests. Try again in a moment.",
+        "upstream_rate_limit": "The model provider is limiting requests. Try again in a moment.",
+        "overloaded": "The model provider is overloaded. Try again in a moment.",
+        "server_error": "The model provider had an internal error. Try again in a moment.",
+        "timeout": "The model provider didn't answer in time.",
+        "context_overflow": "This chat is too long for the model.",
+        "payload_too_large": "This request is too large for the model.",
+        "model_not_found": "The model provider doesn't offer this model.",
+        "local_runtime_unavailable": "The local model server isn't running.",
+    ]
 
     public func handle(event ev: GatewayEvent) {
         // A snapshot is being made: this comes after it (see `apply(snapshot:)`).
@@ -1619,7 +2883,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             }
             turnStartedAt = nil
             let status = p["status"]?.stringValue
-            if let err = p["error"]?.stringValue, !err.isEmpty { appendError(err) }
+            if let err = Self.turnFailure(p) { appendError(err) }
             // The gateway's own "Operation interrupted." message is shown as a card that says as much.
             else if status == "interrupted", InterruptedTurn.parse(text ?? "") == nil { items.append(TranscriptItem(id: UUID().uuidString, kind: .system(text: "Interrupted", symbol: "stop.circle"))) }
             if let w = p["warning"]?.stringValue, !w.isEmpty { banner = w }
@@ -1631,13 +2895,32 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             statusLine = nil
             activityEndTask?.cancel(); activityEndTask = nil
             activity.end(for: self, phase: finalPhase)
-            runtime.cardNotifier?.turnFinished(chat: self, error: p["error"]?.stringValue)
+            runtime.cardNotifier?.turnFinished(chat: self, error: Self.turnFailure(p))
             saveTranscriptCache()
             drainQueue()
         case "session.usage":
             if let u = try? p["usage"]?.decode(Usage.self) { usage = u; activity.update(for: self, attention: !cards.isEmpty) }
         case "session.info":
-            if let i = try? p.decode(SessionLiveInfo.self) { info = i; if let t = i.title, !t.isEmpty { title = t }; if let r = i.running { isRunning = r } }
+            // Hermes's session authority's are mostly partial (a claim's: the running state, the generation, the
+            // revision), so they're merged; the old wire's are the whole projection, taken as they are (#666).
+            if let i = try? p.decode(SessionLiveInfo.self) {
+                info = runtime.sessionAuthority ? SessionLiveInfo.merging(info, i) : i
+                if let t = i.title, !t.isEmpty { title = t }; if let r = i.running { isRunning = r }
+            }
+            if runtime.sessionAuthority {
+                noteGeneration(p["execution_generation"]?.intValue); noteRevision(p["revision"]?.intValue)
+                showOthersPrompts(p["pending"]?.arrayValue ?? [])
+            }
+        case "session.updated":
+            // Hermes's session authority's receipt for an applied edit, sent to the chat's viewers: its fences, and a
+            // rename's title as the gateway stored it. Its other fields aren't read.
+            guard runtime.sessionAuthority else { break }
+            noteGeneration(p["execution_generation"]?.intValue)
+            noteRevision(p["revision"]?.intValue)
+            if let t = p["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { title = t }
+        case "session.replay_gap":
+            // This socket's subscription to the chat ended (its backlog overflowed); the socket itself is up.
+            noteReplayGap()
         case "session.title":
             if let t = p["title"]?.stringValue { title = t }
         case "status.update":
@@ -1679,6 +2962,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         case let t where t.hasPrefix("subagent."):
             updateSubagent(t, p)
         case "error":
+            streamFlush?.cancel(); streamFlush = nil
             appendError(p["message"]?.stringValue ?? "Unknown error")
             endPhase = "error"
             isRunning = false
@@ -1690,9 +2974,26 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
             if let t = p["text"]?.stringValue, !t.trimmingCharacters(in: .whitespaces).isEmpty { banner = t; bannerIsReconnect = false }
         case "notification.clear":
             banner = nil
+        case "approval.request", "clarify.request":
+            // Hermes's session authority asks by event, not by request (#665).
+            guard runtime.sessionAuthority, var card = Self.promptCard(p, sessionID: runtimeID) else { break }
+            noteGeneration(card.generation)
+            guard removedHereAt[card.id] == nil, (card.generation ?? 0) >= (executionGeneration ?? 0) else { break }
+            // The authority's approval names no tool. It's asked from inside a tool call whose start this chat has,
+            // so the one tool still running is the one asking; with none or several, the card has no tool line (#666).
+            if card.method == "approval", let tool = soleRunningTool(), case .object(var params) = card.params, params["tool_name"] == nil {
+                params["tool_name"] = .string(tool)
+                card.params = .object(params)
+            }
+            addCard(card)
+        case "approval.settled", "clarify.settled":
+            // Answered here, the card went already; answered elsewhere, timed out or its turn over, it goes now.
+            guard runtime.sessionAuthority, let id = p["prompt_id"]?.stringValue, let card = cards.first(where: { $0.id == id }) else { break }
+            settleElsewhere(card)
         case "request.cancel":
             cancelCard(id: p["id"]?.stringValue ?? "", reason: p["reason"]?.stringValue ?? "cancelled")
         case "session.reclaimed":
+            streamFlush?.cancel(); streamFlush = nil
             stale = true
             isRunning = false
             banner = "The gateway reclaimed this session (\(p["reason"]?.stringValue ?? "idle")). It will resume on your next message."
@@ -1737,7 +3038,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 activityEndTask?.cancel(); activityEndTask = nil
                 activity.end(for: self, phase: (p["status"]?.stringValue == "error" || p["error"]?.stringValue?.isEmpty == false) ? "error" : "done")
             }
-            runtime.cardNotifier?.turnFinished(chat: self, error: p["error"]?.stringValue)
+            runtime.cardNotifier?.turnFinished(chat: self, error: Self.turnFailure(p))
             drainQueue()
         case "error":
             if !isRunning {
@@ -1755,7 +3056,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         case "session.reclaimed":
             // Only when the snapshot is of the session that went: a resume after it is on a new one.
             if (p["session_id"]?.stringValue ?? ev.sessionID) == runtimeID { handle(event: ev) }
-        case "session.usage", "notification.show", "notification.clear":
+        case "session.usage", "notification.show", "notification.clear", "approval.settled", "clarify.settled":
             handle(event: ev)
         default:
             // The rest change only what the snapshot shows.
@@ -1794,7 +3095,33 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         items.append(TranscriptItem(id: UUID().uuidString, kind: .error(text: text)))
     }
 
+    /// Hermes's session authority lists a session's pending admissions to every viewer in `session.info`, each with its
+    /// public `text` and the `input_id` its sender named it by; the claim's `message.start` carries nothing of a person's
+    /// prompt. So a prompt another client sent shows here only from that list: once its entry reads `started`, as an
+    /// ordinary user row, one per admission, never this chat's own, in front of the reply its claim began. A prompt this
+    /// chat already shows for the turn (a snapshot's inflight one: the last user row, with no finished reply after it)
+    /// is taken as the admission's row. Queued entries wait for their claim, and a steering one (a queued admission in
+    /// transfer to the running turn, which reads `started` too) is never shown: it is a steer, not a turn's prompt.
+    private func showOthersPrompts(_ pending: [JSONValue]) {
+        for entry in pending {
+            guard entry["status"]?.stringValue == "started", entry["steering"]?.boolValue != true,
+                  let admission = entry["admission_id"]?.stringValue, !admission.isEmpty,
+                  shownAdmissions[admission] == nil, let text = entry["text"]?.stringValue, !text.isEmpty else { continue }
+            if let input = entry["input_id"]?.stringValue, sentInputIDs.contains(input) { continue }
+            if let last = items.lastIndex(where: { if case .user = $0.kind { return true }; return false }),
+               case .user(let shownText, _) = items[last].kind, shownText == text,
+               !items[(last + 1)...].contains(where: { if case .assistant(let t, _, let streaming) = $0.kind { return !streaming && !t.isEmpty }; return false }) {
+                shownAdmissions[admission] = items[last].id
+                continue
+            }
+            let row = TranscriptItem(id: "pending-user-\(admission)", kind: .user(text: text, attachments: []))
+            shownAdmissions[admission] = row.id
+            if let s = streamingItemID, let i = items.firstIndex(where: { $0.id == s }) { items.insert(row, at: i) } else { items.append(row) }
+        }
+    }
+
     private func beginStreaming() {
+        streamFlush?.cancel(); streamFlush = nil
         if streamingItemID == nil && !isRunning { sealedTurnText = "" }
         if turnStartedAt == nil {
             turnStartedAt = Date()
@@ -1861,6 +3188,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     }
 
     private func sealStreamingForTool() {
+        streamFlush?.cancel(); streamFlush = nil
         guard let id = streamingItemID, let idx = items.lastIndex(where: { $0.id == id }) else { return }
         sealedTurnText += assembler.text
         // A step that only thought keeps its row, the Reasoning card alone (`isThinkingOnly`):
@@ -1875,6 +3203,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
     /// Returns the index of the turn's final assistant bubble, if one is on screen.
     @discardableResult
     private func finishStreaming(finalText: String?, gatewayReasoning: String? = nil, previewed: Bool = false) -> Int? {
+        streamFlush?.cancel(); streamFlush = nil
         // The final reply already went out as an interim message (some runtimes send every
         // finished message that way) and nothing streamed since: the gateway says so with
         // `response_previewed`, and the bubble on screen is the reply. Appending it again showed

@@ -1,6 +1,12 @@
 import AuthenticationServices
 import Foundation
+import SwiftUI
 import Testing
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 @testable import Vory
 @testable import VoryCore
 
@@ -46,5 +52,37 @@ import Testing
             Issue.record("closing the browser should read as cancelled, got \(result)")
             return
         }
+    }
+
+    @MainActor @Test func signInBannerButtonMeetsMinimumHitHeight() throws {
+        let conn = try gateway(.oauth)
+        let button = Button("Sign In") {}
+            .buttonStyle(.borderedProminent)
+            .controlSize(GatewaySignInBanner.buttonControlSize)
+        #if os(macOS)
+        #expect(GatewaySignInBanner.buttonControlSize == .large)
+        let buttonHost = NSHostingView(rootView: button)
+        buttonHost.layoutSubtreeIfNeeded()
+        #expect(buttonHost.fittingSize.height >= 28)
+        let bannerHost = NSHostingView(rootView: GatewaySignInBanner(connection: conn).frame(width: 320).withAppModel())
+        bannerHost.layoutSubtreeIfNeeded()
+        #expect(bannerHost.fittingSize.height >= 44)
+        #elseif os(iOS)
+        #expect(GatewaySignInBanner.buttonControlSize == .regular)
+        let buttonHost = UIHostingController(rootView: button)
+        let buttonSize = buttonHost.sizeThatFits(in: CGSize(width: 320, height: 120))
+        #expect(buttonSize.height >= 28)
+        let regularHost = UIHostingController(rootView: GatewaySignInBanner(connection: conn).withAppModel())
+        let regularSize = regularHost.sizeThatFits(in: CGSize(width: 298, height: 400))
+        #expect(regularSize.height >= 44)
+        let accessibilityHost = UIHostingController(
+            rootView: GatewaySignInBanner(connection: conn)
+                .environment(\.dynamicTypeSize, .accessibility3)
+                .withAppModel()
+        )
+        let accessibilitySize = accessibilityHost.sizeThatFits(in: CGSize(width: 298, height: 600))
+        #expect(accessibilitySize.width <= 298)
+        #expect(accessibilitySize.height > regularSize.height)
+        #endif
     }
 }

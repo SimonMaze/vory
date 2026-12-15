@@ -18,19 +18,86 @@ struct ConversationView: View {
     @State private var composerText = ""
     /// A bubble chosen with Reply: quoted above the next message, like a reply in Messages.
     @State private var composerQuote = ""
+    /// A bubble's words waiting for "Replace your draft?" (Edit & resend or Copy to message over words already typed),
+    /// with the message's id for an edit (#556).
+    @State private var replacingDraft: DraftReplacement?
+    struct DraftReplacement { var text: String; var id: String? }
     @State private var dockHeight: CGFloat = 60
-    @State private var dockBottom: CGFloat = 0
     #if os(iOS)
-    /// The tab bar's height under the chat, when it is there and runs along the bottom.
-    private var barReserve: CGFloat { model.tabBarReserved && !model.tabBarVertical ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
-    /// The fold of a partly open Duo across the window (Step D): a dock the keyboard has pushed
-    /// onto it moves up above it, with Apple's margin, so the field is never under the fold.
+    /// The tab bar's height under the chat, when it is there at rest and runs along the bottom. At rest, not as it is now:
+    /// the bar steps aside for the keyboard, and a reserve that went with it moved the dock ahead of the keyboard (#777).
+    /// The dock rides the keyboard's inset up from this rest place instead (`ReplyBarRules.dockDistance`).
+    /// On the Duo, Apple's stock TabView handles its own bottom inset, so custom reserve is 0.
+    private var barReserve: CGFloat { !model.isDuo && !model.tabBarVertical && model.tabBarReservedAtRest ? VoryTabBar.reservedHeight(in: windowGeometry) : 0 }
+    /// Open Duo held upright (`669×951`): Apple's stock horizontal navigation bar carries Back, compact bot identity,
+    /// and More, and hides the stock bottom tab bar.
+    private var duoUpright: Bool { model.isDuo && !model.tabBarVertical }
+    /// The fold of a partly open Duo across the window (a laptop pose): the dock moves up above
+    /// it, with Apple's margin, when the keyboard has pushed it onto the fold, and while an open
+    /// list (+, "/", "@") would reach across it from under the fold (Duo stage 2;
+    /// `ReservedRegions.dockLift`).
     @Environment(\.reservedRegions) private var regions
-    private var foldLift: CGFloat {
-        guard let fold = regions.horizontalFold, dockBottom > dockTop, dockTop > 0,
-              fold.maxY + ReservedRegions.margin > dockTop, fold.minY < dockBottom else { return 0 }
-        return dockBottom - fold.minY + ReservedRegions.margin
+    /// The bottom of the dock's slot (window space), for the DEBUG readout. The lift is worked out from where the dock
+    /// stands unlifted (`foldLift(keyboard:)`), never from where the lift has put it: measured lifted, the dock was off the
+    /// fold, the lift went to 0 and it dropped back.
+    @State private var dockSlotBottom: CGFloat = 0
+    /// How far the composer's open list reaches above its bottom edge (`ComposerListReach`).
+    @State private var listReach: CGFloat = 0
+    /// The dock went up for an open list: it stays up until the list closes.
+    @State private var liftHeldForList = false
+    /// The header's bottom in the window: the stock horizontal bar on open Duo upright, the morph bar's chat row on
+    /// a non-Duo narrow iPhone, or this view's own header elsewhere; 0 until measured.
+    private var chatHeaderBottom: CGFloat {
+        if duoUpright {
+            return windowGeometry.safeArea.top
+        }
+        if MorphTopBar.active(model) {
+            let row = MorphState.shared.chatRowBottom
+            return row > 0 ? windowGeometry.safeArea.top + TopBarRoom.barPadding(paneSafeTop: windowGeometry.paneSafeTop) + row : 0
+        }
+        return headerBottom
     }
+    /// The lift off the fold for the dock where it stands unlifted with the keyboard `keyboard` points above the window's
+    /// bottom edge (`dockPlace`).
+    private func foldLift(keyboard: CGFloat) -> CGFloat {
+        let window = windowGeometry.bounds.height
+        guard window > 0, dockHeight > 0 else { return 0 }
+        let bottom = window - ReplyBarRules.dockDistance(keyboard: keyboard, rest: restDistance)
+        let dock = CGRect(x: 0, y: bottom - dockHeight, width: 1, height: dockHeight)
+        let listTop = listReach > 0 ? bottom - BottomDock.bottomPadding - listReach : nil
+        return regions.dockLift(dock: dock, listTop: listTop, held: liftHeldForList, restingBottom: restingDockBottom)
+    }
+    /// Where the dock's bottom edge stands with no keyboard, in the same space as `foldLift(keyboard:)`'s `bottom` (window
+    /// space): the window's safe bottom less the bar's reserve, less the 59 shift; the window's height less the rest
+    /// distance. Nil until the window is measured.
+    private var restingDockBottom: CGFloat? {
+        ReplyBarRules.restingDockBottom(windowHeight: windowGeometry.bounds.height, safeBottom: windowGeometry.safeArea.bottom,
+                                        barReserve: barReserve, noBarBelowWide: noBarBelowWide)
+    }
+    /// #731: a wide window (the chat beside the list, or opened from Home) with no tab bar under the chat. The bar rests
+    /// lower there (`ReplyBarRules.wideDrop`): nothing at the bottom to rest level with.
+    private var noBarBelowWide: Bool { wide && barReserve == 0 }
+    /// The dock's bottom edge above the window's bottom edge at rest (`ReplyBarRules.restDistance`): the safe area's
+    /// bottom, the bar's reserve at rest, and 59's shift below 57's place (negative on a phone with a home indicator).
+    private var restDistance: CGFloat {
+        ReplyBarRules.restDistance(safeBottom: windowGeometry.safeArea.bottom, barReserve: barReserve, noBarBelowWide: noBarBelowWide)
+    }
+    #if DEBUG
+    /// #731's measure: the dock's rest terms on a 1 pt element (`debug.dockrest`), with `-vory-dock-rest` only. #777: with
+    /// the keyboard's height above the window's edge as the dock reads it (`kb`) and the dock's distance from it (`distance`).
+    static let dockRestOn = ProcessInfo.processInfo.arguments.contains("-vory-dock-rest")
+    private func dockRestReadout(keyboard: CGFloat, lift: CGFloat) -> String {
+        let g = windowGeometry
+        func n(_ v: CGFloat) -> String { String(format: "%.1f", v) }
+        let shift = ReplyBarRules.dockShift(safeBottom: g.safeArea.bottom, keyboardUp: false, barBelow: barReserve > 0, noBarBelowWide: noBarBelowWide)
+        return "safeBottom \(n(g.safeArea.bottom));overhang \(n(ReplyBarRules.overhang));gap \(n(ReplyBarRules.gap))"
+            + ";barReserve \(n(barReserve));vertical \(model.tabBarVertical ? 1 : 0);wide \(wide ? 1 : 0);foldLift \(n(lift))"
+            + ";noBarBelowWide \(noBarBelowWide ? 1 : 0);dockShift \(n(shift))"
+            + ";restingGap \(n(ReplyBarRules.restingGap(safeBottom: g.safeArea.bottom, noBarBelowWide: noBarBelowWide)))"
+            + ";slotBottom \(n(dockSlotBottom));window \(n(g.bounds.height));keyboard \(n(g.keyboardOverlap))"
+            + ";kb \(n(keyboard));rest \(n(restDistance));distance \(n(ReplyBarRules.dockDistance(keyboard: keyboard, rest: restDistance)))"
+    }
+    #endif
     #endif
     /// The floating header's height on iOS; the Mac's header is the window toolbar, outside the thread.
     #if os(macOS)
@@ -42,6 +109,15 @@ struct ConversationView: View {
     /// The header's bottom edge in window space (0 until measured): the thread's top margin ends
     /// there, whatever safe area or camera strip the header stands in, and it moves with them.
     @State private var headerBottom: CGFloat = 0
+    #if os(iOS)
+    /// Where the chat's pane starts in the window: past the window's leading safe edge, the list stands beside the chat
+    /// (on the Duo's side), so the vertical side strip carries More alone (`VerticalChatBar.showsBack`).
+    @State private var paneMinX: CGFloat = 0
+    @State private var paneMeasured = false
+    #endif
+    /// This page's own id, for the chat on screen (`AppModel.chatAppeared`, `chatGone`): across a fold two pages can
+    /// show the same chat, and each speaks only for itself.
+    @State private var pageID = UUID()
     /// The window as it is now, for the keyboard the dock moves up by (see `WindowGeometry`).
     @Environment(\.windowGeometry) private var windowGeometry
     /// The Mac keeps the Chats page mounted behind the others (`macPageShown`, MainSplitView).
@@ -54,22 +130,37 @@ struct ConversationView: View {
     @State private var sentInitial = false
     @State private var voiceStarted = false
     @State private var confirming: ApprovalConfirm?
-    private var confirmTitle: String { confirming?.choice == "deny" ? "Deny this action?" : "Approve this action?" }
+    private var confirmTitle: String { confirming?.choice == "deny" ? "Deny this action?" : "Allow this action?" }
     /// Read where the bot's name shows, so a name saved on its card (#315) redraws the pill.
     @AppStorage(BotNames.storageKey) private var namesRaw = ""
     private func botLabel(_ chat: ChatSession) -> String { _ = namesRaw; return chat.runtime.profiles.first { $0.name == chat.profileName }?.label ?? chat.profileName }
     @Namespace private var glassNamespace
     @Environment(\.dismiss) private var dismiss
 
+    /// Resolves an already-open chat synchronously on frame 0 so returning to or opening a warm chat
+    /// never flashes a loading state or mutates toolbar items mid-push.
+    private var resolvedChat: ChatSession? {
+        chat ?? route.storedID.flatMap { model.runtime?.chatForStored($0) }
+    }
+
     var body: some View {
         let _ = Perf.tick("conversation-body")
         Group {
-            if let chat {
+            if let chat = resolvedChat {
                 framed(chat)
+                    #if os(iOS)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in
+                        guard wide else { return }
+                        if paneMinX != x { paneMinX = x }
+                        if !paneMeasured { paneMeasured = true }
+                    }
+                    #endif
                     .handsOff(chat)
+                    #if !os(iOS)
                     .navigationTitle(pageShown ? chat.title : model.selectedTab.title)
                     .toolbar(.hidden, for: .navigationBar)
-                    .sheet(isPresented: $showContext) { ContextBreakdownSheet(chat: chat).sheetFrame().withAppModel() }
+                    #endif
+                    .sheet(isPresented: $showContext) { ContextBreakdownSheet(chat: chat).sheetFrame().withAppModel().modelConfirmationCover() }
                     // "All Models…" from a model menu for this chat (#401); the bot card opens it itself while it is up.
                     .onChange(of: model.modelChooser?.id) { _, _ in
                         guard let r = model.modelChooser, r.chat === chat, !showProfile else { return }
@@ -82,7 +173,9 @@ struct ConversationView: View {
                     .alert(confirmTitle, isPresented: confirmShown) { confirmButtons(chat: chat) } message: { confirmMessage(chat: chat) }
                     .onChange(of: model.approvalConfirm, initial: true) { _, c in if let c, c.storedID == chat.storedID { confirming = c } }
                     .onAppear {
-                        model.visibleChatID = chat.storedID; model.visibleChat = chat; LocalNotifier.clearDelivered(for: chat.storedID)
+                        // On screen while one of its views is up: its re-attach gets the schedule and the line (#641).
+                        chat.cameOnScreen()
+                        model.chatAppeared(chat, page: pageID); LocalNotifier.clearDelivered(for: chat.storedID)
                         Perf.stamp("notifications: cleared for \(chat.storedID) (chat shown)")
                     }
                     // What arrived for this chat while it was away is read now: its notifications
@@ -97,15 +190,29 @@ struct ConversationView: View {
                     }
                     .onDisappear {
                         Perf.stamp("pop: conversation disappeared")
-                        if model.visibleChatID == chat.storedID { model.visibleChatID = nil }
-                        if model.visibleChat === chat { model.visibleChat = nil }
+                        chat.wentOffScreen()
+                        // Another page still shows this chat (across a fold): it stays on screen, with its edit and its bot.
+                        guard !model.chatGone(chat, page: pageID) else { return }
+                        // Leaving the chat ends an edit: its words stay as the chat's draft, to send as a new message.
+                        chat.cancelEdit()
                         // Leaving a chat: back to the default bot, when one is chosen.
                         model.runtime?.returnToDefaultProfile()
                     }
                     .sheet(isPresented: $showProfile) { ProfileInfoSheet(chat: chat, profileName: chat.profileName).sheetFrame().withAppModel() }
                     .onChange(of: showProfile) { _, _ in Smooth.animate("botCard") }
                     .onChange(of: chat.isRunning, initial: true) { _, running in if running { Smooth.begin("turn") } else { Smooth.end("turn") } }
-                    .sheet(isPresented: $renaming) { RenameChatSheet(chat: chat).sheetFrame(.compact).withAppModel() }
+                    .sheet(isPresented: $renaming) { RenameChatSheet(chat: chat).sheetFrame(.compact).withAppModel().modelConfirmationCover() }
+                    .alert("Replace your draft?", isPresented: Binding(get: { replacingDraft != nil }, set: { if !$0 { replacingDraft = nil } }),
+                           presenting: replacingDraft) { r in
+                        Button("Replace", role: .destructive) { takeIntoComposer(r.text, r.id) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { _ in
+                        Text("The words you've typed will be replaced with the message.")
+                    }
+                    // A model pick the gateway asks the person to confirm, from the composer's chip or "/model", the
+                    // More menu, or this chat's first pick: asked here while no sheet is over the chat
+                    // (`ModelConfirmationHosts`); a sheet that picks asks over itself.
+                    .modelConfirmationHost(chat, in: .page)
                     // A tapped "@bot" opens that bot's card; every other link goes its usual way.
                     .environment(\.openURL, OpenURLAction { url in
                         if let b = Mentions.bot(from: url) { mentionedBot = b; return .handled }
@@ -140,6 +247,67 @@ struct ConversationView: View {
                 ProgressView("Opening…")
             }
         }
+        #if os(iOS)
+        // Applied on the outer destination container so safe-area edges never flip mid-push while `open()` resolves.
+        .ignoresSafeArea(.container, edges: model.tabBarVertical ? .top : [])
+        // On the iPhone Duo in every pose (`model.isDuo`), declare the navigation bar and stock toolbar items
+        // on the outer destination view (outside `if let chat`) with matching `DuoStripItemID` identifiers and
+        // `.duoAxisVerticalPreferred(model.tabBarVertical)`.
+        // Tab bar visibility on single-column Duo poses (`!wide`) is driven by UIKit's stock `hidesBottomBarWhenPushed`
+        // (`DuoTabBarHider`) instead of SwiftUI's `.toolbar(.hidden, for: .tabBar)` so the tab bar hides with the push
+        // and returns interactively alongside the pop (including swipe back) with no post-pop delay or strip re-layout.
+        // On single-column Duo poses (`!wide`: closed Duo and open Duo upright), keep UIKit's own system
+        // back button (`BackButton`) rather than hiding it with a custom `.topBarLeading` item, so UIKit
+        // owns the edge swipe, content swipe (iOS 26+), and Back/More morph both ways natively.
+        // On wide Duo (`wide`, inside `ChatDetailStack` which hides the system back button beside the list),
+        // only provide a `.topBarLeading` Back item when the sidebar is hidden (`VerticalChatBar.showsBack`).
+        // Everywhere else (standard iPhones, iPad) the navigation bar stays hidden as before.
+        .navigationTitle(model.isDuo ? "" : (pageShown ? (resolvedChat?.title ?? route.title ?? "") : model.selectedTab.title))
+        .toolbar(model.isDuo ? .visible : .hidden, for: .navigationBar)
+        .toolbar {
+            if model.isDuo {
+                if wide, VerticalChatBar.showsBack(barsVertical: model.tabBarVertical, wide: wide, paneMeasured: paneMeasured, paneMinX: paneMinX, safeLeading: windowGeometry.safeArea.leading) {
+                    ToolbarItem(id: DuoStripItemID.leading, placement: .topBarLeading) {
+                        Button { dismiss() } label: { Label("Back", systemImage: "chevron.left") }
+                            .accessibilityLabel("Back")
+                            .accessibilityIdentifier("chat.back")
+                    }
+                    .duoAxisVerticalPreferred(model.tabBarVertical)
+                }
+                if duoUpright {
+                    ToolbarItem(placement: .principal) {
+                        if let activeChat = resolvedChat {
+                            DuoChatPrincipalHeader(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true })
+                        } else {
+                            Text(route.title ?? "Chat")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                ToolbarItem(id: DuoStripItemID.trailing, placement: .topBarTrailing) {
+                    DuoMoreToolbarButton(disabled: false) {
+                        if let activeChat = resolvedChat {
+                            ChatMenuItems(chat: activeChat, onProfile: { showProfile = true }, onRename: { renaming = true },
+                                          onContext: { showContext = true }, onNewChat: { Task { await newChat() } },
+                                          onClose: { model.runtime?.closeChat(activeChat); dismiss() })
+                        } else {
+                            Text("Opening chat…")
+                        }
+                    }
+                }
+                .duoAxisVerticalPreferred(model.tabBarVertical)
+            }
+        }
+        .background(DuoTabBarHider(active: model.isDuo && !wide))
+        #if DEBUG
+        .background {
+            if DuoMotionProbe.isOn {
+                DuoMotionProbe.DestinationObserver()
+            }
+        }
+        #endif
+        #endif
         // Like Messages: inside a conversation the composer owns the bottom edge.
         .hidesTabBar()
         // The navigation bar is hidden, which switches off UIKit's edge-swipe back; put it back.
@@ -155,7 +323,7 @@ struct ConversationView: View {
         #if os(macOS)
         thread(chat)
             // With no toolbar strip the thread runs up under the bot's pill and the window's edge
-            // at full strength, as on the phone (Matt, 2026-10-10: "remove the fades on the Mac
+            // at full strength, as on the phone (2026-10-10: "remove the fades on the Mac
             // too"); the 68 pt top fade mask that used to soften it is gone.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 dock(chat).frame(maxWidth: ChatStyle.readingColumn).frame(maxWidth: .infinity)
@@ -213,10 +381,12 @@ struct ConversationView: View {
         // header sits inside it, so the thread's top margin is the header plus that inset;
         // without it the first message starts under the pill.
         // Like Messages: header and dock float over the thread and the text scrolls under their glass.
-        // No band under the header or under the dock (Matt, on the phone, 2026-10-10: "I
-        // dont like the fade at the top or the bottom, you should see the messages from all
-        // the way behind the message bar and behind the name"): the thread runs under both
-        // and shows through their glass; only its rest margins keep the ends clear.
+        // No band under the dock, nor under the header on a phone or an iPad (on the phone,
+        // 2026-10-10: "I dont like the fade at the top or the bottom, you should see the messages
+        // from all the way behind the message bar and behind the name"): the thread runs under both
+        // and shows through their glass; only its rest margins keep the ends clear. On the Duo the
+        // header has Messages' band (2026-10-28, #542: the thread's text ran through the
+        // name, which has no glass there): `ChatBand`, here and in the morph bar.
         ZStack(alignment: .bottom) {
             // The thread keeps the window's full height whatever the keyboard does; its bottom
             // margin is measured from the dock (`dockTop`), with the keyboard's final height
@@ -224,18 +394,19 @@ struct ConversationView: View {
             thread(chat)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
             // The dock is a sibling, not an overlay of the thread: it sits in the keyboard's own
-            // safe area and rides the keyboard's animation (Matt, 2026-10-11: the bar "lags
+            // safe area and rides the keyboard's animation (2026-10-11: the bar "lags
             // behind the keyboard opening and closing", "the keyboard collapses completely
             // before the chat moves"): a hand-made spring took half a second against the
             // keyboard's quarter. On a wide layout it keeps to the reading column, as on the Mac.
             // Above the tab bar when the bar stands under the chat (a wide layout with the bar
             // along the bottom: the open Duo upright, the iPad): the pages do not pick up the
             // bar's inset on this iOS (see MainTabView), and the dock sat under the bar.
-            dock(chat).frame(maxWidth: wide ? ChatStyle.readingColumn : .infinity).padding(.bottom, barReserve + foldLift)
+            dockPlace(chat)
         }
-            // On a one-column layout the morph bar (MorphTopBar) draws the chat's controls; on a
-            // wide window this header does, over the detail column.
-            .overlay(alignment: .top) { if !MorphTopBar.active(model) { header(chat) } }
+            // On a non-Duo one-column layout MorphTopBar draws the chat's controls; on open Duo upright
+            // the stock horizontal navigation bar carries them; elsewhere (iPad, closed Duo, Duo side/book)
+            // this header draws over the thread.
+            .overlay(alignment: .top) { if !MorphTopBar.active(model) && !duoUpright { header(chat) } }
             // Voice mode runs out of sight under its pill, and in front on its own screen.
             .overlay(alignment: .top) {
                 if HandsFreeSession.shared.isActive(for: chat), HandsFreeSession.shared.minimized {
@@ -244,9 +415,14 @@ struct ConversationView: View {
             }
             .fullScreenCover(isPresented: Binding(get: { HandsFreeSession.shared.isActive(for: chat) && !HandsFreeSession.shared.minimized },
                                                    set: { if !$0, HandsFreeSession.shared.isActive(for: chat) { HandsFreeSession.shared.minimized = true } })) {
-                HandsFreeView(chat: chat).withAppModel()
+                HandsFreeView(chat: chat).withAppModel().modelConfirmationCover()
             }
         #endif
+    }
+
+    /// The header's Back: leaves the chat page.
+    private func backFromHeader(_ chat: ChatSession) {
+        dismiss()
     }
 
     private func open() async {
@@ -274,6 +450,15 @@ struct ConversationView: View {
                 chat = fresh
             }
             if let chat, composerText.isEmpty, let draft = ComposerDrafts.load(for: chat) { composerText = draft }
+            // The compose sheet's model, when the gateway asks before it applies: the chat shows with the question, and
+            // its voice mode and first message wait for the answer, so they run on the model the person chose (#27).
+            // After Cancel, or a question dropped, they go on the chat's model, and the thread says so. Left before an
+            // answer (this task is cancelled), nothing goes, and the next open asks again.
+            if let chat, route.initialModel != nil, !sentInitial, let asked = chat.pendingModelConfirmation {
+                let used = await chat.modelConfirmationAnswer(asked)
+                if Task.isCancelled { return }
+                if !used { chat.noteModelKept() }
+            }
             #if DEBUG
             // For a UI test: `-vory-test-stage <name>.pdf` stages a small PDF of that name in
             // the chat as it opens, where the system file picker cannot be driven.
@@ -293,9 +478,11 @@ struct ConversationView: View {
             if let chat, !sentInitial, let t = route.initialText, !t.isEmpty || !route.initialAttachments.isEmpty {
                 sentInitial = true
                 for a in route.initialAttachments {
-                    guard let u = a.localURL, let data = try? Data(contentsOf: u) else { continue }
-                    chat.stageAttachment(data: data, name: a.name, kind: a.kind)
-                    try? FileManager.default.removeItem(at: u)
+                    guard let u = a.localURL else { continue }
+                    if let data = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: u) }).value {
+                        await chat.stageAttachmentAsync(data: data, name: a.name, kind: a.kind)
+                        try? FileManager.default.removeItem(at: u)
+                    }
                 }
                 _ = await chat.send(t)
                 NotificationCenter.default.post(name: .hermesSessionsChanged, object: nil)
@@ -317,13 +504,20 @@ struct ConversationView: View {
     private func thread(_ chat: ChatSession) -> some View {
         #if os(macOS)
         // The dock is a bottom inset on the Mac: the thread needs no margins of its own.
-        let (dockTopArg, fallback, top, fade): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        let (dockTopArg, fallback, top, fade, hdrBottom): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0)
         #else
-        // Until the header has been measured, its default height plus the status bar's usual share.
-        let (dockTopArg, fallback, top, fade) = (dockTop, dockHeight + windowGeometry.keyboardOverlap, headerHeight + windowGeometry.safeArea.top, ChatStyle.bandFade)
+        // On open Duo upright the stock horizontal navigation bar insets the thread natively.
+        // Everywhere else, reserve space for the floating header until measured.
+        let (dockTopArg, fallback, top, fade, hdrBottom) = (
+            dockTop,
+            dockHeight + windowGeometry.keyboardOverlap,
+            duoUpright ? 0 : headerHeight + windowGeometry.safeArea.top,
+            duoUpright ? 0 : ChatStyle.bandFade,
+            duoUpright ? 0 : headerBottom
+        )
         #endif
         return TranscriptView(chat: chat, onEditMessage: editMessage, onOpenBot: { openBot($0, from: chat) }, onReply: reply,
-                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, headerBottom: headerBottom, bandFade: fade)
+                       dockTop: dockTopArg, fallbackInset: fallback, topInset: top, headerBottom: hdrBottom, bandFade: fade)
             #if os(iOS)
             // The thread's margins (header above, dock and keyboard below) add up to a minimum
             // height. On a small phone with the keyboard up, or any phone with a tall card in
@@ -341,30 +535,75 @@ struct ConversationView: View {
             }
     }
 
+    /// Whether the dock's measured height is kept: over 0, since a zero-height report (the dock not yet laid out) must not
+    /// empty the thread's fallback margin, and under the window's height, so a measure of the whole window isn't taken.
+    /// `window` is the window's height, 0 where it isn't measured (the Mac's views get none): any height over 0 there.
+    /// The bound was 400 pt, which the dock passes at the accessibility sizes; the half-open Duo's lift then read a stale
+    /// height (#669).
+    static func keepsDockHeight(_ height: CGFloat, window: CGFloat) -> Bool { height > 0 && (window <= 0 || height < window) }
+
+    #if os(iOS)
+    /// #777: the dock in a frame that keeps the keyboard's region and not the home indicator's, so it ends at the keyboard's
+    /// top with a keyboard and at the window's bottom edge without one. The keyboard's height above that edge is read from
+    /// the frame in the layout pass that has the keyboard's inset, and the dock stands `ReplyBarRules.dockDistance` above
+    /// the edge: its rest place, or the keyboard's top, whichever is higher. Nothing switches when the keyboard is
+    /// announced, so the dock moves only as the keyboard's inset does: with its animation, and frame by frame in a swipe
+    /// down. (59's shift and the bar's reserve switched ahead of that animation: the bar jumped before the keyboard moved,
+    /// and after a swipe down it held where the keyboard had left it, then dropped.)
+    private func dockPlace(_ chat: ChatSession) -> some View {
+        GeometryReader { g in
+            let keyboard = max(0, windowGeometry.bounds.height - g.frame(in: .global).maxY)
+            let lift = foldLift(keyboard: keyboard)
+            ZStack(alignment: .bottom) {
+                #if DEBUG
+                if Self.dockRestOn {
+                    Color.clear.frame(width: 1, height: 1).allowsHitTesting(false)
+                        .accessibilityElement().accessibilityIdentifier("debug.dockrest")
+                        .accessibilityLabel(dockRestReadout(keyboard: keyboard, lift: lift))
+                }
+                #endif
+                dock(chat).frame(maxWidth: wide ? ChatStyle.readingColumn : .infinity, alignment: .bottom)
+                    .padding(.bottom, max(0, restDistance - keyboard) + lift)
+                    .environment(\.chatHeaderBottom, chatHeaderBottom)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { dockSlotBottom = $0 }
+                    .onPreferenceChange(ComposerListReach.self) { listReach = $0 }
+                    .onChange(of: listReach > 0) { _, open in if !open { liftHeldForList = false } }
+                    .onChange(of: listReach > 0 && lift > 0) { _, lifted in if lifted { liftHeldForList = true } }
+            }
+            .frame(width: g.size.width, height: g.size.height, alignment: .bottom)
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+    }
+    #endif
+
     private func dock(_ chat: ChatSession) -> some View {
         BottomDock(chat: chat, text: $composerText, quote: $composerQuote, namespace: glassNamespace, readOnly: route.readOnly)
+            // Demo mode's chats put the keyboard away after a send (#490: swiping it away was hard); the app's own
+            // chats keep it up for the next message.
+            .environment(\.composerFocusesAfterSend, !chat.runtime.connection.isDemo)
             .disabled(chat.resumeError != nil && chat.items.isEmpty)
-            // A zero-height report (the dock not yet laid out) must not empty the thread's fallback margin.
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 > 0, $0 < 400 { dockHeight = $0 } }
-            // The dock's bottom edge on screen (above the keyboard), where the band below it starts.
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { dockBottom = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                if Self.keepsDockHeight($0, window: windowGeometry.bounds.height) { dockHeight = $0 }
+            }
             // The dock's top edge on screen, keyboard included: the thread measures its
             // own bottom edge the same way and keeps its last line above this. It follows
             // every frame of an interactive keyboard dismiss too: the thread's rows no longer
             // rebuild for it (TranscriptRow takes its open states as values), so the thread
-            // rides with the keyboard instead of holding and jumping (Matt, 2026-10-11).
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { dockTop = $0 }
-            // The dock's frame for the UI tests (its own container: an identifier on a plain
-            // view goes to every child, and the composer lost its name).
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("chat.dock")
+            // rides with the keyboard instead of holding and jumping (2026-10-11).
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+                dockTop = $0
+                #if DEBUG
+                // 59's frame read: the dock's top on every change, beside the thread's GEO lines (`-vory-geometry-log`).
+                if ThreadGeometryWatch.log { Perf.stamp("DOCK top \(Int($0.rounded()))") }
+                #endif
+            }
     }
     private func header(_ chat: ChatSession) -> some View {
         // The fold of a partly open Duo, where it crosses the thread: the pill keeps off it.
         FoldReader { fold in
-            // Back stays on a wide window too (Matt, 2026-10-10): it clears the column.
+            // Back stays on a wide window too (2026-10-10): it clears the column.
             ChatHeader(chat: chat, fold: fold, showBack: true,
-                       onBack: { dismiss() }, onProfile: { showProfile = true }, onRename: { renaming = true }, onContext: { showContext = true },
+                       onBack: { backFromHeader(chat) }, onProfile: { showProfile = true }, onRename: { renaming = true }, onContext: { showContext = true },
                        onNewChat: { Task { await newChat() } }, onClose: { model.runtime?.closeChat(chat); dismiss() })
                 // The header's own size and bottom edge (the reader around it is thread-sized):
                 // its height, and its bottom in window space for the thread's top margin.
@@ -394,7 +633,7 @@ struct ConversationView: View {
     }
     @ViewBuilder private func confirmButtons(chat: ChatSession) -> some View {
         let deny = confirming?.choice == "deny"
-        Button(deny ? "Deny" : "Approve once", role: deny ? .destructive : nil) {
+        Button(deny ? "Deny" : "Allow once", role: deny ? .destructive : nil) {
             if let c = confirming, let card = chat.approvalCard(named: [c.cardID]) {
                 Task { await chat.respond(card: card, result: ["choice": .string(c.choice)]) }
             }
@@ -410,7 +649,28 @@ struct ConversationView: View {
         }
     }
 
-    private func editMessage(_ text: String) { composerText = text }
+    /// A bubble's Edit & resend (`id`: the chat's last message of the person's own, edited in its place) or Copy to message
+    /// (nil: its words for a new message) puts its words in the composer, asking first when they'd replace a draft (#556).
+    private func editMessage(_ text: String, _ id: String?) {
+        let draft = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if draft.isEmpty || draft == text.trimmingCharacters(in: .whitespacesAndNewlines) { takeIntoComposer(text, id) }
+        else { replacingDraft = DraftReplacement(text: text, id: id) }
+    }
+    private func takeIntoComposer(_ text: String, _ id: String?) {
+        guard let chat = resolvedChat else { return }
+        if let id {
+            // Not while a reply runs: the gateway can't take a turn back then, so the banner says to stop it first.
+            guard chat.beginEdit(id) else {
+                chat.banner = chat.isRunning ? "A reply is running. Stop it, then edit your message." : "Only your last message can be edited and sent again."
+                return
+            }
+            // The edited message goes in its own place, not as a reply to another.
+            composerQuote = ""
+        } else {
+            chat.cancelEdit()
+        }
+        composerText = text
+    }
     private func reply(_ text: String) { withAnimation(.snappy) { composerQuote = text } }
     /// A "Messaged X" notice: X's chat opens read-only, or the banner says why it cannot.
     private func openBot(_ handle: String, from chat: ChatSession) {
@@ -466,6 +726,9 @@ struct BottomDock: View {
     var namespace: Namespace.ID
     /// Another bot's chat: a Read-only pill where the composer would be.
     var readOnly = false
+    /// Under the composer, to the dock's bottom edge.
+    static let bottomPadding: CGFloat = 8
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // The container is what lets the composer morph into a card; menus presented from
@@ -473,13 +736,26 @@ struct BottomDock: View {
         // what morphs, and the composer draws its own glass.
         GlassEffectContainer(spacing: 12) {
             VStack(spacing: 10) {
+                // A chat that lost its live attach (#641): a quiet line while it's tried again, a banner with Try again
+                // from a minute. Above the banner, so it's in the same place on the iPhone, the Duo, the iPad and the Mac.
+                if chat.reattachShow != .none {
+                    ReattachRow(chat: chat)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
                 if let banner = chat.banner {
                     HStack {
                         Text(banner).font(.footnote).lineLimit(3)
+                            .padding(.vertical, 12)
                         Spacer()
-                        Button { chat.banner = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain)
+                        // A 44 pt square to hit, the glyph its usual size: the audit's smallest target, as Cancel editing's.
+                        Button { chat.banner = nil } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .padding(12)
+                    // The words keep their padding; the button's square sets the banner's height where it's taller, its
+                    // glyph where it was.
+                    .padding(.leading, 12)
                     .glassEffect(.regular, in: .rect(cornerRadius: 16))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -504,11 +780,81 @@ struct BottomDock: View {
                     ComposerView(chat: chat, text: $text, quote: $quote, namespace: namespace)
                 }
             }
+            // The dock's frame for the UI tests and the accessibility hit test (its own container: an identifier on a
+            // plain view goes to every child, and the composer lost its name). Without the shape the container's frame
+            // was its top glass element's alone, wherever the modifier sat: the banner, else the queued strip, else the
+            // composer from 10 pt above where it's drawn. With a banner up the composer's controls lay outside the
+            // dock, where the hit test missed Send and the box (#564). The accessibility kind of content shape gives it
+            // the stack's whole rect.
+            .accessibilityElement(children: .contain)
+            .contentShape(.accessibility, Rectangle())
+            .accessibilityIdentifier("chat.dock")
             .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .padding(.bottom, Self.bottomPadding)
         }
         .animation(.snappy, value: chat.firstCard?.id)
         .animation(.snappy, value: chat.banner)
+        // With Reduce Motion the row only fades: no spring, nothing that moves (#641).
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: chat.reattachShow)
+        // VoiceOver hears the banner once when it comes, and once that the chat is back if it had come; the quiet line
+        // is read in order, never announced, so a flaky network doesn't chatter (#641).
+        .onChange(of: chat.reattachShow) { was, now in
+            if now == .failed, was != .failed { Self.announce(ChatSession.reattachFailedLine) }
+            if now == .none, was == .failed { Self.announce(ChatSession.reattachBackLine) }
+        }
+    }
+
+    private static func announce(_ words: String) {
+        var spoken = AttributedString(words)
+        spoken.accessibilitySpeechAnnouncementPriority = .low
+        AccessibilityNotification.Announcement(spoken).post()
+    }
+}
+
+/// #641: a chat whose live attach was lost, tried again on its own. A quiet line while it's tried; from a minute, a
+/// banner with Try again. No close button: it's a true state, and it goes when a try works.
+struct ReattachRow: View {
+    @Bindable var chat: ChatSession
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        ZStack {
+            if chat.reattachShow == .failed {
+                banner.transition(.opacity)
+            } else {
+                // Static: no spinner, no moving dots. On a small glass capsule, as everything else in the dock is: the
+                // thread scrolls under the dock, and bare words would sit on its text.
+                Text("Reconnecting…").font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .glassEffect(.regular, in: .capsule)
+                    .frame(maxWidth: .infinity)
+                    .transition(.opacity)
+            }
+        }
+        // The quiet line becomes the banner by a cross-fade, never a move.
+        .animation(.easeInOut(duration: 0.2), value: chat.reattachShow)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.reattach")
+    }
+
+    /// The words and Try again side by side; at the accessibility sizes the button goes under the words.
+    private var banner: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                                                  : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            Text(ChatSession.reattachFailedLine).font(.footnote).lineLimit(3)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { chat.tryAgain() } label: {
+                Text("Try again").font(.footnote.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Tries to connect this chat now")
+            .accessibilityIdentifier("chat.reattach.tryAgain")
+        }
+        .padding(.leading, 12).padding(.trailing, 8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
     }
 }
 
@@ -519,13 +865,54 @@ struct QueueStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Queued (\(chat.queue.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            // In the primary color: the secondary one on the strip's glass fell short of contrast. Its size and weight set
+            // it apart from the words (#811).
+            Text("Queued (\(chat.queue.count))").font(.caption.weight(.semibold)).foregroundStyle(.primary)
             ForEach(chat.queue) { q in
-                HStack {
-                    Text(q.text).font(.subheadline).lineLimit(2)
+                HStack(spacing: 0) {
+                    // A Steer the running reply didn't take says so under the words (#811), read with them as one. A row
+                    // with no note reads as it always has. The note is in the primary color and semibold, as the heading
+                    // is: the secondary color, and then the regular weight in dark, fell short of contrast on the strip's
+                    // glass.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(q.text).font(.subheadline).lineLimit(2)
+                        if let note = q.note { Text(note).font(.caption.weight(.semibold)).foregroundStyle(.primary) }
+                    }
+                    .accessibilityElement(children: q.note == nil ? .contain : .combine)
                     Spacer()
-                    Button { editing = q; draft = q.text } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
-                    Button(role: .destructive) { chat.removeQueued(q.id) } label: { Image(systemName: "trash") }.buttonStyle(.plain)
+                    // Into the running turn now (#546), as the composer's Steer now: only while a turn runs. In the system's
+                    // bordered style, as a capsule (#811): the word on a tinted capsule of the page's own background fell
+                    // short of contrast in dark. Its tint is the primary color: the bordered style draws its word and fill in
+                    // the tint, over any color the label sets, and the accent's blue on its own fill fell short of contrast.
+                    // In the large control size, the capsule itself is the tap target,
+                    // at least 44 points each way: a frame outside the button would size its layout, not where it takes a tap.
+                    if chat.isRunning {
+                        Button {
+                            // The focused Steer goes with its row while the Steer is out: VoiceOver is told what happened,
+                            // a refusal or a failure, once the strip is back, if it still holds then (#811).
+                            Task {
+                                guard let words = await chat.steerQueued(q.id) else { return }
+                                Self.announce(words) { [chat = self.chat, id = q.id] in chat.steerWordsStillShown(words, for: id) }
+                            }
+                        } label: {
+                            // One line at every size: squeezed at the largest it broke into "Stee" and "r".
+                            Text("Steer").font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.large)
+                        .tint(.primary)
+                        .accessibilityHint("Sends it into the reply now")
+                        .accessibilityIdentifier("queue.steer")
+                    }
+                    Button { editing = q; draft = q.text } label: {
+                        Image(systemName: "pencil").frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Edit").accessibilityIdentifier("queue.edit")
+                    Button(role: .destructive) { chat.removeQueued(q.id) } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Delete").accessibilityIdentifier("queue.delete")
                 }
             }
         }
@@ -535,6 +922,22 @@ struct QueueStrip: View {
             TextField("Message", text: $draft)
             Button("Save") { if let e = editing { chat.updateQueued(e.id, text: draft) }; editing = nil }
             Button("Cancel", role: .cancel) { editing = nil }
+        }
+    }
+
+    /// Said to VoiceOver as the dock says its own lines (`BottomDock.announce`), but at high priority, and a moment after
+    /// the strip has come back, so the layout's own change doesn't cut it off. Only if `stillShown` holds then: a reply's
+    /// end in that moment may have cleared the note and sent the message.
+    private static func announce(_ words: String, if stillShown: @escaping @MainActor () -> Bool) {
+        let spoken: AttributedString = {
+            var s = AttributedString(words)
+            s.accessibilitySpeechAnnouncementPriority = .high
+            return s
+        }()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard stillShown() else { return }
+            AccessibilityNotification.Announcement(spoken).post()
         }
     }
 }
@@ -547,6 +950,8 @@ struct ChatHeader: View {
     /// pill moves to the side of it with more room (nothing interactive sits on the fold).
     var fold: CGRect? = nil
     var showBack = true
+    /// False: the chat shown, not worked with (onboarding's tour, #388): no … menu and no long press on the pill.
+    var showsActions = true
     var onBack: () -> Void
     var onProfile: () -> Void
     var onRename: () -> Void
@@ -560,6 +965,8 @@ struct ChatHeader: View {
     /// the screen's order: it comes last now (see `ConversationView.header`), and the first
     /// element would otherwise be the oldest message laid out.
     @AccessibilityFocusState private var backFocused: Bool
+    /// On the Duo's side with the list beside the chat there is no Back: VoiceOver starts on Chat info instead.
+    @AccessibilityFocusState private var infoFocused: Bool
     @AppStorage(ChatStyle.headerShowsTitle) private var headerShowsTitle = false
     /// The pill's frame and the header's width, for keeping the pill off the fold.
     @State private var pillFrame: CGRect = .zero
@@ -571,8 +978,119 @@ struct ChatHeader: View {
     @AppStorage(BotAvatarStore.storageKey) private var avatarsRaw = ""
     private var headline: String { headerShowsTitle ? chat.title : botLabel }
     private var idleLine: String { headerShowsTitle ? chat.subtitle : (chat.title.count > 30 ? String(chat.title.prefix(29)) + "…" : chat.title) }
+    /// The pill's second line: while it works, the goal the on-device model wrote, else the step it is on.
+    private var statusLine: String {
+        let goal = chat.isRunning ? ChatGoals.shared.goal(for: chat.storedID) : nil
+        return chat.isRunning ? (goal ?? chat.statusLine ?? "Thinking…") : (chat.showsSyncing ? "Syncing…" : idleLine)
+    }
+
+    #if os(iOS)
+    @Environment(AppModel.self) private var model
+    @Environment(\.wideLayout) private var wide
+    @Environment(\.windowGeometry) private var windowGeometry
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The header's frame in the window, on the Duo's side: the band is placed in window points from it.
+    @State private var sideFrame: CGRect = .zero
+    /// The chat list stands beside the chat (2026-10-28, #542: no Back then): the pane starts past the window's
+    /// leading safe edge, the split's list column at its side. With that column hidden the pane runs from the edge.
+    private var listBeside: Bool { wide && sideFrame.minX > windowGeometry.safeArea.leading + 1 }
+    /// Closed Duo and open Duo on its side or as a book: UIKit's vertical side strip carries stock Back and More,
+    /// while `messagesSide` draws only the bot face, name/status and `ChatBand` at top-left.
+    private var duoSide: Bool { model.tabBarVertical && VoryTabBar.statusStrip(windowGeometry.safeArea) != nil }
+    #else
+    private var duoSide: Bool { false }
+    #endif
 
     var body: some View {
+        #if os(iOS)
+        if duoSide { messagesSide } else { pillHeader }
+        #else
+        pillHeader
+        #endif
+    }
+
+    #if os(iOS)
+    /// The Duo on its side, like Messages there (2026-10-28, #542): the face (no glass behind it) and the name at the
+    /// chat pane's top left, centred on the status's middle (y 48), as one Chat info button; Messages' band behind the
+    /// row (`ChatBand`). Back (when the list is hidden) and More are real stock bar items in UIKit's vertical side strip
+    /// (`ConversationView`), leaving status, Live Activities, keyboard placement and VoiceOver order to the system.
+    private var messagesSide: some View {
+        HStack(spacing: 0) {
+            sideChatInfo
+            Spacer(minLength: 0)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.leading, 16)
+        .padding(.top, TopBarRoom.bandRowTop)
+        // The band's reach under the row is the header's too, so the thread starts under the band, as in Messages.
+        .padding(.bottom, ChatBand.reach)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { sideFrame = $0 }
+        .background(alignment: .topLeading) {
+            // From the window's top, out to its trailing edge and a quarter of the face under the row (the header's own
+            // bottom, less the band's soft foot); not down the strip, where the stock bar items stand on their own glass.
+            if sideFrame.width > 0 {
+                ChatBand(width: sideFrame.width, bottom: sideFrame.maxY - ChatBand.foot)
+                    .offset(y: -sideFrame.minY)
+            }
+        }
+        // One surface, as the pill's header is: a tap on its empty part stays on it and never reaches the thread under the
+        // band. Behind the controls and out of VoiceOver's tree.
+        .background { Color.clear.contentShape(.rect).onTapGesture {}.accessibilityHidden(true) }
+        // Beside the list (no Back), start VoiceOver on Chat info.
+        // Not in the tour (no Back there at all): it keeps VoiceOver on its own card.
+        .task(id: sideFrame.width > 0) {
+            guard sideFrame.width > 0 else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            if showBack && listBeside {
+                infoFocused = true
+            }
+        }
+    }
+
+    /// The face and the name beside it, one Chat info button, as the pill is: a tap opens Bot info and
+    /// the face reacts; a long press offers Rename chat and Bot info (the Large Content Viewer instead at the accessibility
+    /// sizes), and VoiceOver has both as actions. In the tour (no actions) only the tap.
+    private var sideChatInfo: some View {
+        let open = {
+            BotAmbient.shared.tap(profile: chat.profileName, session: chat.storedID)
+            BotAmbient.shared.markArrival(profile: chat.profileName)
+            onProfile()
+        }
+        return Button(action: open) {
+            // No glass behind the face: the bot alone, as a contact's photo in Messages (2026-10-28).
+            HStack(spacing: ChatNameLines.faceGap) {
+                BotAvatar(profile: chat.profileName, size: 44, active: chat.isRunning,
+                          mood: BotFaceView.Mood(session: chat.storedID, state: chat.botState))
+                    .allowsHitTesting(false)
+                    #if DEBUG
+                    .modifier(MorphFramesProbe.RecordFace(shown: true))
+                    #endif
+                ChatNameLines(name: headline, line: statusLine)
+                    #if DEBUG
+                    .modifier(MorphFramesProbe.Mark(key: "name"))
+                    #endif
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        // The long press: Rename chat and Bot info; at the accessibility sizes the Large Content Viewer, which takes the
+        // long press there. One view either way: a branch around it gave VoiceOver an element the whole header's size once
+        // its focus came to Chat info (the gate's frames, #542).
+        .modifier(PillMenu(on: showsActions && !typeSize.isAccessibilitySize, onRename: onRename, onProfile: onProfile))
+        .accessibilityShowsLargeContentViewer { Label(chat.title, systemImage: "person.text.rectangle") }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
+        .accessibilityAddTraits([.isButton, .isHeader])
+        .accessibilityAction { open() }
+        .modifier(ChatInfoActions(on: showsActions, onRename: onRename, onProfile: onProfile))
+        .accessibilitySortPriority(2)
+        .accessibilityIdentifier("chat.titlePill")
+        .accessibilityFocused($infoFocused)
+    }
+    #endif
+
+    /// Everywhere else: the pill with the bot seated on it, between Back and More.
+    private var pillHeader: some View {
         // No glass container here: a container draws its glass on a layer above the rest, and
         // the pill covered the bot sitting on it.
         HStack(alignment: .top, spacing: 12) {
@@ -647,24 +1165,25 @@ struct ChatHeader: View {
             .layoutPriority(1)
             .onAppear { withAnimation(.easeOut(duration: 0.25).delay(0.05)) { popped = true } }
             // A long press on the pill offers the rename; a tap opens the card as before.
-            .contextMenu {
-                Button(action: onRename) { Label("Rename chat", systemImage: "pencil") }
-                Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
-            }
+            .modifier(PillMenu(on: showsActions, onRename: onRename, onProfile: onProfile))
             .accessibilityLabel("Chat info: \(chat.title), \(chat.subtitle)")
             // The chat's title, as a navigation bar's is: the rotor's Headings reach the header
             // from anywhere in the thread.
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("chat.titlePill")
             Spacer(minLength: 0)
-            Menu {
-                ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
-            } label: {
-                Image(systemName: "ellipsis").font(.title3.weight(.semibold))
-                    .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
+            if showsActions {
+                Menu {
+                    ChatMenuItems(chat: chat, onProfile: onProfile, onRename: onRename, onContext: onContext, onNewChat: onNewChat, onClose: onClose)
+                } label: {
+                    Image(systemName: "ellipsis").font(.title3.weight(.semibold))
+                        .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
+                }
+                .menuStyle(.button).buttonStyle(.plain)
+                .accessibilityIdentifier("chat.more")
+            } else {
+                Color.clear.frame(width: 44, height: 44)
             }
-            .menuStyle(.button).buttonStyle(.plain)
-            .accessibilityIdentifier("chat.more")
         }
         .padding(.horizontal, 16)
         .coordinateSpace(.named("chatHeader"))
@@ -682,6 +1201,108 @@ struct ChatHeader: View {
         }
     }
 }
+
+/// The header pill's long-press menu, where the header has its actions (`ChatHeader.showsActions`).
+private struct PillMenu: ViewModifier {
+    var on: Bool
+    var onRename: () -> Void
+    var onProfile: () -> Void
+
+    func body(content: Content) -> some View {
+        if on {
+            content.contextMenu {
+                Button(action: onRename) { Label("Rename chat", systemImage: "pencil") }
+                Button(action: onProfile) { Label("Bot info", systemImage: "person.text.rectangle") }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// The name beside a chat's face on the Duo, like a contact's in Messages' bar (#542): the bot's name with a small
+/// chevron, and under it the chat's title (or its step while it works), plain text, left-aligned, no glass. At XXXL and
+/// up the name alone, so the row keeps inside its band. The line takes the longest cut that fits whole: a line cut by its
+/// frame is clipped text to VoiceOver's audit. In the morph bar and in the header on the Duo's side.
+struct ChatNameLines: View {
+    /// Between the face and the name: a quarter of the face's 44 pt, as in Messages' bar (2026-10-28).
+    static let faceGap: CGFloat = 11
+    var name: String
+    var line: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let cut = { (n: Int) in line.count > n ? String(line.prefix(n - 1)) + "…" : line }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 3) {
+                Text(name.count > 26 ? String(name.prefix(25)) + "…" : name).font(.headline).lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+            }
+            if typeSize < .xxxLarge {
+                ViewThatFits(in: .horizontal) {
+                    Text(cut(42)).fixedSize(); Text(cut(34)).fixedSize(); Text(cut(28)).fixedSize()
+                    Text(cut(22)).fixedSize(); Text(cut(16))
+                }
+                .font(.footnote).lineLimit(1).foregroundStyle(.secondary)
+            }
+        }
+        .frame(minHeight: 44, alignment: .leading)
+    }
+}
+
+#if os(iOS)
+/// A chat's band on the Duo, like Messages' (2026-10-28, #542): the system bars' own material behind the chat's
+/// controls, from the window's top down to `bottom` and from where it's drawn out to `width`, so the thread never runs
+/// through the name or the controls: opaque to its bottom, then a short soft foot. Never down the status column: Back
+/// and More stand there on their own glass, as UIKit's own items do (#549: a part down the column hung below More as a
+/// block). In points from its own top-left, laid at the window's top; no taps, and VoiceOver doesn't read it.
+struct ChatBand: View {
+    /// How far the band reaches under the face's row: a quarter of the face's 44 pt, as Messages' does (2026-10-28).
+    static let below: CGFloat = 11
+    /// Its soft edge past that: short, so the band reads as reaching there, not as fading out from the row.
+    static let foot: CGFloat = 4
+    /// All the band takes under the row: the thread starts past it.
+    static var reach: CGFloat { below + foot }
+    var width: CGFloat
+    /// Its opaque part's bottom, from the window's top; the foot fades past it.
+    var bottom: CGFloat
+
+    var body: some View {
+        Rectangle().fill(.bar)
+            .frame(width: max(0, width), height: bottom + Self.foot)
+            .mask(Self.fade(to: bottom))
+            #if DEBUG
+            // Its opaque part, for the readout ("band" in debug.morphframes).
+            .background(alignment: .topLeading) {
+                Color.clear.frame(width: max(0, width), height: bottom).modifier(MorphFramesProbe.Mark(key: "band"))
+            }
+            #endif
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    /// Opaque down to `bottom`, then gone over the foot.
+    private static func fade(to bottom: CGFloat) -> LinearGradient {
+        let h = bottom + foot
+        return LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: max(0, bottom / max(1, h))),
+                                      .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+    }
+}
+
+/// Rename chat and Bot info as VoiceOver actions, where the header has its actions (`ChatHeader.showsActions`).
+private struct ChatInfoActions: ViewModifier {
+    var on: Bool
+    var onRename: () -> Void
+    var onProfile: () -> Void
+
+    func body(content: Content) -> some View {
+        if on {
+            content.accessibilityAction(named: "Rename chat", onRename).accessibilityAction(named: "Bot info", onProfile)
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 /// The … menu's items, shared by the iOS header's glass circle and the Mac toolbar's button.
 struct ChatMenuItems: View {
@@ -737,22 +1358,92 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ c: Controller, context: Context) { c.enable() }
 
+    private static var duoStockBackKey: UInt8 = 0
+
+    static func apply(to nav: UINavigationController) {
+        // On the Duo (stock TabView + stock visible navigation bar), UIKit owns its own system back button,
+        // interactivePopGestureRecognizer (edge swipe), and interactiveContentPopGestureRecognizer (iOS 26+
+        // content swipe) natively. Leaving edge.delegate and nav.view untouched preserves stock interactive
+        // pop and bar morphing. Ensure each stack item carries a stock back button label so VoiceOver and
+        // XCUITest announce "Chats" / "Back" instead of "" on the icon-only strip button.
+        // Non-Duo iPhones and iPad keep FullScreenPop unchanged.
+        if DuoState.shared.isDuo || nav.tabBarController != nil {
+            ensureStockBackLabel(on: nav)
+            return
+        }
+        FullScreenPop.install(on: nav)
+    }
+
+    /// Gives UIKit's stock Back button on Duo navigation stacks a non-empty spoken label without custom
+    /// drawing or replacing the system back button.
+    ///
+    /// On the closed Duo's vertical side strip, root pages use `.pageHeading` (`.toolbar(removing: .title)`)
+    /// and UIKit renders the stock back button as a 38x38 chevron-only circle whose own `accessibilityLabel`
+    /// is empty (`""`) in both `VoiceOverOracle` and XCUITest's `XCUIElementSnapshot`. Configuring each stack
+    /// controller's stock `navigationItem.backBarButtonItem` (with `title`, `accessibilityLabel`, and UIKit's
+    /// stock `"BackButton"` identifier) plus `backButtonTitle` and `.minimal` display mode keeps the stock
+    /// chevron-only rendering, bar morphing, and interactive swipe-back intact while exposing the spoken label.
+    static func ensureStockBackLabel(on nav: UINavigationController) {
+        let inTransition = nav.transitionCoordinator != nil
+        for vc in nav.viewControllers {
+            let item = vc.navigationItem
+            if let existing = item.backBarButtonItem,
+               objc_getAssociatedObject(existing, &duoStockBackKey) == nil {
+                continue
+            }
+            // Avoid mutating an already-configured stock back item or the incoming top controller's
+            // navigation item while a push/pop transition is in flight, which can force UIKit to
+            // rebuild navigation bar strip items mid-handover.
+            if inTransition, item.backBarButtonItem != nil || vc === nav.topViewController {
+                continue
+            }
+            let rawTitle = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = rawTitle.isEmpty ? "Back" : rawTitle
+            if item.backButtonTitle != label {
+                item.backButtonTitle = label
+            }
+            if item.backButtonDisplayMode != .minimal {
+                item.backButtonDisplayMode = .minimal
+            }
+            if let existing = item.backBarButtonItem {
+                if existing.title != label { existing.title = label }
+                if existing.accessibilityLabel != label { existing.accessibilityLabel = label }
+                if existing.accessibilityIdentifier != "BackButton" { existing.accessibilityIdentifier = "BackButton" }
+            } else {
+                let back = UIBarButtonItem(title: label, style: .plain, target: nil, action: nil)
+                back.accessibilityLabel = label
+                back.accessibilityIdentifier = "BackButton"
+                objc_setAssociatedObject(back, &duoStockBackKey, NSNumber(value: true), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                item.backBarButtonItem = back
+            }
+        }
+    }
+
     final class Controller: UIViewController {
         override func didMove(toParent parent: UIViewController?) { super.didMove(toParent: parent); enable() }
+        override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); enable() }
         override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); enable() }
         func enable() {
-            guard let nav = navigationController ?? parent?.navigationController else { return }
-            FullScreenPop.install(on: nav)
+            let nav = navigationController ?? parent?.navigationController
+            #if DEBUG
+            if parent != nil || nav != nil { PopProbe.recordEnablerNav(nav) }
+            #endif
+            guard let nav else { return }
+            InteractivePopEnabler.apply(to: nav)
         }
     }
 }
 
 /// Marks a pushed page whose own Cancel is the only way back (`.cancelIsTheWayBack()`): neither
 /// the edge swipe nor the full-screen pan pops it. A hidden child of the page's controller, read
-/// by FullScreenPop. A judgement call made while Matt was out: `-vory-form-swipe-on` lets the
-/// swipe pop these pages again.
+/// by FullScreenPop. `-vory-form-swipe-on` lets the
+/// swipe pop these pages again, in DEBUG only: Release never reads it.
 struct NoSwipeBackMarker: UIViewControllerRepresentable {
+    #if DEBUG
     static let off = ProcessInfo.processInfo.arguments.contains("-vory-form-swipe-on")
+    #else
+    static let off = false
+    #endif
     final class Controller: UIViewController {
         override func loadView() { let v = UIView(); v.isUserInteractionEnabled = false; v.isHidden = true; view = v }
     }
@@ -906,13 +1597,18 @@ final class FullScreenPop: NSObject, UIGestureRecognizerDelegate {
 @MainActor
 enum ComposerDrafts {
     private static func key(for chat: ChatSession) -> String { "composerDraft." + (chat.storedID ?? chat.runtimeID) }
+    /// The demo's drafts (#392), in memory for its run only.
+    private static var demo: [String: String] = [:]
+    static func forgetDemo() { demo = [:] }
 
     static func load(for chat: ChatSession) -> String? {
+        if chat.runtime.isEphemeral { return demo[key(for: chat)] }
         let t = UserDefaults.standard.string(forKey: key(for: chat)) ?? ""
         return t.isEmpty ? nil : t
     }
 
     static func save(_ text: String, for chat: ChatSession) {
+        if chat.runtime.isEphemeral { demo[key(for: chat)] = text.isEmpty ? nil : text; return }
         // Only a write that changes something: every defaults write re-runs the views that read
         // defaults (the chat list's filters), and an empty draft was written on every Back.
         let k = key(for: chat)

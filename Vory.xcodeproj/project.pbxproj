@@ -102,6 +102,13 @@
 			remoteGlobalIDString = AA00000000000000000240;
 			remoteInfo = VoryMac;
 		};
+		AA00000000000000000746 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA00000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA000000000000000000E0;
+			remoteInfo = VoryWatch;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -167,6 +174,7 @@
 		AA00000000000000000321 /* VoryMacNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VoryMacNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00000000000000000421 /* VoryMacWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VoryMacWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00000000000000000520 /* VoryMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VoryMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA00000000000000000741 /* VoryWatchUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VoryWatchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -223,6 +231,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				AppIcon.icon,
+				LiveTurnViews.swift,
 			);
 			target = AA00000000000000000110 /* VoryNotificationService */;
 		};
@@ -230,6 +239,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				AppIcon.icon,
+				LiveTurnViews.swift,
 			);
 			target = AA00000000000000000125 /* VoryNotificationContent */;
 		};
@@ -254,6 +264,13 @@
 				App/RootView.swift,
 				App/VoryApp.swift,
 				App/VoryTabBar.swift,
+				AppIcons/AppIconGraphite.icon,
+				AppIcons/AppIconGreen.icon,
+				AppIcons/AppIconIndigo.icon,
+				AppIcons/AppIconOrange.icon,
+				AppIcons/AppIconPink.icon,
+				AppIcons/AppIconPurple.icon,
+				AppIcons/AppIconTeal.icon,
 				Info.plist,
 				Push/LiveActivityController.swift,
 				Watch/WatchSync.swift,
@@ -412,6 +429,11 @@
 			path = VoryMacWidgets;
 			sourceTree = "<group>";
 		};
+		AA00000000000000000742 /* VoryWatchUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = VoryWatchUITests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -514,6 +536,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA00000000000000000743 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -532,6 +561,7 @@
 				AA00000000000000000022 /* VoryTests.xctest */,
 				AA00000000000000000520 /* VoryMacTests.xctest */,
 				AA00000000000000000023 /* VoryUITests.xctest */,
+				AA00000000000000000741 /* VoryWatchUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -551,6 +581,7 @@
 				AA00000000000000000460 /* VoryMacWidgets */,
 				AA00000000000000000061 /* VoryTests */,
 				AA00000000000000000066 /* VoryUITests */,
+				AA00000000000000000742 /* VoryWatchUITests */,
 				AA00000000000000000070 /* Products */,
 				C929CDF0306CC3C2002EDF0A /* Recovered References */,
 			);
@@ -874,6 +905,29 @@
 			productReference = AA00000000000000000520 /* VoryMacTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		AA00000000000000000740 /* VoryWatchUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000074A /* Build configuration list for PBXNativeTarget "VoryWatchUITests" */;
+			buildPhases = (
+				AA00000000000000000745 /* Sources */,
+				AA00000000000000000743 /* Frameworks */,
+				AA00000000000000000744 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA00000000000000000747 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA00000000000000000742 /* VoryWatchUITests */,
+			);
+			name = VoryWatchUITests;
+			packageProductDependencies = (
+			);
+			productName = VoryWatchUITests;
+			productReference = AA00000000000000000741 /* VoryWatchUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -892,6 +946,9 @@
 					};
 					AA00000000000000000540 = {
 						TestTargetID = AA00000000000000000240;
+					};
+					AA00000000000000000740 = {
+						TestTargetID = AA000000000000000000E0;
 					};
 				};
 			};
@@ -925,6 +982,7 @@
 				AA00000000000000000042 /* VoryTests */,
 				AA00000000000000000043 /* VoryUITests */,
 				AA00000000000000000540 /* VoryMacTests */,
+				AA00000000000000000740 /* VoryWatchUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -1008,6 +1066,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		AA00000000000000000598 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA00000000000000000744 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -1101,6 +1166,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA00000000000000000745 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -1153,6 +1225,11 @@
 			isa = PBXTargetDependency;
 			target = AA00000000000000000240 /* VoryMac */;
 			targetProxy = AA00000000000000000503 /* PBXContainerItemProxy */;
+		};
+		AA00000000000000000747 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA000000000000000000E0 /* VoryWatch */;
+			targetProxy = AA00000000000000000746 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1294,6 +1371,7 @@
 		AA000000000000000000B2 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconGraphite AppIconGreen AppIconIndigo AppIconOrange AppIconPink AppIconPurple AppIconTeal";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Vory/Vory.entitlements;
@@ -1308,7 +1386,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
+				MARKETING_VERSION = 1.5.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1321,6 +1399,7 @@
 		AA000000000000000000B3 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconGraphite AppIconGreen AppIconIndigo AppIconOrange AppIconPink AppIconPurple AppIconTeal";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Vory/Vory.entitlements;
@@ -1334,7 +1413,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
+				MARKETING_VERSION = 1.5.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1352,7 +1431,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HermesLiveActivity/Info.plist;
@@ -1361,8 +1440,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.LiveActivity;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.LiveActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SKIP_INSTALL = YES;
@@ -1380,7 +1459,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HermesLiveActivity/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1388,8 +1467,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.LiveActivity;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.LiveActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SKIP_INSTALL = YES;
@@ -1405,11 +1484,11 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.tests;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -1424,10 +1503,10 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.tests;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -1441,11 +1520,11 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.uitests;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -1459,10 +1538,10 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.uitests;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.uitests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -1479,7 +1558,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryWatch/VoryWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1488,8 +1567,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.watchkitapp;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -1508,7 +1587,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryWatch/VoryWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryWatch/Info.plist;
@@ -1516,8 +1595,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.watchkitapp;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -1535,7 +1614,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryWatchComplications/VoryWatchComplications.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryWatchComplications/Info.plist;
@@ -1544,8 +1623,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.watchkitapp.complications;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.watchkitapp.complications;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -1563,7 +1642,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryWatchComplications/VoryWatchComplications.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryWatchComplications/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1571,8 +1650,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.watchkitapp.complications;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.watchkitapp.complications;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -1589,7 +1668,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryNotificationService/VoryNotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryNotificationService/Info.plist;
@@ -1598,8 +1677,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.notifications;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.notifications;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1614,7 +1693,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryNotificationService/VoryNotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryNotificationService/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1622,8 +1701,8 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.notifications;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.notifications;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1638,7 +1717,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryNotificationContent/VoryNotificationContent.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryNotificationContent/Info.plist;
@@ -1647,7 +1726,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
+				MARKETING_VERSION = 1.5.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
@@ -1655,7 +1734,7 @@
 					"-framework",
 					UserNotificationsUI,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.notificationcontent;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.notificationcontent;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1670,7 +1749,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryNotificationContent/VoryNotificationContent.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryNotificationContent/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1678,7 +1757,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5;
+				MARKETING_VERSION = 1.5.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
@@ -1686,7 +1765,7 @@
 					"-framework",
 					UserNotificationsUI,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.notificationcontent;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.notificationcontent;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1704,7 +1783,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
@@ -1715,8 +1794,8 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory;
 				PRODUCT_NAME = Vory;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -1733,7 +1812,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1743,8 +1822,8 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory;
 				PRODUCT_NAME = Vory;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -1758,7 +1837,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryMacNotificationService/VoryMacNotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1769,8 +1848,8 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.notifications;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.notifications;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
@@ -1785,7 +1864,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryMacNotificationService/VoryMacNotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryMacNotificationService/Info.plist;
@@ -1795,8 +1874,8 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.notifications;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.notifications;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
@@ -1812,7 +1891,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryMacWidgets/VoryMacWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1823,8 +1902,8 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.widgets;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
@@ -1840,7 +1919,7 @@
 				CODE_SIGN_ENTITLEMENTS = VoryMacWidgets/VoryMacWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoryMacWidgets/Info.plist;
@@ -1850,8 +1929,8 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.widgets;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
@@ -1866,12 +1945,13 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSPrincipalClass = MacTestHostSetup;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.mactests;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.mactests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -1886,17 +1966,57 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4PLALDQ8V8;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
 				ENABLE_DEBUG_DYLIB = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSPrincipalClass = MacTestHostSetup;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.5;
-				PRODUCT_BUNDLE_IDENTIFIER = com.vorantx.vory.mactests;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.mactests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vory.app/Contents/MacOS/Vory";
+			};
+			name = Release;
+		};
+		AA00000000000000000748 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
+				ENABLE_DEBUG_DYLIB = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.watchkitapp.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_TARGET_NAME = VoryWatch;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		AA00000000000000000749 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = X4W3XGG69K;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.maze.vory.watchkitapp.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_TARGET_NAME = VoryWatch;
+				WATCHOS_DEPLOYMENT_TARGET = 26.0;
 			};
 			name = Release;
 		};
@@ -2016,6 +2136,15 @@
 			buildConfigurations = (
 				AA000000000000000005B6 /* Debug */,
 				AA000000000000000005B7 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000074A /* Build configuration list for PBXNativeTarget "VoryWatchUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA00000000000000000748 /* Debug */,
+				AA00000000000000000749 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

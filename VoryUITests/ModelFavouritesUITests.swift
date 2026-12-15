@@ -65,12 +65,27 @@ final class ModelFavouritesUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 40))
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
+        // The reply bar rests as its pill; the text field and the model chip are there once the pill is tapped.
+        let pill = any("composer.pill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 30), "no reply pill in the new chat")
+        pill.tap()
         XCTAssertTrue(app.textViews["composer.text"].firstMatch.waitForExistence(timeout: 30))
         pause(2)
     }
 
     private func openChipMenu() {
+        // The Models list still up (a tap meant to close the menu can land on its All Models item and open the list):
+        // closed by its Done first, so the chip's menu opens over the chat, not under the list.
+        if any("models.done").exists || any("models.sheet").exists {
+            print("MODELS the list was still open before the chip menu: closed by its Done")
+            closeList()
+        }
         let chip = any("composer.modelChip")
+        // The reply bar goes back to its pill once the composer loses focus (after a sheet, say): open it again.
+        if !chip.waitForExistence(timeout: 3) {
+            let pill = any("composer.pill")
+            if pill.exists && pill.isHittable { pill.tap() }
+        }
         XCTAssertTrue(chip.waitForExistence(timeout: 10), "no model chip")
         chip.tap()
     }
@@ -197,7 +212,7 @@ final class ModelFavouritesUITests: XCTestCase {
         app.searchFields.firstMatch.buttons["Clear text"].firstMatch.tap(); pause(0.8)
         let rows = favouriteRows()
         XCTAssertEqual(rows.map(\.identifier), ["models.favrow.\(a.id)", "models.favrow.\(b.id)"])
-        XCTAssertTrue(rows.first?.label.contains("favourite") == true, "a favourite's row does not say so: \(rows.first?.label ?? "")")
+        XCTAssertTrue(rows.first?.label.contains("favorite") == true, "a favourite's row does not say so: \(rows.first?.label ?? "")")
         shot("models-favourites-on-top")
         closeList()
 
@@ -258,7 +273,7 @@ final class ModelFavouritesUITests: XCTestCase {
         // Still in the providers' lists, unstarred.
         _ = search(c.search)
         XCTAssertTrue(any("models.row.\(c.id)").exists)
-        XCTAssertFalse(any("models.row.\(c.id)").label.contains("favourite"))
+        XCTAssertFalse(any("models.row.\(c.id)").label.contains("favorite"))
         app.searchFields.firstMatch.buttons["Clear text"].firstMatch.tap(); pause(0.5)
         clearFavourites()
     }

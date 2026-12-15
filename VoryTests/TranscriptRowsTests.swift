@@ -42,6 +42,24 @@ import Testing
         #expect(other != context(lastID: "a39"))
     }
 
+    #if os(iOS)
+    @Test func theTailIsExactRowsAndTheThreadsOwnBoundaryStandsWhileItLeavesAtLeastThat() {
+        let tail = TranscriptRowModel.tailRows
+        #expect(TranscriptRowModel.tailStart(tail - 1) == 0)
+        #expect(TranscriptRowModel.tailStart(tail * 2) == tail)
+        #expect(TranscriptRowModel.tailStart(tail * 2 + 5) == tail + 5)
+        // The thread's own boundary holds however many rows come after it: they cross into the lazy stack out of sight
+        // or at the backstop, at rest (`settleTail`), not here (#704).
+        #expect(TranscriptRowModel.split(count: tail * 3, tailFrom: tail) == tail)
+        #expect(TranscriptRowModel.split(count: tail + TranscriptRowModel.backstop + 1, tailFrom: tail) == tail)
+        // A boundary past where the tail would start is not honoured.
+        #expect(TranscriptRowModel.split(count: tail * 4, tailFrom: tail * 3 + 2) == TranscriptRowModel.tailStart(tail * 4))
+        // A long turn of tool calls (sixty rows) streams without moving the boundary: rows that
+        // crossed mid-turn were laid out from the lazy stack's guesses, over their neighbours.
+        #expect(TranscriptRowModel.split(count: tail + 60, tailFrom: tail) == tail)
+    }
+    #else
+    /// The Mac keeps the tail as before the fix (`ThreadFix`): whole blocks, and the cap.
     @Test func theTailBoundaryMovesByWholeBlocksAndTheThreadsOwnStandsWhileItIsSensible() {
         let block = TranscriptRowModel.tailBlock
         #expect(TranscriptRowModel.tailStart(block - 1) == 0)
@@ -51,19 +69,21 @@ import Testing
         #expect(TranscriptRowModel.split(count: block * 3, tailFrom: block) == block)
         // Too many rows piled up past it: the blocks take over, a few screens from the end (#410).
         let cap = TranscriptRowModel.tailCap
-        #expect(TranscriptRowModel.split(count: block + cap + 1, tailFrom: block) == TranscriptRowModel.tailStart(block + cap + 1, keep: TranscriptRowModel.tailKeep))
+        #expect(TranscriptRowModel.split(count: block + cap + 1, tailFrom: block) == TranscriptRowModel.blockStart(block + cap + 1, keep: TranscriptRowModel.tailKeep))
         // A boundary past where the blocks would start is not honoured either.
         #expect(TranscriptRowModel.split(count: block * 4, tailFrom: block * 3 + 2) == TranscriptRowModel.tailStart(block * 4))
         // A long turn of tool calls (sixty rows) streams without moving the boundary: rows that
         // crossed mid-turn were laid out from the lazy stack's guesses, over their neighbours.
         #expect(TranscriptRowModel.split(count: block + 60, tailFrom: block) == block)
     }
+    #endif
 
     /// Two items with one id (a tool call the gateway sent twice) are still two rows with ids of
-    /// their own: rows that share an id can be laid out one over the other.
+    /// their own: rows that share an id can be laid out one over the other. A terminal call is not
+    /// the example: consecutive terminal outputs share one row.
     @Test func rowsNeverShareAnID() {
         let at = Date(timeIntervalSince1970: 1_800_000_000)
-        let tool = ToolActivity(id: "x", name: "terminal")
+        let tool = ToolActivity(id: "x", name: "read_file")
         let items = [TranscriptItem(id: "u1", kind: .user(text: "go", attachments: []), timestamp: at),
                      TranscriptItem(id: "tool-x", kind: .tool(tool), timestamp: at),
                      TranscriptItem(id: "tool-x", kind: .tool(tool), timestamp: at),
@@ -73,6 +93,58 @@ import Testing
         #expect(Set(rows.map(\.id)).count == 4, "every row has its own id")
         #expect(rows[1].id == "tool-x", "the first keeps its id")
         #expect(rows.map(\.kindTag) == ["user", "tool", "tool", "reply"])
+    }
+
+    private func term(_ id: String, _ command: String, name: String = "terminal", at: Date) -> TranscriptItem {
+        TranscriptItem(id: id, kind: .tool(ToolActivity(id: id, name: name, context: command, status: .done, resultText: command + " ok")), timestamp: at)
+    }
+
+    private func thought(_ id: String, at: Date) -> TranscriptItem {
+        TranscriptItem(id: id, kind: .assistant(text: "", reasoning: "Step \(id).", streaming: false), timestamp: at)
+    }
+
+    /// Terminal commands between a step's reasoning and the reply are one row, at the first command,
+    /// and that row keeps its id when a later command joins. A reply, another tool, or a message to
+    /// another bot ends the run. One command stays its own card.
+    @Test func terminalOutputsBetweenReasoningAndTheReplyShareOneRow() {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let early = [thought("r1", at: at), term("t1", "df -h", at: at), thought("r2", at: at)]
+        let later = early + [term("t2", "free -h", name: "bash", at: at), thought("r3", at: at), term("t3", "uptime", at: at),
+                             TranscriptItem(id: "a1", kind: .assistant(text: "Done.", reasoning: nil, streaming: false), timestamp: at)]
+        let before = TranscriptRowModel.build(early, now: at)
+        #expect(before.map(\.id) == ["r1", "t1", "r2"])
+        #expect(before[1].terminalOutputs == nil, "one command stays its own card")
+
+        let rows = TranscriptRowModel.build(later, now: at)
+        #expect(rows.map(\.id) == ["r1", "t1", "r2", "r3", "a1"], "later commands join the first row, and the reasoning stays put")
+        #expect(rows[1].terminalOutputs?.map(\.context) == ["df -h", "free -h", "uptime"])
+        #expect(rows[1].kindTag == "tool")
+        #expect(rows.map(\.id).filter { $0 == "t1" }.count == 1)
+
+        // A reply, then more commands: a new run.
+        let split = later + [term("t4", "ls", at: at), term("t5", "pwd", at: at)]
+        let again = TranscriptRowModel.build(split, now: at)
+        #expect(again.map(\.id) == ["r1", "t1", "r2", "r3", "a1", "t4"])
+        #expect(again[5].terminalOutputs?.map(\.context) == ["ls", "pwd"])
+
+        // Another tool between commands leaves each run on its own.
+        let other = ToolActivity(id: "read", name: "read_file", context: "/etc/hosts")
+        let broken = [term("t1", "df -h", at: at),
+                      TranscriptItem(id: "read", kind: .tool(other), timestamp: at),
+                      term("t2", "free -h", at: at)]
+        let parts = TranscriptRowModel.build(broken, now: at)
+        #expect(parts.map(\.id) == ["t1", "read", "t2"])
+        #expect(parts.allSatisfy { $0.terminalOutputs == nil })
+
+        // A terminal call that messages another bot is not output to fold in.
+        let sent = ToolActivity(id: "dm", name: "terminal", context: "hermes -p work chat -q \"Message from 🤖 default: hold the export\"")
+        #expect(sent.delivery != nil)
+        let withNote = [term("t1", "df -h", at: at),
+                        TranscriptItem(id: "dm", kind: .tool(sent), timestamp: at),
+                        term("t2", "free -h", at: at)]
+        let noted = TranscriptRowModel.build(withNote, now: at)
+        #expect(noted.map(\.id) == ["t1", "dm", "t2"])
+        #expect(noted.allSatisfy { $0.terminalOutputs == nil })
     }
 
     /// Only the newest row fades in, and only once the chat has opened; an empty reply never

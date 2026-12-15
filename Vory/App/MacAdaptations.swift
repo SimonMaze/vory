@@ -137,11 +137,11 @@ extension View {
 
     /// Pull to refresh on the phone (Vory's own, the wheel beside the title: `PullRefresh`); a
     /// Refresh button in the toolbar (⌘R) on the Mac.
-    @ViewBuilder func reloadable(_ action: @escaping @MainActor () async -> Void) -> some View {
+    @ViewBuilder func reloadable(ownWheel: Bool = true, _ action: @escaping @MainActor () async -> Void) -> some View {
         #if os(macOS)
         modifier(MacReloadable(action: action))
         #else
-        pullRefresh(ownWheel: true, action)
+        pullRefresh(ownWheel: ownWheel, action)
         #endif
     }
 }
@@ -152,14 +152,51 @@ extension View {
     /// mounted, and the window's toolbar takes one search field: a second (a kept page's beside
     /// the shown page's) stopped the app (NSToolbar: "Duplicate items of this type are not
     /// allowed", 2026-10-12).
-    @ViewBuilder func pageSearchable(text: Binding<String>, prompt: LocalizedStringKey? = nil, always: Bool = false) -> some View {
+    @ViewBuilder func pageSearchable(text: Binding<String>, isPresented: Binding<Bool>? = nil, prompt: LocalizedStringKey? = nil, always: Bool = false) -> some View {
         #if os(macOS)
         modifier(MacPageSearchable(text: text, prompt: prompt))
         #else
-        searchable(text: text, placement: .navigationBarDrawer(displayMode: always ? .always : .automatic), prompt: prompt.map { Text($0) })
+        modifier(PhonePageSearchable(text: text, isPresented: isPresented, prompt: prompt, always: always))
         #endif
     }
 }
+
+#if os(iOS)
+/// The phone's search drawer, and the page's own Back hidden SwiftUI's way where the top bar has the Back (#481).
+/// SwiftUI writes a page's `hidesBackButton` from its preferences whenever they change, which a page with its search
+/// field always shown did when something walked its accessibility tree (VoiceOver, Voice Control, Full Keyboard
+/// Access): the bar's own hiding of it (`VoryTabBar`'s page probe) was undone, and the system's Back stood under the
+/// bar's. On a wide window or the Duo the bar is off and the page keeps its Back. A page with a search field never
+/// keeps its own bar (`pushedPage(keepsOwnBar:)`), nor sits on one that does: there the bar would step aside and this
+/// would still hide the Back. A root page has no Back to hide.
+private struct PhonePageSearchable: ViewModifier {
+    @Environment(AppModel.self) private var model: AppModel?
+    @Environment(\.windowGeometry) private var windowGeometry
+    var text: Binding<String>
+    var isPresented: Binding<Bool>?
+    var prompt: LocalizedStringKey?
+    var always: Bool
+
+    @ViewBuilder private func searchableContent(_ content: Content) -> some View {
+        let placement: SearchFieldPlacement = .navigationBarDrawer(displayMode: always ? .always : .automatic)
+        if let isPresented {
+            content.searchable(text: text, isPresented: isPresented, placement: placement, prompt: prompt.map { Text($0) })
+        } else {
+            content.searchable(text: text, placement: placement, prompt: prompt.map { Text($0) })
+        }
+    }
+
+    func body(content: Content) -> some View {
+        searchableContent(content)
+            // Wherever the floating top bar stands over the system's band (non-Duo iPhones, #648), keep the bar and
+            // its title band while search is presented so the field and its Close button never ride up under the row.
+            .searchPresentationToolbarBehavior(TopBarRoom.keepsBarWhileSearching(
+                floatingBar: model.map { TopBarRoom.floatingBarOverBand(barOn: MorphTopBar.active($0), barsVertical: $0.tabBarVertical,
+                                                                       size: windowGeometry.bounds.size) } ?? false) ? .avoidHidingContent : .automatic)
+            .navigationBarBackButtonHidden(model.map { MorphTopBar.active($0) } ?? false)
+    }
+}
+#endif
 
 extension View {
     /// `.toolbar` for a page and the pages pushed on it. On the Mac its items stand in the window's
@@ -255,7 +292,7 @@ extension EnvironmentValues {
 /// A menu item's label with a system symbol. On the iPhone it is `Label(title, systemImage:)`.
 /// On the Mac the symbol comes from `SymbolImages`, drawn once per name: SwiftUI looked every
 /// menu item's symbol up in the asset catalog again each time a toolbar's menus were rebuilt,
-/// some 30 of them each time Chats came back (judgement call #5).
+/// some 30 of them each time Chats came back.
 struct MenuLabel: View {
     private enum Title { case key(LocalizedStringKey), string(String) }
     private let title: Title
@@ -284,7 +321,7 @@ struct MenuLabel: View {
 
 #if os(macOS)
 /// The menus' symbols as images, each drawn once. `defaults write <app id> mac.symbolCache.off
-/// -bool YES` goes back to SwiftUI's own lookup (judgement call #5's way back).
+/// -bool YES` goes back to SwiftUI's own lookup (the way back).
 @MainActor enum SymbolImages {
     static let cached = !UserDefaults.standard.bool(forKey: "mac.symbolCache.off")
     private static var images: [String: NSImage] = [:]

@@ -1122,7 +1122,12 @@ struct CompanionView: View {
                         Button { showCompanionSignIn = true } label: { Label("Sign in again", systemImage: "person.badge.key") }
                     }
                 } header: { sectionHeader("Sign-in") } footer: {
-                    Text("The companion's own login, the same account as the dashboard. Sign in again when notifications stop arriving — a gateway update can end the saved sign-in while this still shows as signed in.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("The companion's own login, the same account as the dashboard. Sign in again when notifications stop arriving — a gateway update can end the saved sign-in while this still shows as signed in.")
+                        if let e = setup.error {
+                            Label(e, systemImage: "xmark.octagon").font(.footnote).foregroundStyle(.red)
+                        }
+                    }
                 }
                 if setup.restartCountdownEnd != nil || setup.restartPending || setup.restarting {
                     Section {

@@ -5,8 +5,9 @@ Runs next to YOUR Hermes install. It connects to your gateway's /api/ws as an or
 client, watches live sessions, and sends Apple Push Notifications to the devices that the
 iOS app registered under <HERMES_HOME>/push/devices/*.json.
 
-Pushes: approval waiting, clarify/secret question waiting, turn finished, turn error,
-cron session finished. Live Activities registered by the app are ended when the turn ends.
+Pushes: approval waiting, clarify/secret question waiting, a response, a scheduled brief
+or digest (the Inbox, or a cron run), turn error. Live Activities registered by the app
+are ended when the turn ends.
 
 Configuration (environment variables, all HERMES_PUSH_*):
   HERMES_PUSH_GATEWAY_URL          e.g. http://127.0.0.1:9119 (local) or https://hermes.example.com
@@ -54,7 +55,7 @@ except ImportError as exc:  # pragma: no cover
 log = logging.getLogger("hermes-push")
 
 # Keep in step with plugin/vory-push/plugin.yaml; the app compares the two.
-VERSION = "1.0.41"
+VERSION = "1.0.42"
 USER_AGENT = f"Vory-Push/{VERSION} (Hermes companion)"
 try:
     # Fingerprint of the code actually running: the app compares it with the copy it ships, so a
@@ -567,6 +568,61 @@ UNKNOWN_CAPABILITIES_HINT = ("vory-push: this Hermes does not know client.capabi
                              "Hermes for approvals that wait.")
 
 
+def cron_job_name(text: str) -> str | None:
+    """The job named by a cron delivery prompt (`[Cronjob "Morning brief" output …]`), else None."""
+    m = re.match(r'\[Cronjob "([^"]+)"', (text or "").lstrip())
+    return m.group(1) if m else None
+
+
+def message_notice(messages: list, *, source: str = "", stored: str = "") -> dict | None:
+    """What a transcript's newest line is worth a push for, or None.
+
+    Only an assistant reply is news. The person's own latest line, a tool row and an empty
+    completion are not. A reply to a scheduled run — the prompt is a cron delivery, or the
+    session itself is one — is that brief. `messages` is oldest-first `{role, text}`."""
+    if not messages:
+        return None
+    last = messages[-1]
+    if not isinstance(last, dict) or last.get("role") != "assistant":
+        return None
+    text = str(last.get("text") or "").strip()
+    if not text:
+        return None
+    user = next((m for m in reversed(messages[:-1]) if isinstance(m, dict) and m.get("role") == "user"), None)
+    job = cron_job_name(str((user or {}).get("text") or ""))
+    scheduled = bool(job) or (source or "") == "cron" or str(stored).startswith("cron_")
+    if scheduled:
+        return {"kind": "cron", "job": job or "Scheduled", "text": text}
+    return {"kind": "turn", "text": text}
+
+
+def inbox_fresh(items: list, settled: set | None) -> tuple[list, set]:
+    """Finished Inbox runs to announce, and the settled ids after this look.
+
+    The first look (`settled is None`) announces nothing: briefs that finished before the
+    companion started are not news. A run first seen while it is still going is not settled,
+    so it is announced once it finishes. Already-read items are skipped — another surface
+    has them."""
+    finished = [i for i in items if isinstance(i, dict) and i.get("session_id") and not i.get("running")]
+    ids = {str(i["session_id"]) for i in finished}
+    if settled is None:
+        return [], ids
+    fresh = [i for i in finished if str(i["session_id"]) not in settled and i.get("unread", True)]
+    return fresh, settled | ids
+
+
+def _flat(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def assistant_tip(messages: list) -> str:
+    """The newest assistant reply in an oldest-first transcript, or "" when there is none."""
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            return str(m.get("text") or "").strip()
+    return ""
+
+
 class Gateway:
     def __init__(self) -> None:
         #: Exactly the URL the user typed in the app; nothing else is tried.
@@ -824,6 +880,20 @@ class Relay:
         self._last_running_at = time.time()
         self.last_test: dict = {}                # last_test_nonce / last_test_devices / last_test_at, for the heartbeat
         self.last_la: dict = {}                  # what the last Live Activity push was and what the relay said
+        self._live_running: set = set()
+        self._quiet_checks = False
+        self._inbox_settled: dict[str, set] = {}
+        self._inbox_unsupported = False
+        self._inbox_check_at = 0.0
+        self._reply_counts: dict[str, dict] = {}
+        self._reply_baseline: set = set()
+        self._reply_check_at = 0.0
+        #: stored id → newest assistant text already seen, so a tool row that bumps the count
+        #: does not announce the reply again.
+        self._reply_tips: dict[str, str] = {}
+        #: stored session id → the response text last pushed, so a brief announced from the live
+        #: turn and again from the Inbox (whitespace collapsed) is one notification.
+        self._pushed_text: dict[str, str] = {}
 
     def _status(self, **fields) -> None:
         # Whether the gateway takes client.capabilities, for the app's Companion settings (#400).
@@ -1337,11 +1407,105 @@ class Relay:
     _turn_pushed_at: dict[str, float] = {}
     _bot_chat_check_at = 0.0
 
+    def _overlaps_recent(self, stored: str, text: str, window: float = 90) -> bool:
+        """True when this session was pushed in the last `window` seconds and the two texts are
+        the same news: the Inbox preview is the response with its whitespace collapsed."""
+        prev = self._pushed_text.get(str(stored))
+        if not prev or time.time() - self._turn_pushed_at.get(str(stored), 0) > window:
+            return False
+        a, b = _flat(prev), _flat(text)
+        if not a or not b:
+            return False
+        n = min(80, len(a), len(b))
+        return a[:n] == b[:n]
+
+    def _mark_pushed(self, stored: str, text: str) -> None:
+        now = time.time()
+        stored = str(stored)
+        self._turn_pushed_at[stored] = now
+        self._pushed_text[stored] = text
+        self._finish_pushed[(stored, hashlib.sha1(text.encode("utf-8", "replace")).hexdigest())] = now
+
+    def _announce_message(self, profile: str | None, stored: str, chat_title: str, notice: dict) -> bool:
+        """Push one response or scheduled brief. False when this text was just announced."""
+        text = str(notice.get("text") or "").strip()
+        if not text or self._overlaps_recent(stored, text):
+            return False
+        bot = (self.labels.get(profile, profile) if profile else None) or "Hermes"
+        if notice.get("kind") == "cron":
+            job = str(notice.get("job") or "Scheduled")
+            title, body, kind = f"{bot} · {job}", text[:300], "cron"
+            extra = {"job": job}
+        else:
+            title, body, kind = bot, (f"{chat_title}: {text[:300]}" if chat_title else text[:300]), "turn"
+            extra = {}
+        self._mark_pushed(stored, text)
+        self.push_all(kind, title, body,
+                      {"session_id": stored, "profile": profile or "default", "title": chat_title, "text": text[:1200], **extra},
+                      collapse=f"turn-{stored}")
+        return True
+
+    async def check_quiet_messages(self) -> None:
+        """Responses and scheduled briefs that no live event delivers: the Inbox, a Bot Chat that
+        is not open, and a chat this socket is not streaming. One check at a time; the next poll
+        picks up anything that arrived during this one."""
+        if self._quiet_checks:
+            return
+        self._quiet_checks = True
+        try:
+            for check in (self.check_inbox, self.check_bot_chats, self.check_recent_replies):
+                try:
+                    await check()
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("%s: %s", check.__name__, exc)
+        finally:
+            self._quiet_checks = False
+
+    async def check_inbox(self) -> int:
+        """A scheduled brief filed into the profile's Inbox (`deliver=inbox`, the Desktop/Web
+        default). `inbox.list` is the gateway's own word that a run finished. The first look is
+        a baseline. An older Hermes without the method keeps the cron-session path."""
+        if self._inbox_unsupported:
+            return 0
+        now = time.time()
+        if now - self._inbox_check_at < 2:
+            return 0
+        self._inbox_check_at = now
+        pushed = 0
+        for name in list(self.labels) or [None]:
+            params: dict = {"limit": 50}
+            if name:
+                params["profile"] = name
+            try:
+                listed = await asyncio.wait_for(self.gw.call("inbox.list", params), timeout=5)
+            except Exception as exc:  # noqa: BLE001
+                if is_unknown_method(exc):
+                    if not self._inbox_unsupported:
+                        log.info("this Hermes has no Inbox; scheduled briefs stay on the cron path")
+                    self._inbox_unsupported = True
+                    return pushed
+                log.debug("inbox.list failed for %s: %s", name, exc)
+                continue
+            items = listed.get("items") if isinstance(listed, dict) else None
+            if not isinstance(items, list):
+                continue
+            key = name or ""
+            had = key in self._inbox_settled
+            fresh, settled = inbox_fresh(items, self._inbox_settled[key] if had else None)
+            self._inbox_settled[key] = settled
+            for item in fresh:
+                sid = str(item["session_id"])
+                job = str(item.get("job_name") or item.get("job_id") or "Scheduled")
+                preview = str(item.get("preview") or "").strip() or "Finished"
+                if self._announce_message(name, sid, job, {"kind": "cron", "job": job, "text": preview}):
+                    log.info("scheduled brief %s (%s): pushed", job, sid[:12])
+                    pushed += 1
+        return pushed
+
     async def check_bot_chats(self) -> int:
-        """A cron job delivered into a Bot Chat (`--deliver bot-chat:<profile>`) runs a turn there
-        that no event announces when the chat is not live: the Bot Chat simply grows. Compare each
-        profile's Bot Chat with the last look and push the new reply when the prompt that led to
-        it was a cron delivery. Runs after each poll and on sessions.changed."""
+        """A turn that lands in a Bot Chat while that chat is not live: no event announces it, the
+        chat simply grows. Push when the new line is a response, or a scheduled brief delivered
+        there (`--deliver bot-chat`). The first look is a baseline."""
         now = time.time()
         if now - self._bot_chat_check_at < 2:
             return 0
@@ -1357,26 +1521,99 @@ class Relay:
             old = before.get(name)
             rid = str(bc.get("resolved_id") or bc.get("id"))
             count = int(bc.get("message_count") or 0)
-            if old is None or count <= int(old.get("message_count") or 0):
+            if old is None:
+                # Remember the reply already in the chat so the next growth is the only news.
+                self._reply_tips[rid] = assistant_tip(self._messages(rid, name, 6))
+                continue
+            if count <= int(old.get("message_count") or 0):
                 continue
             key = (rid, count)
             if key in self._bot_chat_pushed or now - self._turn_pushed_at.get(rid, 0) < 20:
                 continue
             msgs = self._messages(rid, name, 6)
-            user = next((m for m in reversed(msgs) if m["role"] == "user"), None)
-            reply = next((m for m in reversed(msgs) if m["role"] == "assistant"), None)
-            if not user or not reply or not user["text"].startswith("[Cronjob "):
-                continue
-            m = re.match(r'\[Cronjob "([^"]+)"', user["text"])
-            job = m.group(1) if m else "cron job"
-            bot = self.labels.get(name, name)
             self._bot_chat_pushed[key] = now
-            self.push_all("cron", f"{bot} · {job}", reply["text"][:300],
-                          {"session_id": rid, "profile": name, "title": "Bot Chat", "text": reply["text"][:1200], "job": job}, collapse=f"cron-{rid}")
-            log.info("cron delivery into %s's Bot Chat (%s): pushed", name, job)
-            pushed += 1
+            tip = assistant_tip(msgs)
+            prev = self._reply_tips.get(rid)
+            self._reply_tips[rid] = tip
+            if prev is not None and tip == prev:
+                continue
+            notice = message_notice(msgs, stored=rid)
+            if notice and self._announce_message(name, rid, "Bot Chat", notice):
+                if notice["kind"] == "cron":
+                    log.info("cron delivery into %s's Bot Chat (%s): pushed", name, notice["job"])
+                else:
+                    log.info("response in %s's Bot Chat: pushed", name)
+                pushed += 1
         if len(self._bot_chat_pushed) > 200:
             self._bot_chat_pushed = {k: t for k, t in self._bot_chat_pushed.items() if now - t < 86400}
+        return pushed
+
+    async def check_recent_replies(self) -> int:
+        """A response or scheduled brief that finished in a chat this socket is not streaming.
+        The first list per profile is a baseline, so chats already there are not re-notified.
+        A session still running is left to message.complete. Bot Chat is handled on its own."""
+        now = time.time()
+        if now - self._reply_check_at < 2:
+            return 0
+        self._reply_check_at = now
+        bot_ids = {str(v) for bc in self.bot_chats.values() for v in (bc.get("id"), bc.get("resolved_id")) if v}
+        attached = {str(v) for a in self.attached.values() for v in (a.get("stored"),) if v}
+        attached |= set(self.attached)
+        pushed = 0
+        for name in list(self.labels) or [None]:
+            params: dict = {"limit": 20}
+            if name:
+                params["profile"] = name
+            try:
+                listed = await asyncio.wait_for(self.gw.call("session.list", params), timeout=5)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("session.list for replies failed (%s): %s", name, exc)
+                continue
+            sessions = [s for s in (listed.get("sessions") or []) if isinstance(s, dict) and s.get("id")]
+            first = name not in self._reply_baseline
+            self._reply_baseline.add(name)
+            seen = self._reply_counts.setdefault(name or "", {})
+            for s in sessions:
+                sid = str(s["id"])
+                rid = str(s.get("resolved_id") or sid)
+                raw_count = s.get("live_message_count") if isinstance(s.get("live_message_count"), int) else s.get("message_count") or 0
+                count = int(raw_count)
+                if sid in bot_ids or rid in bot_ids or sid in attached or rid in attached:
+                    seen[sid] = count
+                    continue
+                if sid in self._live_running or rid in self._live_running:
+                    # Still going: remember it was unseen so the finish counts as growth.
+                    if sid not in seen:
+                        seen[sid] = -1
+                    continue
+                old = seen.get(sid)
+                source = str(s.get("source") or "")
+                scheduled = source == "cron" or sid.startswith("cron_") or rid.startswith("cron_")
+                seen[sid] = count
+                if first or (old is None and not scheduled):
+                    self._reply_tips[rid] = assistant_tip(self._messages(rid, name, 6))
+                    continue
+                if old is not None and count <= old:
+                    continue
+                msgs = self._messages(rid, name, 6)
+                tip = assistant_tip(msgs)
+                prev = self._reply_tips.get(rid)
+                self._reply_tips[rid] = tip
+                # The same reply, with a tool row added after it, is not a new response.
+                if prev is not None and tip == prev:
+                    continue
+                notice = message_notice(msgs, source=source, stored=sid)
+                if notice and notice.get("job") == "Scheduled":
+                    named = str(s.get("title") or "").strip()
+                    if named and named.lower() not in {"hermes", "new chat"}:
+                        notice = {**notice, "job": named}
+                chat_title = str(s.get("title") or "Hermes")
+                if notice and self._announce_message(name, rid, chat_title, notice):
+                    log.info("%s in %s (%s): pushed", "scheduled brief" if notice["kind"] == "cron" else "response", name or "default", rid[:12])
+                    pushed += 1
+            if len(seen) > 400:
+                keep = {str(s["id"]) for s in sessions}
+                self._reply_counts[name or ""] = {k: v for k, v in seen.items() if k in keep}
         return pushed
 
     def _messages(self, stored: str, profile: str | None, limit: int) -> list:
@@ -1390,7 +1627,8 @@ class Relay:
             log.debug("messages fetch failed for %s: %s", stored[:12], exc)
             return []
         out = []
-        for m in snap.get("messages") or []:
+        # Current Hermes pages the rows under `data`; older dashboards used `messages`.
+        for m in snap.get("messages") or snap.get("data") or []:
             if not isinstance(m, dict):
                 continue
             role, text = m.get("role"), m.get("text") or m.get("content")
@@ -1518,9 +1756,9 @@ class Relay:
                         except Exception as exc:  # noqa: BLE001
                             log.debug("settle approvals: %s", exc)
                         try:
-                            await self.check_bot_chats()
+                            await self.check_quiet_messages()
                         except Exception as exc:  # noqa: BLE001
-                            log.debug("bot chats: %s", exc)
+                            log.debug("messages: %s", exc)
                         self._maybe_send_test()
                         last_poll = time.time()
                         self._status(connected=True, gateway=self.gw.public_url, transport=self.gw.transport, attached=len(self.attached), devices=len(load_devices(self.gw.url)))
@@ -1618,13 +1856,20 @@ class Relay:
                           {**self.meta(sid), "title": title, "text": str(err)[:1200], "thread": thread}, collapse=f"turn-{stored}")
         else:
             text = p.get("text") if isinstance(p.get("text"), str) else ""
-            # A scheduled run's own session is named cron_<job>_<time> (the live list has no source).
-            is_cron = a.get("source") == "cron" or str(a.get("stored", "")).startswith("cron_")
-            label = "cron job finished" if is_cron else title
-            self._turn_pushed_at[str(a.get("stored", sid))] = time.time()
-            self.push_all("cron" if is_cron else "turn", f"{bot} · {label}" if is_cron else bot,
-                          f"{title}: {(text or 'Done')[:300]}",
-                          {**self.meta(sid), "title": title, "text": (text or "Done")[:1200], "thread": thread}, collapse=f"turn-{stored}")
+            # An empty completion is not a response. A brief already announced from the Inbox
+            # (its preview is this text with the whitespace collapsed) is not sent twice.
+            if not text.strip():
+                log.info("finish of %s had no reply to send", stored[:12])
+            elif self._overlaps_recent(stored, text):
+                log.info("finish of %s already announced: skipped", stored[:12])
+            else:
+                # A scheduled run's own session is named cron_<job>_<time> (the live list has no source).
+                is_cron = a.get("source") == "cron" or str(a.get("stored", "")).startswith("cron_")
+                label = "cron job finished" if is_cron else title
+                self._mark_pushed(stored, text)
+                self.push_all("cron" if is_cron else "turn", f"{bot} · {label}" if is_cron else bot,
+                              f"{title}: {text[:300]}",
+                              {**self.meta(sid), "title": title, "text": text[:1200], "thread": thread}, collapse=f"turn-{stored}")
 
     async def _recent_thread(self, sid: str, a: dict) -> list:
         """Up to three earlier messages of the session (user and assistant text only, shortened) for
@@ -1641,7 +1886,7 @@ class Relay:
             log.debug("thread fetch failed for %s: %s", sid[:12], exc)
             return []
         out = []
-        for m in snap.get("messages") or []:
+        for m in snap.get("messages") or snap.get("data") or []:
             if not isinstance(m, dict):
                 continue
             role, text = m.get("role"), m.get("text") or m.get("content")
@@ -1713,7 +1958,7 @@ class Relay:
             self._la_usage_event(sid, a, p.get("usage") if isinstance(p.get("usage"), dict) else p)
             return
         if kind == "sessions.changed":
-            asyncio.create_task(self.check_bot_chats())
+            asyncio.create_task(self.check_quiet_messages())
             return
         if kind == "message.complete" and not a and sid:
             # A chat that started since the last discovery poll: attach now so its finish still

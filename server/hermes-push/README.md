@@ -12,8 +12,9 @@ APNs key, and never contacts anything except your gateway and Apple.
    Live Activity token, gateway URL).
 2. `hermes_push.py` connects to `/api/ws` as a normal client, attaches to every live session
    (`session.active_list` → `session.activate`), and watches events.
-3. When an approval / clarify / secret request is open, a turn finishes, an error fires, or a
-   cron session completes, it sends an APNs alert to every registered device. Tapping the
+3. When an approval / clarify / secret request is open, a response finishes, a scheduled brief
+   or digest lands (the Inbox, or a cron run), or a turn errors, it sends an APNs alert to every
+   registered device. Tapping the
    notification opens that session in the app; approval notifications carry
    **Approve once / Deny** actions that answer through `approval.respond`.
 4. When a turn ends it also ends the app's Live Activity via a `liveactivity` push.

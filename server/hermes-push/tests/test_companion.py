@@ -200,5 +200,191 @@ class SingleInstanceTests(unittest.TestCase):
             self.assertTrue(self.plugin._try_lock(h))
 
 
+class ScriptedGateway:
+    """`call` returns the next scripted result, or raises it when it is an exception."""
+
+    def __init__(self, script) -> None:
+        self.script = list(script)
+        self.calls: list[tuple] = []
+
+    async def call(self, method, params=None, timeout=60):
+        self.calls.append((method, params))
+        item = self.script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+class MessageNoticeTests(unittest.IsolatedAsyncioTestCase):
+    """A new Hermes message notifies Vory when it is a response or a scheduled brief, and a
+    message that was already there when the companion started does not."""
+
+    def setUp(self) -> None:
+        hermes_push.Relay._bot_chat_pushed = {}
+        hermes_push.Relay._turn_pushed_at = {}
+        hermes_push.Relay._finish_pushed = {}
+        hermes_push.Relay._bot_chat_check_at = 0.0
+        self.relay = hermes_push.Relay()
+        self.relay.labels = {"default": "Ada"}
+        self.pushes: list[dict] = []
+
+        def push_all(kind, title, body, meta, collapse=None, **_kw):
+            self.pushes.append({"kind": kind, "title": title, "body": body, "meta": meta, "collapse": collapse})
+            return 1
+
+        self.relay.push_all = push_all
+
+    def test_only_a_response_or_a_scheduled_brief_is_news(self) -> None:
+        reply = [{"role": "user", "text": "What did I miss?"}, {"role": "assistant", "text": "Two things."}]
+        self.assertEqual(hermes_push.message_notice(reply), {"kind": "turn", "text": "Two things."})
+        self.assertIsNone(hermes_push.message_notice([{"role": "user", "text": "What did I miss?"}]))
+        self.assertIsNone(hermes_push.message_notice([{"role": "assistant", "text": "   "}]))
+        brief = [{"role": "user", "text": '[Cronjob "Morning brief" output — scheduled job, not the user.]'},
+                 {"role": "assistant", "text": "Overnight: all clear."}]
+        self.assertEqual(hermes_push.message_notice(brief)["kind"], "cron")
+        self.assertEqual(hermes_push.message_notice(brief)["job"], "Morning brief")
+        self.assertEqual(hermes_push.message_notice(reply, source="cron")["job"], "Scheduled")
+
+    def test_the_first_inbox_look_is_a_baseline(self) -> None:
+        done = {"session_id": "s1", "running": False, "unread": True}
+        fresh, settled = hermes_push.inbox_fresh([done, {"session_id": "s2", "running": True}], None)
+        self.assertEqual(fresh, [])
+        self.assertEqual(settled, {"s1"})
+        fresh, settled = hermes_push.inbox_fresh(
+            [done, {"session_id": "s2", "running": False, "unread": True},
+             {"session_id": "s3", "running": False, "unread": False}], settled)
+        self.assertEqual([i["session_id"] for i in fresh], ["s2"])
+
+    def test_messages_page_is_read_from_data_or_messages(self) -> None:
+        self.relay.gw = types.SimpleNamespace(_http=lambda method, path: {"data": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": [{"type": "text", "text": "hello"}]},
+            {"role": "tool", "content": "nope"},
+        ]})
+        self.assertEqual(self.relay._messages("s", "default", 6),
+                         [{"role": "user", "text": "hi"}, {"role": "assistant", "text": "hello"}])
+
+    async def test_a_finished_brief_pushes_once_and_history_does_not(self) -> None:
+        brief = {"session_id": "run-1", "job_id": "morning-brief", "job_name": "Morning brief",
+                 "preview": "Overnight: all clear.", "unread": True, "running": False}
+        self.relay.gw = ScriptedGateway([{"items": [brief]}, {"items": [brief]}, {"items": [brief, {**brief, "session_id": "run-2", "preview": "Three PRs."}]}])
+        self.assertEqual(await self.relay.check_inbox(), 0)
+        self.relay._inbox_check_at = 0
+        self.assertEqual(await self.relay.check_inbox(), 0)
+        self.relay._inbox_check_at = 0
+        self.assertEqual(await self.relay.check_inbox(), 1)
+        self.assertEqual(self.pushes[0]["kind"], "cron")
+        self.assertEqual(self.pushes[0]["title"], "Ada · Morning brief")
+        self.assertEqual(self.pushes[0]["body"], "Three PRs.")
+        self.assertEqual(self.pushes[0]["meta"]["session_id"], "run-2")
+
+    async def test_a_brief_still_running_pushes_when_it_finishes(self) -> None:
+        running = {"session_id": "run-9", "job_name": "Evening digest", "preview": "", "unread": True, "running": True}
+        self.relay.gw = ScriptedGateway([
+            {"items": [running]},
+            {"items": [{**running, "running": False, "preview": "Markets closed flat."}]},
+        ])
+        self.assertEqual(await self.relay.check_inbox(), 0)
+        self.relay._inbox_check_at = 0
+        self.assertEqual(await self.relay.check_inbox(), 1)
+        self.assertEqual(self.pushes[0]["title"], "Ada · Evening digest")
+        self.assertIn("Markets closed flat.", self.pushes[0]["body"])
+
+    async def test_a_brief_already_announced_from_the_turn_is_not_pushed_again(self) -> None:
+        self.relay._mark_pushed("run-1", "Overnight:\n\nall clear.")
+        self.relay._inbox_settled["default"] = set()
+        self.relay.gw = ScriptedGateway([{"items": [
+            {"session_id": "run-1", "job_name": "Morning brief", "preview": "Overnight: all clear.", "unread": True, "running": False},
+        ]}])
+        self.assertEqual(await self.relay.check_inbox(), 0)
+        self.assertEqual(self.pushes, [])
+
+    async def test_an_older_hermes_without_an_inbox_is_left_alone(self) -> None:
+        self.relay.gw = ScriptedGateway([hermes_push.RPCError(-32601, "Method not found")])
+        self.assertEqual(await self.relay.check_inbox(), 0)
+        self.assertTrue(self.relay._inbox_unsupported)
+        self.relay._inbox_check_at = 0
+        self.assertEqual(await self.relay.check_inbox(), 0)
+        self.assertEqual(len(self.relay.gw.calls), 1)
+
+    async def test_a_bot_chat_response_pushes_and_the_history_does_not(self) -> None:
+        def profiles(count):
+            return {"profiles": [{"name": "default", "canonical_session": {"id": "bot", "resolved_id": "bot", "message_count": count}}]}
+
+        seen = {"n": 0}
+
+        def messages(stored, profile, limit):
+            seen["n"] += 1
+            if seen["n"] == 1:
+                return [{"role": "assistant", "text": "earlier"}]
+            return [{"role": "user", "text": "ping"}, {"role": "assistant", "text": "pong"}]
+
+        self.relay._messages = messages
+        script = [profiles(2), profiles(2), profiles(3)]
+        self.relay.gw = ScriptedGateway(script)
+        self.assertEqual(await self.relay.check_bot_chats(), 0)
+        self.relay._bot_chat_check_at = 0
+        self.assertEqual(await self.relay.check_bot_chats(), 0)
+        self.relay._bot_chat_check_at = 0
+        self.assertEqual(await self.relay.check_bot_chats(), 1)
+        self.assertEqual(self.pushes[0]["kind"], "turn")
+        self.assertEqual(self.pushes[0]["title"], "Ada")
+        self.assertIn("pong", self.pushes[0]["body"])
+
+    async def test_a_reply_in_a_chat_that_is_not_open_pushes_when_it_lands(self) -> None:
+        pages = [
+            {"sessions": [{"id": "chat-1", "title": "Logs", "message_count": 4, "source": "gui"}]},
+            {"sessions": [{"id": "chat-1", "title": "Logs", "message_count": 4, "source": "gui"}]},
+            {"sessions": [{"id": "chat-1", "title": "Logs", "message_count": 6, "source": "gui"}]},
+        ]
+        self.relay.gw = ScriptedGateway(pages)
+        seen = {"n": 0}
+
+        def messages(stored, profile, limit):
+            seen["n"] += 1
+            if seen["n"] == 1:
+                return [{"role": "assistant", "text": "earlier"}]
+            return [{"role": "user", "text": "Anything new?"}, {"role": "assistant", "text": "Disk is at 94%."}]
+
+        self.relay._messages = messages
+        self.assertEqual(await self.relay.check_recent_replies(), 0)
+        self.relay._reply_check_at = 0
+        self.assertEqual(await self.relay.check_recent_replies(), 0)
+        self.relay._reply_check_at = 0
+        self.assertEqual(await self.relay.check_recent_replies(), 1)
+        self.assertEqual(self.pushes[0]["meta"]["session_id"], "chat-1")
+        self.assertIn("Disk is at 94%.", self.pushes[0]["body"])
+
+    async def test_a_scheduled_run_that_appears_already_finished_pushes(self) -> None:
+        self.relay.gw = ScriptedGateway([
+            {"sessions": []},
+            {"sessions": [{"id": "cron_brief_1", "title": "Morning brief", "message_count": 2, "source": "cron"}]},
+        ])
+        self.relay._messages = lambda stored, profile, limit: [
+            {"role": "user", "text": "Write the morning brief."}, {"role": "assistant", "text": "Here it is."},
+        ]
+        self.assertEqual(await self.relay.check_recent_replies(), 0)
+        self.relay._reply_check_at = 0
+        self.assertEqual(await self.relay.check_recent_replies(), 1)
+        self.assertEqual(self.pushes[0]["kind"], "cron")
+        self.assertEqual(self.pushes[0]["title"], "Ada · Morning brief")
+        self.assertIn("Here it is.", self.pushes[0]["body"])
+
+    async def test_a_running_turn_waits_until_it_finishes(self) -> None:
+        self.relay.gw = ScriptedGateway([
+            {"sessions": [{"id": "chat-2", "title": "Ship", "message_count": 1, "source": "gui"}]},
+            {"sessions": [{"id": "chat-2", "title": "Ship", "message_count": 3, "source": "gui"}]},
+        ])
+        self.relay._messages = lambda stored, profile, limit: [
+            {"role": "user", "text": "ship it"}, {"role": "assistant", "text": "Shipped."},
+        ]
+        self.relay._live_running = {"chat-2"}
+        self.assertEqual(await self.relay.check_recent_replies(), 0)
+        self.relay._live_running = set()
+        self.relay._reply_check_at = 0
+        self.assertEqual(await self.relay.check_recent_replies(), 1)
+        self.assertIn("Shipped.", self.pushes[0]["body"])
+
+
 if __name__ == "__main__":
     unittest.main()

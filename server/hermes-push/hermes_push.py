@@ -5,8 +5,9 @@ Runs next to YOUR Hermes install. It connects to your gateway's /api/ws as an or
 client, watches live sessions, and sends Apple Push Notifications to the devices that the
 iOS app registered under <HERMES_HOME>/push/devices/*.json.
 
-Pushes: approval waiting, clarify/secret question waiting, turn finished, turn error,
-cron session finished. Live Activities registered by the app are ended when the turn ends.
+Pushes: approval waiting, clarify/secret question waiting, a response, a scheduled brief
+or digest (the Inbox, or a cron run), turn error. Live Activities registered by the app
+are ended when the turn ends.
 
 Configuration (environment variables, all HERMES_PUSH_*):
   HERMES_PUSH_GATEWAY_URL          e.g. http://127.0.0.1:9119 (local) or https://hermes.example.com
@@ -54,7 +55,7 @@ except ImportError as exc:  # pragma: no cover
 log = logging.getLogger("hermes-push")
 
 # Keep in step with plugin/vory-push/plugin.yaml; the app compares the two.
-VERSION = "1.0.39"
+VERSION = "1.0.42"
 USER_AGENT = f"Vory-Push/{VERSION} (Hermes companion)"
 try:
     # Fingerprint of the code actually running: the app compares it with the copy it ships, so a
@@ -259,6 +260,28 @@ def devices_dir() -> Path:
     return home / "push" / "devices"
 
 
+def webapp_token_path() -> Path:
+    """The Webapp's session token, which a gateway after Hermes's update signs its own browser in with."""
+    home = Path(env("HERMES_HOME") or Path.home() / ".hermes")
+    return home / "webapp" / "session-token"
+
+
+#: Hermes's own form of a Webapp session token.
+_WEBAPP_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+#: The only hosts whose refusal is answered with this machine's Webapp token, by the URL's literal host.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+#: What the app shows when the configured session token was refused and this machine's Webapp token can't stand in.
+#: ("rejected", not "refused": describe_error reads "refused" as nothing listening.)
+REFUSED_SESSION_TOKEN = "the gateway rejected the companion's session token: set the companion up again from the app's Companion screen"
+
+_CREDENTIAL_IN_URL = re.compile(r"([?&](?:token|ticket)=)[^&\s'\"<>]*")
+
+
+def _scrub(text) -> str:
+    """Strip credentials from error text."""
+    return _CREDENTIAL_IN_URL.sub(r"\1***", str(text))
+
+
 _dup_devices_logged: set = set()
 
 
@@ -450,7 +473,7 @@ def describe_error(exc: BaseException) -> str:
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status:
         return f"WebSocket rejected with HTTP {status}"
-    return text.strip("<>")[:160]
+    return _scrub(text.strip("<>"))[:160]
 
 
 class ConfigChanged(Exception):
@@ -518,6 +541,61 @@ UNKNOWN_CAPABILITIES_HINT = ("vory-push: this Hermes does not know client.capabi
                              "Hermes for approvals that wait.")
 
 
+def cron_job_name(text: str) -> str | None:
+    """The job named by a cron delivery prompt (`[Cronjob "Morning brief" output …]`), else None."""
+    m = re.match(r'\[Cronjob "([^"]+)"', (text or "").lstrip())
+    return m.group(1) if m else None
+
+
+def message_notice(messages: list, *, source: str = "", stored: str = "") -> dict | None:
+    """What a transcript's newest line is worth a push for, or None.
+
+    Only an assistant reply is news. The person's own latest line, a tool row and an empty
+    completion are not. A reply to a scheduled run — the prompt is a cron delivery, or the
+    session itself is one — is that brief. `messages` is oldest-first `{role, text}`."""
+    if not messages:
+        return None
+    last = messages[-1]
+    if not isinstance(last, dict) or last.get("role") != "assistant":
+        return None
+    text = str(last.get("text") or "").strip()
+    if not text:
+        return None
+    user = next((m for m in reversed(messages[:-1]) if isinstance(m, dict) and m.get("role") == "user"), None)
+    job = cron_job_name(str((user or {}).get("text") or ""))
+    scheduled = bool(job) or (source or "") == "cron" or str(stored).startswith("cron_")
+    if scheduled:
+        return {"kind": "cron", "job": job or "Scheduled", "text": text}
+    return {"kind": "turn", "text": text}
+
+
+def inbox_fresh(items: list, settled: set | None) -> tuple[list, set]:
+    """Finished Inbox runs to announce, and the settled ids after this look.
+
+    The first look (`settled is None`) announces nothing: briefs that finished before the
+    companion started are not news. A run first seen while it is still going is not settled,
+    so it is announced once it finishes. Already-read items are skipped — another surface
+    has them."""
+    finished = [i for i in items if isinstance(i, dict) and i.get("session_id") and not i.get("running")]
+    ids = {str(i["session_id"]) for i in finished}
+    if settled is None:
+        return [], ids
+    fresh = [i for i in finished if str(i["session_id"]) not in settled and i.get("unread", True)]
+    return fresh, settled | ids
+
+
+def _flat(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def assistant_tip(messages: list) -> str:
+    """The newest assistant reply in an oldest-first transcript, or "" when there is none."""
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            return str(m.get("text") or "").strip()
+    return ""
+
+
 class Gateway:
     def __init__(self) -> None:
         #: Exactly the URL the user typed in the app; nothing else is tried.
@@ -540,6 +618,10 @@ class Gateway:
             self.headers["Authorization"] = f"Bearer {self.bearer}"
         elif self.token:
             self.headers["X-Hermes-Session-Token"] = self.token
+        #: The configured session token was refused (a 401, or a 4401 close). From then on each request and each
+        #: connect reads this machine's Webapp token, for a loopback URL only. A conf change builds a new Gateway.
+        self.token_refused = False
+        self._said_webapp = False
         self.ws = None
         #: Whether the gateway took client.capabilities (None until connected): an older Hermes
         #: does not know it, and runs on without it (#400).
@@ -548,10 +630,44 @@ class Gateway:
         self._pending: dict[int, asyncio.Future] = {}
         self.events: asyncio.Queue = asyncio.Queue()
 
+    def _note_refused(self) -> None:
+        """The configured session token was refused: a 401, or a 4401 close."""
+        if self.token and not self.bearer:
+            self.token_refused = True
+
+    def _loopback(self) -> bool:
+        """Whether the configured URL's host is literally loopback: no lookup, and no "is this address mine"."""
+        try:
+            return (urllib.parse.urlsplit(self.url).hostname or "") in _LOOPBACK_HOSTS
+        except ValueError:
+            return False
+
+    def _session_token(self) -> str:
+        """The session token to send now: the configured one, or once it's been refused, this machine's Webapp token,
+        read from its file at this moment, and only for a loopback URL. Never kept, written or logged."""
+        if not self.token_refused:
+            return self.token
+        if not self._loopback():
+            raise RuntimeError(REFUSED_SESSION_TOKEN)
+        path = webapp_token_path()
+        try:
+            webapp = path.read_text(encoding="utf-8-sig").strip()
+        except (OSError, UnicodeError):
+            raise RuntimeError(REFUSED_SESSION_TOKEN) from None
+        if not _WEBAPP_TOKEN.fullmatch(webapp) or webapp == self.token:
+            raise RuntimeError(REFUSED_SESSION_TOKEN)
+        if not self._said_webapp:
+            log.warning("the gateway refused the configured session token; using the one in %s", path)
+            self._said_webapp = True
+        return webapp
+
     def _http(self, method: str, path: str, body: dict | None = None, *, _retry: bool = True) -> dict:
         import urllib.error
         import urllib.request
-        req = urllib.request.Request(self.url + path, method=method, headers={**self.headers, "Accept": "application/json", "Content-Type": "application/json"},
+        headers = {**self.headers, "Accept": "application/json", "Content-Type": "application/json"}
+        if self.token_refused:
+            headers["X-Hermes-Session-Token"] = self._session_token()
+        req = urllib.request.Request(self.url + path, method=method, headers=headers,
                                      data=json.dumps(body).encode() if body is not None else None)
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
@@ -559,6 +675,12 @@ class Gateway:
         except urllib.error.HTTPError as exc:
             if exc.code == 401 and _retry and self.refresh_token and self.refresh():
                 return self._http(method, path, body, _retry=False)
+            if exc.code == 401 and self.token and not self.bearer:
+                # Once with this machine's Webapp token; a refusal of that one too says to set the companion up again.
+                if _retry and not self.token_refused:
+                    self._note_refused()
+                    return self._http(method, path, body, _retry=False)
+                raise RuntimeError(REFUSED_SESSION_TOKEN) from None
             raise
 
     def refresh(self) -> bool:
@@ -572,7 +694,7 @@ class Gateway:
             with urllib.request.urlopen(req, timeout=20) as r:
                 data = json.loads(r.read().decode())
         except Exception as exc:  # noqa: BLE001
-            log.warning("token refresh failed: %s", exc)
+            log.warning("token refresh failed: %s", _scrub(exc))
             return False
         access = data.get("access_token") or ""
         if not access:
@@ -589,24 +711,33 @@ class Gateway:
     def _ws_for(self, base: str) -> tuple[str, str]:
         """WebSocket URL (with credential) for one base URL, plus how it authenticates. ``self.url``
         must already be ``base`` so the ticket request goes to the same place."""
+        import urllib.error
         scheme = "wss" if base.startswith("https") else "ws"
         ws_base = scheme + base[base.index("://"):] + "/api/ws"
         if self.bearer:
-            import urllib.error
             try:
                 ticket = self._http("POST", "/api/auth/ws-ticket", {})["ticket"]
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace")[:300].lower()
-                hint = " (Cloudflare refused it — the companion needs the Access service token, or use a loopback URL)" if "cloudflare" in body or "cf-" in body \
-                    else " (sign-in rejected — sign in for the companion again)" if exc.code in (401, 403) else ""
+                hint = " (Cloudflare blocked it: the companion needs the Access service token, or use a loopback URL)" if "cloudflare" in body or "cf-" in body \
+                    else " (sign-in rejected: sign in for the companion again. A Hermes update can end every sign-in once.)" if exc.code in (401, 403) else ""
                 raise RuntimeError(f"HTTP {exc.code} {exc.reason}{hint}") from None
             except urllib.error.URLError as exc:
                 raise RuntimeError(describe_error(exc)) from None
-            return f"{ws_base}?ticket={ticket}", "companion bearer"
-        return f"{ws_base}?token={self.token}", "session token"
+            return f"{ws_base}?ticket={urllib.parse.quote(ticket, safe='')}", "companion bearer"
+        token = self._session_token()
+        how = "Webapp session token" if self.token_refused else "session token"
+        return f"{ws_base}?token={urllib.parse.quote(token, safe='')}", how
 
-    async def connect(self) -> None:
-        """Connect to the configured URL; the error says what that URL answered, for the app."""
+    async def connect(self, *, _again: bool = True) -> None:
+        """Connect to the configured URL; the error says what that URL answered, for the app. A refused session token
+        (the upgrade answered 401, or the socket closed 4401) is tried once more at once, with this machine's Webapp
+        token (`_session_token`)."""
+        # A reconnect replaces the socket: the one before it is closed, or it stays open, still
+        # attached to every session it mirrored (so the gateway never reaps them), still pinged,
+        # and its reader still feeding events into the queue next to the new one's.
+        await self.close()
+        refused_before = self.token_refused
         try:
             ready, how = await asyncio.to_thread(self._ws_for, self.url)
             kwargs = {"additional_headers": {k: v for k, v in self.headers.items() if not k.startswith("Authorization") and k != "X-Hermes-Session-Token"},
@@ -614,9 +745,13 @@ class Gateway:
             # A hung upgrade (tunnel, half-open socket) must not freeze the relay without a heartbeat.
             self.ws = await asyncio.wait_for(websockets.connect(ready, **kwargs), timeout=30)
         except Exception as exc:  # noqa: BLE001
+            if getattr(getattr(exc, "response", None), "status_code", None) == 401:
+                self._note_refused()
+            if _again and self.token_refused and not refused_before:
+                return await self.connect(_again=False)
             raise ConnectionError(f"{self.url}: {describe_error(exc)}") from None
         self.transport = f"{self.url} ({how})"
-        asyncio.create_task(self._reader())
+        asyncio.create_task(self._reader(self.ws))
         # Advertise that server→client requests may be sent to this socket. The companion never
         # ANSWERS one (see _reader): the phone does, or the request waits in the gateway's
         # open_requests for the phone's next resume. Without this, an approval raised while the
@@ -628,6 +763,15 @@ class Gateway:
             await self.call("client.capabilities", {"server_requests": True})
             self.server_requests = True
         except Exception as exc:  # noqa: BLE001
+            # Closed 4401 after the accept: the gateway refused the session token.
+            if getattr(self.ws, "close_code", None) == 4401:
+                self._note_refused()
+                if _again and self.token_refused and not refused_before:
+                    # The refused socket's reader has put its "closed" already: it isn't news for the next socket.
+                    self.events = asyncio.Queue()
+                    return await self.connect(_again=False)
+                if self.token_refused:
+                    raise ConnectionError(f"{self.url}: {REFUSED_SESSION_TOKEN}") from None
             if not is_unknown_method(exc):
                 raise
             if self.server_requests is not False:
@@ -635,9 +779,19 @@ class Gateway:
             self.server_requests = False
         self.requests: asyncio.Queue = asyncio.Queue()
 
-    async def _reader(self) -> None:
+    async def close(self) -> None:
+        ws, self.ws = self.ws, None
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _reader(self, ws) -> None:
         try:
-            async for raw in self.ws:
+            async for raw in ws:
+                if ws is not self.ws:
+                    break  # replaced: what it still had buffered is not news
                 for line in str(raw).splitlines():
                     if not line.strip():
                         continue
@@ -660,8 +814,20 @@ class Gateway:
                         # the relay loop as a request event.
                         await self.events.put({"type": "__request__", "id": msg["id"], "method": msg["method"], "params": msg.get("params") or {}})
         except Exception as exc:  # noqa: BLE001
-            log.warning("ws reader ended: %s", exc)
-        await self.events.put({"type": "__closed__"})
+            log.warning("ws reader ended: %s", _scrub(exc))
+        # Only the current socket's end is news. A socket released on purpose (ReleaseIdle, a
+        # config reload) finishes closing after its replacement is up; its "closed" read as the
+        # new socket's made the relay reconnect again without closing that one, leaking one
+        # healthy, attached socket per idle release (every 10 min by default).
+        if ws is self.ws:
+            if getattr(ws, "close_code", None) == 4401:
+                # The session token was refused: a call waiting on this socket fails now, not at its timeout.
+                self._note_refused()
+                for fut in self._pending.values():
+                    if not fut.done():
+                        fut.set_exception(ConnectionError("socket closed 4401"))
+                self._pending.clear()
+            await self.events.put({"type": "__closed__"})
 
     async def call(self, method: str, params: dict | None = None, timeout: float = 60) -> dict:
         self._id += 1
@@ -687,6 +853,20 @@ class Relay:
         self._last_running_at = time.time()
         self.last_test: dict = {}                # last_test_nonce / last_test_devices / last_test_at, for the heartbeat
         self.last_la: dict = {}                  # what the last Live Activity push was and what the relay said
+        self._live_running: set = set()
+        self._quiet_checks = False
+        self._inbox_settled: dict[str, set] = {}
+        self._inbox_unsupported = False
+        self._inbox_check_at = 0.0
+        self._reply_counts: dict[str, dict] = {}
+        self._reply_baseline: set = set()
+        self._reply_check_at = 0.0
+        #: stored id → newest assistant text already seen, so a tool row that bumps the count
+        #: does not announce the reply again.
+        self._reply_tips: dict[str, str] = {}
+        #: stored session id → the response text last pushed, so a brief announced from the live
+        #: turn and again from the Inbox (whitespace collapsed) is one notification.
+        self._pushed_text: dict[str, str] = {}
 
     def _status(self, **fields) -> None:
         # Whether the gateway takes client.capabilities, for the app's Companion settings (#400).
@@ -1200,11 +1380,105 @@ class Relay:
     _turn_pushed_at: dict[str, float] = {}
     _bot_chat_check_at = 0.0
 
+    def _overlaps_recent(self, stored: str, text: str, window: float = 90) -> bool:
+        """True when this session was pushed in the last `window` seconds and the two texts are
+        the same news: the Inbox preview is the response with its whitespace collapsed."""
+        prev = self._pushed_text.get(str(stored))
+        if not prev or time.time() - self._turn_pushed_at.get(str(stored), 0) > window:
+            return False
+        a, b = _flat(prev), _flat(text)
+        if not a or not b:
+            return False
+        n = min(80, len(a), len(b))
+        return a[:n] == b[:n]
+
+    def _mark_pushed(self, stored: str, text: str) -> None:
+        now = time.time()
+        stored = str(stored)
+        self._turn_pushed_at[stored] = now
+        self._pushed_text[stored] = text
+        self._finish_pushed[(stored, hashlib.sha1(text.encode("utf-8", "replace")).hexdigest())] = now
+
+    def _announce_message(self, profile: str | None, stored: str, chat_title: str, notice: dict) -> bool:
+        """Push one response or scheduled brief. False when this text was just announced."""
+        text = str(notice.get("text") or "").strip()
+        if not text or self._overlaps_recent(stored, text):
+            return False
+        bot = (self.labels.get(profile, profile) if profile else None) or "Hermes"
+        if notice.get("kind") == "cron":
+            job = str(notice.get("job") or "Scheduled")
+            title, body, kind = f"{bot} · {job}", text[:300], "cron"
+            extra = {"job": job}
+        else:
+            title, body, kind = bot, (f"{chat_title}: {text[:300]}" if chat_title else text[:300]), "turn"
+            extra = {}
+        self._mark_pushed(stored, text)
+        self.push_all(kind, title, body,
+                      {"session_id": stored, "profile": profile or "default", "title": chat_title, "text": text[:1200], **extra},
+                      collapse=f"turn-{stored}")
+        return True
+
+    async def check_quiet_messages(self) -> None:
+        """Responses and scheduled briefs that no live event delivers: the Inbox, a Bot Chat that
+        is not open, and a chat this socket is not streaming. One check at a time; the next poll
+        picks up anything that arrived during this one."""
+        if self._quiet_checks:
+            return
+        self._quiet_checks = True
+        try:
+            for check in (self.check_inbox, self.check_bot_chats, self.check_recent_replies):
+                try:
+                    await check()
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("%s: %s", check.__name__, exc)
+        finally:
+            self._quiet_checks = False
+
+    async def check_inbox(self) -> int:
+        """A scheduled brief filed into the profile's Inbox (`deliver=inbox`, the Desktop/Web
+        default). `inbox.list` is the gateway's own word that a run finished. The first look is
+        a baseline. An older Hermes without the method keeps the cron-session path."""
+        if self._inbox_unsupported:
+            return 0
+        now = time.time()
+        if now - self._inbox_check_at < 2:
+            return 0
+        self._inbox_check_at = now
+        pushed = 0
+        for name in list(self.labels) or [None]:
+            params: dict = {"limit": 50}
+            if name:
+                params["profile"] = name
+            try:
+                listed = await asyncio.wait_for(self.gw.call("inbox.list", params), timeout=5)
+            except Exception as exc:  # noqa: BLE001
+                if is_unknown_method(exc):
+                    if not self._inbox_unsupported:
+                        log.info("this Hermes has no Inbox; scheduled briefs stay on the cron path")
+                    self._inbox_unsupported = True
+                    return pushed
+                log.debug("inbox.list failed for %s: %s", name, exc)
+                continue
+            items = listed.get("items") if isinstance(listed, dict) else None
+            if not isinstance(items, list):
+                continue
+            key = name or ""
+            had = key in self._inbox_settled
+            fresh, settled = inbox_fresh(items, self._inbox_settled[key] if had else None)
+            self._inbox_settled[key] = settled
+            for item in fresh:
+                sid = str(item["session_id"])
+                job = str(item.get("job_name") or item.get("job_id") or "Scheduled")
+                preview = str(item.get("preview") or "").strip() or "Finished"
+                if self._announce_message(name, sid, job, {"kind": "cron", "job": job, "text": preview}):
+                    log.info("scheduled brief %s (%s): pushed", job, sid[:12])
+                    pushed += 1
+        return pushed
+
     async def check_bot_chats(self) -> int:
-        """A cron job delivered into a Bot Chat (`--deliver bot-chat:<profile>`) runs a turn there
-        that no event announces when the chat is not live: the Bot Chat simply grows. Compare each
-        profile's Bot Chat with the last look and push the new reply when the prompt that led to
-        it was a cron delivery. Runs after each poll and on sessions.changed."""
+        """A turn that lands in a Bot Chat while that chat is not live: no event announces it, the
+        chat simply grows. Push when the new line is a response, or a scheduled brief delivered
+        there (`--deliver bot-chat`). The first look is a baseline."""
         now = time.time()
         if now - self._bot_chat_check_at < 2:
             return 0
@@ -1220,26 +1494,99 @@ class Relay:
             old = before.get(name)
             rid = str(bc.get("resolved_id") or bc.get("id"))
             count = int(bc.get("message_count") or 0)
-            if old is None or count <= int(old.get("message_count") or 0):
+            if old is None:
+                # Remember the reply already in the chat so the next growth is the only news.
+                self._reply_tips[rid] = assistant_tip(self._messages(rid, name, 6))
+                continue
+            if count <= int(old.get("message_count") or 0):
                 continue
             key = (rid, count)
             if key in self._bot_chat_pushed or now - self._turn_pushed_at.get(rid, 0) < 20:
                 continue
             msgs = self._messages(rid, name, 6)
-            user = next((m for m in reversed(msgs) if m["role"] == "user"), None)
-            reply = next((m for m in reversed(msgs) if m["role"] == "assistant"), None)
-            if not user or not reply or not user["text"].startswith("[Cronjob "):
-                continue
-            m = re.match(r'\[Cronjob "([^"]+)"', user["text"])
-            job = m.group(1) if m else "cron job"
-            bot = self.labels.get(name, name)
             self._bot_chat_pushed[key] = now
-            self.push_all("cron", f"{bot} · {job}", reply["text"][:300],
-                          {"session_id": rid, "profile": name, "title": "Bot Chat", "text": reply["text"][:1200], "job": job}, collapse=f"cron-{rid}")
-            log.info("cron delivery into %s's Bot Chat (%s): pushed", name, job)
-            pushed += 1
+            tip = assistant_tip(msgs)
+            prev = self._reply_tips.get(rid)
+            self._reply_tips[rid] = tip
+            if prev is not None and tip == prev:
+                continue
+            notice = message_notice(msgs, stored=rid)
+            if notice and self._announce_message(name, rid, "Bot Chat", notice):
+                if notice["kind"] == "cron":
+                    log.info("cron delivery into %s's Bot Chat (%s): pushed", name, notice["job"])
+                else:
+                    log.info("response in %s's Bot Chat: pushed", name)
+                pushed += 1
         if len(self._bot_chat_pushed) > 200:
             self._bot_chat_pushed = {k: t for k, t in self._bot_chat_pushed.items() if now - t < 86400}
+        return pushed
+
+    async def check_recent_replies(self) -> int:
+        """A response or scheduled brief that finished in a chat this socket is not streaming.
+        The first list per profile is a baseline, so chats already there are not re-notified.
+        A session still running is left to message.complete. Bot Chat is handled on its own."""
+        now = time.time()
+        if now - self._reply_check_at < 2:
+            return 0
+        self._reply_check_at = now
+        bot_ids = {str(v) for bc in self.bot_chats.values() for v in (bc.get("id"), bc.get("resolved_id")) if v}
+        attached = {str(v) for a in self.attached.values() for v in (a.get("stored"),) if v}
+        attached |= set(self.attached)
+        pushed = 0
+        for name in list(self.labels) or [None]:
+            params: dict = {"limit": 20}
+            if name:
+                params["profile"] = name
+            try:
+                listed = await asyncio.wait_for(self.gw.call("session.list", params), timeout=5)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("session.list for replies failed (%s): %s", name, exc)
+                continue
+            sessions = [s for s in (listed.get("sessions") or []) if isinstance(s, dict) and s.get("id")]
+            first = name not in self._reply_baseline
+            self._reply_baseline.add(name)
+            seen = self._reply_counts.setdefault(name or "", {})
+            for s in sessions:
+                sid = str(s["id"])
+                rid = str(s.get("resolved_id") or sid)
+                raw_count = s.get("live_message_count") if isinstance(s.get("live_message_count"), int) else s.get("message_count") or 0
+                count = int(raw_count)
+                if sid in bot_ids or rid in bot_ids or sid in attached or rid in attached:
+                    seen[sid] = count
+                    continue
+                if sid in self._live_running or rid in self._live_running:
+                    # Still going: remember it was unseen so the finish counts as growth.
+                    if sid not in seen:
+                        seen[sid] = -1
+                    continue
+                old = seen.get(sid)
+                source = str(s.get("source") or "")
+                scheduled = source == "cron" or sid.startswith("cron_") or rid.startswith("cron_")
+                seen[sid] = count
+                if first or (old is None and not scheduled):
+                    self._reply_tips[rid] = assistant_tip(self._messages(rid, name, 6))
+                    continue
+                if old is not None and count <= old:
+                    continue
+                msgs = self._messages(rid, name, 6)
+                tip = assistant_tip(msgs)
+                prev = self._reply_tips.get(rid)
+                self._reply_tips[rid] = tip
+                # The same reply, with a tool row added after it, is not a new response.
+                if prev is not None and tip == prev:
+                    continue
+                notice = message_notice(msgs, source=source, stored=sid)
+                if notice and notice.get("job") == "Scheduled":
+                    named = str(s.get("title") or "").strip()
+                    if named and named.lower() not in {"hermes", "new chat"}:
+                        notice = {**notice, "job": named}
+                chat_title = str(s.get("title") or "Hermes")
+                if notice and self._announce_message(name, rid, chat_title, notice):
+                    log.info("%s in %s (%s): pushed", "scheduled brief" if notice["kind"] == "cron" else "response", name or "default", rid[:12])
+                    pushed += 1
+            if len(seen) > 400:
+                keep = {str(s["id"]) for s in sessions}
+                self._reply_counts[name or ""] = {k: v for k, v in seen.items() if k in keep}
         return pushed
 
     def _messages(self, stored: str, profile: str | None, limit: int) -> list:
@@ -1253,7 +1600,8 @@ class Relay:
             log.debug("messages fetch failed for %s: %s", stored[:12], exc)
             return []
         out = []
-        for m in snap.get("messages") or []:
+        # Current Hermes pages the rows under `data`; older dashboards used `messages`.
+        for m in snap.get("messages") or snap.get("data") or []:
             if not isinstance(m, dict):
                 continue
             role, text = m.get("role"), m.get("text") or m.get("content")
@@ -1353,6 +1701,9 @@ class Relay:
         self._conf_loaded = conf_mtime()
         while True:
             try:
+                # New code on disk is taken before a connect too, so a relay that can't connect still updates.
+                if code_changed():
+                    raise CodeChanged()
                 if conf_mtime() != self._conf_loaded:
                     log.info("hermes-push.conf changed; reloading")
                     await self._reload_config()
@@ -1378,9 +1729,9 @@ class Relay:
                         except Exception as exc:  # noqa: BLE001
                             log.debug("settle approvals: %s", exc)
                         try:
-                            await self.check_bot_chats()
+                            await self.check_quiet_messages()
                         except Exception as exc:  # noqa: BLE001
-                            log.debug("bot chats: %s", exc)
+                            log.debug("messages: %s", exc)
                         self._maybe_send_test()
                         last_poll = time.time()
                         self._status(connected=True, gateway=self.gw.public_url, transport=self.gw.transport, attached=len(self.attached), devices=len(load_devices(self.gw.url)))
@@ -1411,37 +1762,25 @@ class Relay:
                 # session.info, a sessions.changed) would release again at once: a reconnect loop
                 # that flipped the heartbeat's `connected` and showed as "not running" in the app.
                 self._last_running_at = time.time()
-                try:
-                    if self.gw.ws:
-                        await self.gw.ws.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                await self.gw.close()
                 backoff = 1
             except CodeChanged:
                 log.info("hermes_push.py changed on disk; handing over to the new code")
-                try:
-                    if self.gw.ws:
-                        await self.gw.ws.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                await self.gw.close()
                 self._status(connected=False, gateway=self.gw.public_url, transport=self.gw.transport, error="reloading new code…")
                 raise
             except Exception as exc:  # noqa: BLE001
-                log.warning("disconnected: %s; retrying in %ss", exc, backoff)
-                self._status(connected=False, gateway=self.gw.public_url, transport=self.gw.transport, error=str(exc)[:400])
-                # Back off, but wake early when the app drops a new config in.
+                log.warning("disconnected: %s; retrying in %ss", _scrub(exc), backoff)
+                self._status(connected=False, gateway=self.gw.public_url, transport=self.gw.transport, error=_scrub(exc)[:400])
+                # Back off, but wake early when the app drops a new config in, or new code.
                 for _ in range(backoff):
                     await asyncio.sleep(1)
-                    if conf_mtime() != self._conf_loaded:
+                    if conf_mtime() != self._conf_loaded or code_changed():
                         break
                 backoff = min(30, backoff * 2)
 
     async def _reload_config(self) -> None:
-        try:
-            if self.gw.ws:
-                await self.gw.ws.close()
-        except Exception:  # noqa: BLE001
-            pass
+        await self.gw.close()
         _CONF.clear()
         _load_conf()
         while True:
@@ -1465,7 +1804,9 @@ class Relay:
         window (long-press) shows `text` in full, the chat under `title`, and the exchanges that led
         up to it (`thread`, fetched here with a short timeout)."""
         title = a["title"]; bot = a.get("bot") or a.get("profile", "Hermes")
-        err = p.get("error")
+        # After Hermes's update a failed turn sends no error string: status "error" and an empty text. Its codes are
+        # never shown; a failed turn that left its own words is pushed as those words, as before.
+        err = p.get("error") or ("The turn failed." if p.get("status") == "error" and not str(p.get("text") or "").strip() else None)
         stored = str(a.get("stored", sid))
         fkey = (stored, hashlib.sha1((str(p.get("text") or "") + str(err or "")).encode("utf-8", "replace")).hexdigest())
         now = time.time()
@@ -1488,13 +1829,20 @@ class Relay:
                           {**self.meta(sid), "title": title, "text": str(err)[:1200], "thread": thread}, collapse=f"turn-{stored}")
         else:
             text = p.get("text") if isinstance(p.get("text"), str) else ""
-            # A scheduled run's own session is named cron_<job>_<time> (the live list has no source).
-            is_cron = a.get("source") == "cron" or str(a.get("stored", "")).startswith("cron_")
-            label = "cron job finished" if is_cron else title
-            self._turn_pushed_at[str(a.get("stored", sid))] = time.time()
-            self.push_all("cron" if is_cron else "turn", f"{bot} · {label}" if is_cron else bot,
-                          f"{title}: {(text or 'Done')[:300]}",
-                          {**self.meta(sid), "title": title, "text": (text or "Done")[:1200], "thread": thread}, collapse=f"turn-{stored}")
+            # An empty completion is not a response. A brief already announced from the Inbox
+            # (its preview is this text with the whitespace collapsed) is not sent twice.
+            if not text.strip():
+                log.info("finish of %s had no reply to send", stored[:12])
+            elif self._overlaps_recent(stored, text):
+                log.info("finish of %s already announced: skipped", stored[:12])
+            else:
+                # A scheduled run's own session is named cron_<job>_<time> (the live list has no source).
+                is_cron = a.get("source") == "cron" or str(a.get("stored", "")).startswith("cron_")
+                label = "cron job finished" if is_cron else title
+                self._mark_pushed(stored, text)
+                self.push_all("cron" if is_cron else "turn", f"{bot} · {label}" if is_cron else bot,
+                              f"{title}: {text[:300]}",
+                              {**self.meta(sid), "title": title, "text": text[:1200], "thread": thread}, collapse=f"turn-{stored}")
 
     async def _recent_thread(self, sid: str, a: dict) -> list:
         """Up to three earlier messages of the session (user and assistant text only, shortened) for
@@ -1511,7 +1859,7 @@ class Relay:
             log.debug("thread fetch failed for %s: %s", sid[:12], exc)
             return []
         out = []
-        for m in snap.get("messages") or []:
+        for m in snap.get("messages") or snap.get("data") or []:
             if not isinstance(m, dict):
                 continue
             role, text = m.get("role"), m.get("text") or m.get("content")
@@ -1583,14 +1931,22 @@ class Relay:
             self._la_usage_event(sid, a, p.get("usage") if isinstance(p.get("usage"), dict) else p)
             return
         if kind == "sessions.changed":
-            asyncio.create_task(self.check_bot_chats())
+            asyncio.create_task(self.check_quiet_messages())
             return
         if kind == "message.complete" and not a and sid:
             # A chat that started since the last discovery poll: attach now so its finish still
             # ends the phone's Live Activity and sends the alert.
             asyncio.create_task(self._attach_then_handle(sid, ev))
             return
-        if kind == "session.title" and a:
+        # After Hermes's update an approval and a question come as events, keyed by prompt_id (the request id the
+        # pending rows carry). `notified` keys them and the server requests alike, so one prompt pushes once.
+        if kind == "approval.request" and (rid := str(p.get("prompt_id") or "")):
+            self.handle_request(sid, rid, "approval", {**p, "request_id": rid})
+            return
+        if kind == "clarify.request" and (rid := str(p.get("prompt_id") or "")):
+            self.handle_request(sid, rid, "clarify", p)
+            return
+        if kind in ("session.title", "session.info") and a:
             a["title"] = p.get("title") or a["title"]
         elif kind == "message.complete" and a:
             self.la_phase.pop(sid, None)
@@ -1603,10 +1959,13 @@ class Relay:
             asyncio.create_task(self._finish_turn(sid, a, p))
         elif kind == "error" and a:
             self.push_all("error", f"{a.get('bot') or a.get('profile', 'Hermes')} · error", f"{a['title']}: {str(p.get('message', ''))[:180]}", self.meta(sid), collapse=f"err-{sid}")
-        elif kind == "request.cancel":
-            self.notified.discard(p.get("id", ""))
-            if p.get("id", "") in self.open_approvals:
-                self.settle_approval(p.get("id", ""), "withdrawn")
+        elif kind in ("request.cancel", "approval.settled", "clarify.settled"):
+            # A server request withdrawn (`id`), or an approval or question settled after Hermes's update (`prompt_id`).
+            rid = p.get("id", "") if kind == "request.cancel" else str(p.get("prompt_id") or "")
+            self.notified.discard(rid)
+            if rid in self.open_approvals:
+                answered = kind != "request.cancel" and approval_answered_by(rid, self.open_approvals[rid]["req"])
+                self.settle_approval(rid, "answered" if answered else "withdrawn")
             # The ask was answered (from the phone, or elsewhere): the Live Activity stops asking.
             if a and self.la_phase.get(sid):
                 phase = self.la_phase[sid][0]

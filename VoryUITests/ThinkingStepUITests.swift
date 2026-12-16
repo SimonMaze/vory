@@ -1,12 +1,12 @@
 import XCTest
 
 /// #424: a model that thinks before each tool call and says nothing between them (the mock's
-/// `steps N`). Each step's reasoning stays as a folded card in its place while the turn runs and
-/// after it (a step's card went the moment its tool began), the same after the chat is read again
-/// from the gateway (back from the background), and with reasoning hidden in Settings the steps
-/// leave no row at all. The cached copy and both shapes of the history are ThinkingStepTests' (the
+/// `steps N`). The whole run is one accordion, closed, while the turn runs and after it, the
+/// same after the chat is read again from the gateway (back from the background). With reasoning
+/// hidden in Settings the thoughts are not in it, and the tool calls are still that one accordion.
+/// The cached copy and both shapes of the history are ThinkingStepTests' (the
 /// mock does not list a chat started here, so a cold launch cannot reopen it from the list). Each row is an
-/// element named "thread.row.<kind>"; a step's card is "thread.row.reasoning". Skipped unless
+/// element named "thread.row.<kind>"; the accordion is "thread.row.steps". Skipped unless
 /// HERMES_E2E_URL / HERMES_E2E_TOKEN are set; HERMES_E2E_BUNDLE picks the copy (the demo).
 @MainActor
 final class ThinkingStepUITests: XCTestCase {
@@ -83,15 +83,15 @@ final class ThinkingStepUITests: XCTestCase {
         try launch()
         var midTurn = 0
         runSteps(4) {
-            // While the turn runs: once the second step's tool has begun, the first step's card is still there.
+            // While the turn runs: once a tool has begun, the steps are one accordion, not a card per step.
             let deadline = Date().addingTimeInterval(40)
-            while Date() < deadline, self.rows("tool") < 2 { self.pause(0.3) }
-            midTurn = self.rows("reasoning")
+            while Date() < deadline, self.rows("steps") < 1 { self.pause(0.3) }
+            midTurn = self.rows("steps")
         }
-        XCTAssertGreaterThanOrEqual(midTurn, 1, "a step's reasoning went when its tool began")
-        XCTAssertEqual(rows("reasoning"), 4, "not one card per step after the turn")
-        XCTAssertEqual(rows("tool"), 4)
-        // The reply is one row; the cards are not replies.
+        XCTAssertGreaterThanOrEqual(midTurn, 1, "the steps were not one accordion while the turn ran")
+        XCTAssertEqual(rows("steps"), 1, "the steps did not stay one accordion after the turn")
+        XCTAssertEqual(rows("tool"), 0, "a tool call took a row of its own")
+        XCTAssertEqual(rows("reasoning"), 0, "a step's reasoning took a row of its own")
         XCTAssertEqual(rows("reply"), 1, "a step's card counted as a reply")
         shot("424-steps-after-turn")
 
@@ -107,7 +107,8 @@ final class ThinkingStepUITests: XCTestCase {
         app.activate()
         pause(6)
         print("C424 after the re-read: turn statistics \(statsBefore) -> \(stats.count)")
-        XCTAssertEqual(rows("reasoning"), 4, "the cards are not the same after the chat was read again")
+        XCTAssertEqual(rows("steps"), 1, "the accordion is not the same after the chat was read again")
+        XCTAssertEqual(rows("reasoning"), 0)
         XCTAssertEqual(rows("reply"), 1)
 
         shot("424-steps-after-return")
@@ -117,7 +118,8 @@ final class ThinkingStepUITests: XCTestCase {
         try launch(["-chat.showReasoning", "<false/>"])
         runSteps(4)
         XCTAssertEqual(rows("reasoning"), 0, "a step's card is laid out with reasoning hidden")
-        XCTAssertEqual(rows("tool"), 4)
+        XCTAssertEqual(rows("steps"), 1, "the tool calls are not the one accordion")
+        XCTAssertEqual(rows("tool"), 0)
         XCTAssertEqual(rows("reply"), 1)
         XCTAssertFalse(app.buttons["Show reasoning"].firstMatch.exists)
         shot("424-steps-reasoning-hidden")

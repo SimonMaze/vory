@@ -204,8 +204,8 @@ final class ThreadLayoutUITests: XCTestCase {
     }
 
     /// The same, with every tool call carrying the same id, as from a provider that numbers its
-    /// calls per response and a gateway that passes the id through (#410): each call is still a
-    /// row of its own, and no row lands on another.
+    /// calls per response and a gateway that passes the id through (#410): the calls share one
+    /// accordion instead of a row each, and no row lands on another.
     func testRowsNeverOverlapWhenToolCallsShareAnID() throws {
         guard let (url, token) = env else { throw XCTSkip("HERMES_E2E_URL / HERMES_E2E_TOKEN not set") }
         continueAfterFailure = false
@@ -215,9 +215,11 @@ final class ThreadLayoutUITests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 60)
         newChat.tap()
         for n in 1...2 { streamTurn(n, prompt: "tools same ids", dockCheck: false) }
+        let steps = threadRows().filter { $0.id == "thread.row.steps" }.count
         let tools = threadRows().filter { $0.id == "thread.row.tool" }.count
-        print("THREAD-LAYOUT same ids: checks \(checks), problems \(problems.count), tool rows \(tools)")
-        XCTAssertGreaterThan(tools, 6, "the calls that share an id are not each a row")
+        print("THREAD-LAYOUT same ids: checks \(checks), problems \(problems.count), step rows \(steps), tool rows \(tools)")
+        XCTAssertGreaterThan(steps, 0, "the calls that share an id are not one accordion")
+        XCTAssertEqual(tools, 0, "a tool call took a row of its own")
         XCTAssertGreaterThan(checks, 10, "too few checks to mean anything")
         XCTAssertTrue(problems.isEmpty, "rows drawn over each other:\n" + problems.prefix(20).joined(separator: "\n"))
     }
@@ -273,7 +275,8 @@ final class ThreadLayoutUITests: XCTestCase {
         newChat.tap()
 
         for n in 1...3 { streamTurn(n) }
-        XCTAssertGreaterThan(threadRows().filter { $0.id == "thread.row.tool" }.count, 6, "the tool cards are not on screen as rows")
+        XCTAssertGreaterThan(threadRows().filter { $0.id == "thread.row.steps" }.count, 0, "the turn's steps are not one accordion")
+        XCTAssertEqual(threadRows().filter { $0.id == "thread.row.tool" }.count, 0, "a tool call took a row of its own")
 
         // Up the thread and back: rows the lazy stack draws for the first time must not land on
         // their neighbours either.

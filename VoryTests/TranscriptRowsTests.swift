@@ -78,65 +78,92 @@ import Testing
     }
     #endif
 
-    /// Two items with one id (a tool call the gateway sent twice) are still two rows with ids of
-    /// their own: rows that share an id can be laid out one over the other. A terminal call is not
-    /// the example: consecutive terminal outputs share one row.
+    /// Two items with one id (a tool call the gateway sent twice) never become two rows with that
+    /// id: rows that share an id can be laid out one over the other. Consecutive calls are one
+    /// accordion. A reply between them keeps two rows, and the second id is made distinct.
     @Test func rowsNeverShareAnID() {
         let at = Date(timeIntervalSince1970: 1_800_000_000)
-        let tool = ToolActivity(id: "x", name: "read_file")
-        let items = [TranscriptItem(id: "u1", kind: .user(text: "go", attachments: []), timestamp: at),
+        let tool = ToolActivity(id: "x", name: "read_file", status: .done)
+        let together = [TranscriptItem(id: "u1", kind: .user(text: "go", attachments: []), timestamp: at),
+                        TranscriptItem(id: "tool-x", kind: .tool(tool), timestamp: at),
+                        TranscriptItem(id: "tool-x", kind: .tool(tool), timestamp: at),
+                        TranscriptItem(id: "a1", kind: .assistant(text: "done", reasoning: nil, streaming: false), timestamp: at)]
+        let folded = TranscriptRowModel.build(together, now: at)
+        #expect(folded.map(\.id) == ["u1", "tool-x", "a1"])
+        #expect(Set(folded.map(\.id)).count == folded.count)
+        #expect(folded[1].steps?.count == 2)
+
+        let apart = [TranscriptItem(id: "u1", kind: .user(text: "go", attachments: []), timestamp: at),
                      TranscriptItem(id: "tool-x", kind: .tool(tool), timestamp: at),
+                     TranscriptItem(id: "a1", kind: .assistant(text: "halfway", reasoning: nil, streaming: false), timestamp: at),
                      TranscriptItem(id: "tool-x", kind: .tool(tool), timestamp: at),
-                     TranscriptItem(id: "a1", kind: .assistant(text: "done", reasoning: nil, streaming: false), timestamp: at)]
-        let rows = TranscriptRowModel.build(items, now: at)
-        #expect(rows.count == 4)
-        #expect(Set(rows.map(\.id)).count == 4, "every row has its own id")
+                     TranscriptItem(id: "a2", kind: .assistant(text: "done", reasoning: nil, streaming: false), timestamp: at)]
+        let rows = TranscriptRowModel.build(apart, now: at)
+        #expect(rows.count == 5)
+        #expect(Set(rows.map(\.id)).count == 5, "every row has its own id")
         #expect(rows[1].id == "tool-x", "the first keeps its id")
-        #expect(rows.map(\.kindTag) == ["user", "tool", "tool", "reply"])
+        #expect(rows[3].id != "tool-x")
+        #expect(rows.map(\.kindTag) == ["user", "steps", "reply", "steps", "reply"])
     }
 
-    private func term(_ id: String, _ command: String, name: String = "terminal", at: Date) -> TranscriptItem {
-        TranscriptItem(id: id, kind: .tool(ToolActivity(id: id, name: name, context: command, status: .done, resultText: command + " ok")), timestamp: at)
+    private func term(_ id: String, _ command: String, name: String = "terminal", at: Date, status: ToolActivity.Status = .done) -> TranscriptItem {
+        TranscriptItem(id: id, kind: .tool(ToolActivity(id: id, name: name, context: command, status: status, resultText: command + " ok", durationSeconds: 0.4)), timestamp: at)
     }
 
     private func thought(_ id: String, at: Date) -> TranscriptItem {
         TranscriptItem(id: id, kind: .assistant(text: "", reasoning: "Step \(id).", streaming: false), timestamp: at)
     }
 
-    /// Terminal commands between a step's reasoning and the reply are one row, at the first command,
-    /// and that row keeps its id when a later command joins. A reply, another tool, or a message to
-    /// another bot ends the run. One command stays its own card.
-    @Test func terminalOutputsBetweenReasoningAndTheReplyShareOneRow() {
+    /// Thinking and tool calls between replies are one accordion, at the first step, and that row
+    /// keeps its id when a later step joins. A reply or a message to another bot ends the run.
+    @Test func workBetweenRepliesIsOneAccordion() {
         let at = Date(timeIntervalSince1970: 1_800_000_000)
         let early = [thought("r1", at: at), term("t1", "df -h", at: at), thought("r2", at: at)]
         let later = early + [term("t2", "free -h", name: "bash", at: at), thought("r3", at: at), term("t3", "uptime", at: at),
                              TranscriptItem(id: "a1", kind: .assistant(text: "Done.", reasoning: nil, streaming: false), timestamp: at)]
         let before = TranscriptRowModel.build(early, now: at)
-        #expect(before.map(\.id) == ["r1", "t1", "r2"])
-        #expect(before[1].terminalOutputs == nil, "one command stays its own card")
+        #expect(before.map(\.id) == ["r1"])
+        #expect(before[0].steps?.map(\.id) == ["r1", "t1", "r2"])
+        #expect(before[0].kindTag == "steps")
 
         let rows = TranscriptRowModel.build(later, now: at)
-        #expect(rows.map(\.id) == ["r1", "t1", "r2", "r3", "a1"], "later commands join the first row, and the reasoning stays put")
-        #expect(rows[1].terminalOutputs?.map(\.context) == ["df -h", "free -h", "uptime"])
-        #expect(rows[1].kindTag == "tool")
-        #expect(rows.map(\.id).filter { $0 == "t1" }.count == 1)
+        #expect(rows.map(\.id) == ["r1", "a1"], "later steps join the first row")
+        #expect(rows[0].steps?.map(\.id) == ["r1", "t1", "r2", "t2", "r3", "t3"])
+        #expect(rows.map(\.id).filter { $0 == "r1" }.count == 1)
+        let summary = WorkStepSummary.make(rows[0].steps ?? [])
+        #expect(summary.title == "6 steps")
+        #expect(summary.detail == "terminal · bash")
+        #expect(summary.spoken == "6 steps, done. terminal · bash")
 
-        // A reply, then more commands: a new run.
+        // A reply, then more commands: a new accordion.
         let split = later + [term("t4", "ls", at: at), term("t5", "pwd", at: at)]
         let again = TranscriptRowModel.build(split, now: at)
-        #expect(again.map(\.id) == ["r1", "t1", "r2", "r3", "a1", "t4"])
-        #expect(again[5].terminalOutputs?.map(\.context) == ["ls", "pwd"])
+        #expect(again.map(\.id) == ["r1", "a1", "t4"])
+        #expect(again[2].steps?.map(\.id) == ["t4", "t5"])
+        #expect(WorkStepSummary.make(again[2].steps ?? []).title == "2 steps")
 
-        // Another tool between commands leaves each run on its own.
-        let other = ToolActivity(id: "read", name: "read_file", context: "/etc/hosts")
-        let broken = [term("t1", "df -h", at: at),
-                      TranscriptItem(id: "read", kind: .tool(other), timestamp: at),
-                      term("t2", "free -h", at: at)]
-        let parts = TranscriptRowModel.build(broken, now: at)
-        #expect(parts.map(\.id) == ["t1", "read", "t2"])
-        #expect(parts.allSatisfy { $0.terminalOutputs == nil })
+        // One command is still the accordion, titled with the tool.
+        let alone = TranscriptRowModel.build([term("t1", "df -h", at: at)], now: at)
+        #expect(alone.map(\.id) == ["t1"])
+        #expect(alone[0].steps?.count == 1)
+        #expect(WorkStepSummary.make(alone[0].steps ?? []).title == "terminal")
 
-        // A terminal call that messages another bot is not output to fold in.
+        // A tool still running reads as Working, not as a finished count.
+        let live = WorkStepSummary.make([thought("r1", at: at), term("t1", "df -h", at: at, status: .running)])
+        #expect(live.title == "Working")
+        #expect(live.detail == "terminal")
+        #expect(live.spoken == "Working. terminal")
+
+        // Another tool between commands stays in the same accordion: it is a step too.
+        let other = ToolActivity(id: "read", name: "read_file", context: "/etc/hosts", status: .done)
+        let together = [term("t1", "df -h", at: at),
+                        TranscriptItem(id: "read", kind: .tool(other), timestamp: at),
+                        term("t2", "free -h", at: at)]
+        let parts = TranscriptRowModel.build(together, now: at)
+        #expect(parts.map(\.id) == ["t1"])
+        #expect(parts[0].steps?.map(\.id) == ["t1", "read", "t2"])
+
+        // A terminal call that messages another bot is not a step to fold in.
         let sent = ToolActivity(id: "dm", name: "terminal", context: "hermes -p work chat -q \"Message from 🤖 default: hold the export\"")
         #expect(sent.delivery != nil)
         let withNote = [term("t1", "df -h", at: at),
@@ -144,7 +171,13 @@ import Testing
                         term("t2", "free -h", at: at)]
         let noted = TranscriptRowModel.build(withNote, now: at)
         #expect(noted.map(\.id) == ["t1", "dm", "t2"])
-        #expect(noted.allSatisfy { $0.terminalOutputs == nil })
+        #expect(noted.map(\.kindTag) == ["steps", "tool", "steps"])
+
+        // Only thoughts: one Reasoning accordion, and it is not a reply.
+        let thoughts = TranscriptRowModel.build([thought("r1", at: at), thought("r2", at: at)], now: at)
+        #expect(thoughts.map(\.kindTag) == ["steps"])
+        #expect(WorkStepSummary.make(thoughts[0].steps ?? []).title == "Reasoning · 2")
+        #expect(thoughts[0].lastOfRun == false)
     }
 
     /// Only the newest row fades in, and only once the chat has opened; an empty reply never

@@ -1899,7 +1899,7 @@ struct RowContext: Equatable {
                       onSelectText: actions.onSelectText,
                       onShowAll: actions.onShowAll, botLabel: botLabel,
                       toolOpen: openTools.contains(id), setToolOpen: { actions.setToolOpen(id, $0) },
-                      terminalOutputs: row.terminalOutputs,
+                      terminalOutputs: row.terminalOutputs, steps: row.steps,
                       showToolOutput: showToolOutput, compactTools: compactTools, wide: wide, maxBubble: maxBubble,
                       cardAnswers: cardAnswers(for: row.item), surfaces: surfaces, onCardAction: actions.onCardAction)
             // Equatable on what it draws (the closures and the binding are
@@ -2445,9 +2445,14 @@ struct TranscriptRowModel: Identifiable, Equatable {
     /// Terminal commands drawn together on this row, when there are at least two. The row's item
     /// stays the first command, so its id does not change as later ones join.
     var terminalOutputs: [ToolActivity]? = nil
+    /// The work between replies (thinking and tool calls) drawn as one accordion on this row.
+    /// The row's item stays the first step, so its id does not change as later steps join, and
+    /// the accordion is closed until it is opened.
+    var steps: [TranscriptItem]? = nil
     var id: String { item.id }
     /// The row's kind in one word, for its accessibility identifier.
     var kindTag: String {
+        if steps != nil { return "steps" }
         switch item.kind {
         case .user: return "user"
         case .assistant: return item.isThinkingOnly ? "reasoning" : "reply"
@@ -2531,22 +2536,23 @@ struct TranscriptRowModel: Identifiable, Equatable {
             last = item.timestamp
             out.append(TranscriptRowModel(item: item, separator: sep))
         }
-        // Terminal commands that land between a step's reasoning and the reply share one row: a
-        // single line that opens onto each command's output. The row stays where the first command
-        // was, and reasoning that arrived after it stays after the row, so a later command updates
-        // that line instead of taking a row out or moving the ones already on screen.
-        out = groupingTerminalOutputs(out)
-        // A run of replies (with tool cards between them) shows the bot and the tail once, on
-        // the last one; a run of the person's messages gets one tail the same way. A step that
-        // only thought is no reply: no bot beside its card, and the run goes on past it.
-        func passedOver(_ item: TranscriptItem) -> Bool {
-            if case .tool = item.kind { return true }
-            return item.isThinkingOnly
+        // Everything the bot did between replies (thinking, tool calls, helpers) is one accordion,
+        // closed, anchored on the first step: a later step updates that row instead of taking one
+        // of its own. A real reply, a message to another bot, or a pause long enough for a time
+        // stamp ends the run.
+        out = groupingWorkSteps(out)
+        // A run of replies shows the bot and the tail once, on the last one; a run of the person's
+        // messages gets one tail the same way. The accordion between them is not a reply: no bot
+        // beside it, and the run goes on past it.
+        func passedOver(_ row: TranscriptRowModel) -> Bool {
+            if row.steps != nil { return true }
+            if case .tool = row.item.kind { return true }
+            return row.item.isThinkingOnly
         }
         for i in out.indices {
-            if out[i].item.isThinkingOnly { out[i].lastOfRun = false; continue }
+            if out[i].steps != nil || out[i].item.isThinkingOnly { out[i].lastOfRun = false; continue }
             var next = i + 1
-            while next < out.count, passedOver(out[next].item) { next += 1 }
+            while next < out.count, passedOver(out[next]) { next += 1 }
             guard next < out.count else { continue }
             switch (out[i].item.kind, out[next].item.kind) {
             case (.assistant, .assistant), (.user, .user): out[i].lastOfRun = false
@@ -2556,41 +2562,32 @@ struct TranscriptRowModel: Identifiable, Equatable {
         return out
     }
 
-    /// A terminal or bash call that is a command's output, not a message to another bot.
-    static func terminalOutput(_ item: TranscriptItem) -> ToolActivity? {
-        guard case .tool(let act) = item.kind, act.delivery == nil else { return nil }
-        switch act.name.lowercased() {
-        case "terminal", "bash": return act
-        default: return nil
-        }
+    /// Thinking, a tool call, or a helper: work between replies, not something said.
+    /// A message to another bot stays its own row ("Messaged X").
+    static func isWorkStep(_ item: TranscriptItem) -> Bool {
+        if item.isThinkingOnly { return true }
+        if case .subagent = item.kind { return true }
+        if case .tool(let act) = item.kind, act.delivery == nil { return true }
+        return false
     }
 
-    /// Consecutive terminal outputs, including a run split only by reasoning cards, drawn as one
-    /// row at the first command. A single command stays its own card. Anything else (a reply, another
-    /// tool, a notice) ends the run.
-    static func groupingTerminalOutputs(_ rows: [TranscriptRowModel]) -> [TranscriptRowModel] {
+    /// Consecutive work steps, drawn as one accordion at the first of them. A time stamp on a
+    /// later step (the thread paused) starts a new accordion, so the pause stays visible.
+    static func groupingWorkSteps(_ rows: [TranscriptRowModel]) -> [TranscriptRowModel] {
         var out: [TranscriptRowModel] = []
         var i = 0
         while i < rows.count {
-            guard terminalOutput(rows[i].item) != nil else { out.append(rows[i]); i += 1; continue }
-            var activities: [ToolActivity] = []
-            var after: [TranscriptRowModel] = []
+            guard isWorkStep(rows[i].item) else { out.append(rows[i]); i += 1; continue }
+            var steps: [TranscriptItem] = []
             var j = i
-            while j < rows.count {
-                if let act = terminalOutput(rows[j].item) {
-                    activities.append(act)
-                    j += 1
-                } else if rows[j].item.isThinkingOnly {
-                    after.append(rows[j])
-                    j += 1
-                } else {
-                    break
-                }
+            while j < rows.count, isWorkStep(rows[j].item) {
+                if j > i, rows[j].separator != nil { break }
+                steps.append(rows[j].item)
+                j += 1
             }
             var anchor = rows[i]
-            if activities.count >= 2 { anchor.terminalOutputs = activities }
+            anchor.steps = steps
             out.append(anchor)
-            out.append(contentsOf: after)
             i = j
         }
         return out
@@ -2621,6 +2618,7 @@ struct TranscriptRow: View, Equatable {
             && a.showReasoning == b.showReasoning && a.showStats == b.showStats
             && a.reasoningOpen == b.reasoningOpen && a.toolOpen == b.toolOpen
             && a.terminalOutputs == b.terminalOutputs
+            && a.steps == b.steps
             && a.showToolOutput == b.showToolOutput && a.compactTools == b.compactTools && a.wide == b.wide
             && a.maxBubble == b.maxBubble && a.interruptCause == b.interruptCause
             && a.cardAnswers == b.cardAnswers && a.surfaces === b.surfaces
@@ -2676,6 +2674,8 @@ struct TranscriptRow: View, Equatable {
     var setToolOpen: (Bool) -> Void = { _ in }
     /// Set when this row draws several terminal commands as one line (`TranscriptRowModel.terminalOutputs`).
     var terminalOutputs: [ToolActivity]? = nil
+    /// Set when this row draws the work between replies as one accordion (`TranscriptRowModel.steps`).
+    var steps: [TranscriptItem]? = nil
     var showToolOutput = true
     var compactTools = false
     /// Reply bubbles run to the right edge.
@@ -2716,6 +2716,12 @@ struct TranscriptRow: View, Equatable {
 
     @ViewBuilder private var content: some View {
         let _ = Perf.tick("row")
+        if let steps, !steps.isEmpty {
+            StepsAccordion(steps: steps,
+                           open: Binding(get: { toolOpen }, set: { @MainActor in setToolOpen($0) }),
+                           showOutput: showToolOutput, compact: compactTools,
+                           botLabel: botLabel, onShowAll: onShowAll)
+        } else {
         switch item.kind {
         case .user(let text, let attachments) where attachments.isEmpty && InjectedNote.parse(text) != nil:
             // The gateway speaking in the user's seat (a background process reporting in): a
@@ -2939,6 +2945,7 @@ struct TranscriptRow: View, Equatable {
                 .textSelection(.enabled)
         case .subagent(let a):
             SubagentRow(activity: a)
+        }
         }
     }
 }
@@ -5252,6 +5259,179 @@ struct TerminalOutputsRow: View {
         case .running: ProgressView().controlSize(.small)
         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Done")
         case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(.red).accessibilityLabel("Failed")
+        }
+    }
+}
+
+/// What the closed accordion says: "Working" while a step is still running, the tool's name when
+/// there was only one, otherwise how many steps, with the tools named underneath.
+struct WorkStepSummary: Equatable {
+    var count: Int
+    var runningName: String?
+    var failed: Bool
+    var toolNames: [String]
+    var seconds: Double?
+
+    var running: Bool { runningName != nil }
+
+    var title: String {
+        if running { return "Working" }
+        if toolNames.isEmpty { return count > 1 ? "Reasoning · \(count)" : "Reasoning" }
+        if count == 1 { return toolNames[0] }
+        return "\(count) steps"
+    }
+
+    /// The tools, when the title does not already name the only one. While a step runs, the one running.
+    var detail: String? {
+        if let runningName { return runningName }
+        guard toolNames.count > 1 else { return nil }
+        if toolNames.count <= 3 { return toolNames.joined(separator: " · ") }
+        return toolNames.prefix(3).joined(separator: " · ") + " · +\(toolNames.count - 3)"
+    }
+
+    var spoken: String {
+        if toolNames.isEmpty, !running, !failed { return title }
+        var s = title
+        if !running { s += failed ? ", failed" : ", done" }
+        if let detail, detail != title { s += ". \(detail)" }
+        return s
+    }
+
+    static func make(_ steps: [TranscriptItem]) -> WorkStepSummary {
+        var names: [String] = []
+        var seen = Set<String>()
+        var runningName: String?
+        var failed = false
+        var seconds = 0.0
+        var anySeconds = false
+        for item in steps {
+            if case .subagent(let a) = item.kind, a.isRunning, runningName == nil { runningName = "helper" }
+            guard case .tool(let act) = item.kind else { continue }
+            if seen.insert(act.displayName).inserted { names.append(act.displayName) }
+            if act.status == .running { runningName = act.displayName }
+            if act.status == .failed { failed = true }
+            if let d = act.durationSeconds { seconds += d; anySeconds = true }
+        }
+        return WorkStepSummary(count: steps.count, runningName: runningName, failed: failed, toolNames: names, seconds: anySeconds ? seconds : nil)
+    }
+}
+
+/// The work between two replies, as one accordion, closed until tapped. Open, each step is the
+/// card it used to be on its own: a thought, a tool call, a helper.
+struct StepsAccordion: View {
+    var steps: [TranscriptItem]
+    var open: Binding<Bool>
+    var showOutput = true
+    var compact = false
+    var botLabel: String? = nil
+    var onShowAll: (_ title: String, _ text: String) -> Void = { _, _ in }
+    @State private var openReasoning: Set<String> = []
+    @State private var openTools: Set<String> = []
+    @State private var top = CardHold.Top()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var expanded: Bool { open.wrappedValue }
+    private var summary: WorkStepSummary { WorkStepSummary.make(steps) }
+
+    /// A few screens of output stay laid out through the close; more than that closes at once.
+    private var keepFold: Bool {
+        steps.reduce(0) { partial, item in
+            guard case .tool(let act) = item.kind else { return partial }
+            return partial + (act.resultText?.utf8.count ?? 0)
+        } <= 6_000
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+            Button { toggle() } label: {
+                HStack(spacing: 8) {
+                    statusIcon.accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(summary.title).font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium)).lineLimit(1)
+                        if let detail = summary.detail {
+                            Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if let d = summary.seconds { Text(String(format: "%.1fs", d)).font(.caption2).foregroundStyle(.secondary) }
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(summary.spoken)
+            .accessibilityHint(expanded ? "Hides the steps" : "Shows the steps")
+            VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+                ForEach(steps) { item in step(item) }
+            }
+            .folded(open: expanded, spacing: compact ? 4 : 6, keep: keepFold)
+        }
+        .padding(.horizontal, compact ? 8 : 12)
+        .padding(.vertical, compact ? 6 : 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(.rect(cornerRadius: compact ? 10 : 14))
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: compact ? 10 : 14))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 10 : 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { _, y in
+            top.y = y
+            if top.armed { CardHold.shared.moved(top, to: y) }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func step(_ item: TranscriptItem) -> some View {
+        switch item.kind {
+        case .assistant(_, let reasoning, let streaming):
+            if let reasoning, !reasoning.isEmpty {
+                ReasoningDisclosure(text: reasoning, streaming: streaming,
+                                    open: reasoningBinding(item.id),
+                                    onShowAll: { onShowAll("\(botLabel ?? "Bot") · Reasoning", $0) })
+            }
+        case .tool(let act):
+            ToolCardView(activity: act, open: toolBinding(item.id), showOutput: showOutput, compact: compact)
+        case .subagent(let a):
+            SubagentRow(activity: a)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func reasoningBinding(_ id: String) -> Binding<Bool> {
+        Binding(get: { openReasoning.contains(id) }, set: { @MainActor on in
+            holdPlace()
+            if on { openReasoning.insert(id) } else { openReasoning.remove(id) }
+        })
+    }
+
+    private func toolBinding(_ id: String) -> Binding<Bool> {
+        Binding(get: { openTools.contains(id) }, set: { @MainActor on in
+            holdPlace()
+            if on { openTools.insert(id) } else { openTools.remove(id) }
+        })
+    }
+
+    private func toggle() {
+        CardHold.shared.arm(top)
+        withAnimation(reduceMotion ? nil : .snappy) { open.wrappedValue.toggle() }
+    }
+
+    /// Already open: arm its place again so a step opening under it does not shift the row.
+    private func holdPlace() {
+        guard expanded else { return }
+        CardHold.shared.arm(top)
+    }
+
+    @ViewBuilder private var statusIcon: some View {
+        if summary.running {
+            ProgressView().controlSize(.small)
+        } else if summary.failed {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.red).accessibilityLabel("Failed")
+        } else if summary.toolNames.isEmpty {
+            Image(systemName: "brain").foregroundStyle(.secondary).accessibilityHidden(true)
+        } else {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Done")
         }
     }
 }

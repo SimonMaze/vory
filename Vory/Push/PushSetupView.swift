@@ -2315,16 +2315,14 @@ struct CompanionSignInSheet: View {
                 Section {
                     Text("Signs the relay in to \(runtime.connection.name) with its own credentials. Use the same account you use for the dashboard.").font(.footnote)
                 }
-                if runtime.connection.authMode == .password {
-                    Section {
-                        // Marked as a sign-in, so the Passwords app can fill them in.
-                        TextField("Username", text: $username).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField("Password", text: $password).textContentType(.password)
-                    }
-                    Section { Button(busy ? "Signing in…" : "Sign in") { Task { await signInWithPassword() } }.disabled(busy || username.isEmpty || password.isEmpty) }
-                } else {
-                    Section { Button(busy ? "Waiting for the browser…" : "Sign in with browser") { Task { await signInWithBrowser() } }.disabled(busy) }
+                Section {
+                    // The browser flow can't finish against a remote gateway: the gateway sends the
+                    // sign-in code to its own loopback, not the phone, so the sheet closes with no
+                    // token. The password exchange stays on the HTTP connection and does return one.
+                    TextField("Username", text: $username).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Password", text: $password).textContentType(.password)
                 }
+                Section { Button(busy ? "Signing in…" : "Sign in") { Task { await signInWithPassword() } }.disabled(busy || username.isEmpty || password.isEmpty) }
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             }
             .navigationTitle("Companion sign-in")

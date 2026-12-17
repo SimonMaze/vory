@@ -372,6 +372,37 @@ final class PushRegistrar: PushRegistrationSyncing {
         }
     }
 
+    /// `<profile home>/push/policy.json`: the one choice for every device. The Companion reads it on each push.
+    func publishPolicy(runtime: GatewayRuntime) async {
+        guard !runtime.isEphemeral, let home = runtime.profileHome else { return }
+        let path = "\(home)/push/policy.json"
+        do {
+            let data = try JSONEncoder().encode(JSONValue.object(NotifyPolicy.deviceFields()))
+            let body: JSONValue = ["path": .string(path), "data_url": .string("data:application/json;base64," + data.base64EncodedString()), "overwrite": true]
+            let _: ManagedUploadResult = try await runtime.api.send("POST", "/api/files/upload", json: body)
+        } catch {
+            lastError = "Could not save notification choices: \(error.localizedDescription)"
+        }
+    }
+
+    /// What the gateway is already holding, so this device's switches match the other ones.
+    func pullPolicy(runtime: GatewayRuntime?) async {
+        guard let runtime, !runtime.isEphemeral, let home = runtime.profileHome else { return }
+        let path = "\(home)/push/policy.json"
+        do {
+            let r: JSONValue = try await runtime.api.get("/api/files/read", query: [URLQueryItem(name: "path", value: path)])
+            guard let url = r["data_url"]?.stringValue, let comma = url.firstIndex(of: ","),
+                  let data = Data(base64Encoded: String(url[url.index(after: comma)...])),
+                  let text = String(data: data, encoding: .utf8),
+                  let parsed = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) else { return }
+            NotifyPolicy.apply(parsed)
+        } catch HermesAPIError.http(let status, _) where status == 404 {
+            return
+        } catch {
+            return
+        }
+    }
+
     /// Takes this device's registration away from one gateway: its device file there, and the relay's record when no
     /// other gateway of the person's own is left to send through it (`relayForgets`). `everywhere`: this device is to take
     /// pushes from no gateway now (notifications turned off, the app reset), so the relay forgets it whatever is saved.
@@ -446,6 +477,96 @@ final class LocalCardNotifier: CardNotifying {
     func cardArrived(_ card: PendingCard, chat: ChatSession) { LocalNotifier.cardArrived(card, chat: chat) }
     func turnFinished(chat: ChatSession, error: String?) { LocalNotifier.turnFinished(chat: chat, error: error) }
     func cardSettled(_ card: PendingCard, chat: ChatSession) { LocalNotifier.cardSettled(card) }
+}
+
+/// What the gateway tells every device (Settings › Notifications). An approval or a question always
+/// notifies: something is waiting. A reply, a scheduled brief, a bot chat and a failed turn are one
+/// choice for the whole gateway, kept in `<push>/policy.json`, so a phone and a Mac either both
+/// receive a notification or neither does. A Companion older than 1.0.45 does not read that file.
+enum NotifyPolicy {
+    static let repliesKey = "push.notifyReplies"
+    static let scheduledKey = "push.notifyScheduled"
+    static let botChatsKey = "push.notifyBotChats"
+    static let errorsKey = "push.notifyErrors"
+    /// Off until asked: reading a message calls a model, and a device that has never seen the switch is not held.
+    static let contentKey = "push.notifyByContent"
+
+    /// Absent is on, so a device that has never opened these switches keeps today's news.
+    static func isOn(_ key: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+
+    /// Whether the gateway reads a reply, a brief, a bot chat or an error once, before any device is buzzed.
+    /// Absent is off.
+    static func readsContent(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: contentKey) as? Bool ?? false
+    }
+
+    /// The kinds a reading can hold. An approval or a question is not one of them.
+    static func judges(_ kind: String) -> Bool {
+        kind == "turn" || kind == "cron" || kind == "error"
+    }
+
+    /// Yes or no from the model's first word, or nil when it did not answer. No answer still notifies.
+    /// The word has to be the whole word: "nothing" is not a no.
+    static func verdict(_ text: String) -> Bool? {
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines).prefix { $0.isLetter }.lowercased()
+        if token == "yes" { return true }
+        if token == "no" { return false }
+        return nil
+    }
+
+    /// What a model is shown. The same shape the Companion sends.
+    static func brief(kind: String, title: String, body: String, prior: String = "") -> String {
+        let label = kind == "cron" ? "scheduled brief" : kind == "error" ? "failed turn" : title == "Bot Chat" ? "bot chat" : "reply"
+        var parts = ["Kind: \(label)", "Chat: \(title.isEmpty ? "Chat" : title)"]
+        let said = prior.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !said.isEmpty { parts.append("They last said:\n\(said)") }
+        parts.append("Message:\n\(body)")
+        return parts.joined(separator: "\n")
+    }
+
+    /// Whether a push of `kind` should reach this device. `botChat` is a reply that landed in a Bot Chat,
+    /// which follows its own switch rather than replies.
+    static func allows(kind: String, botChat: Bool = false, defaults: UserDefaults = .standard) -> Bool {
+        switch kind {
+        case "turn":
+            return isOn(botChat ? botChatsKey : repliesKey, defaults: defaults)
+        case "cron":
+            return isOn(scheduledKey, defaults: defaults)
+        case "error":
+            return isOn(errorsKey, defaults: defaults)
+        default:
+            return true
+        }
+    }
+
+    /// The kind a local notification is, for a chat this app itself watched finish. A scheduled run's own
+    /// session is named `cron_…` (the same fallback the Companion uses when the live list has no source).
+    static func localKind(storedID: String, title: String, failed: Bool) -> (kind: String, botChat: Bool) {
+        if failed { return ("error", false) }
+        if storedID.hasPrefix("cron_") { return ("cron", false) }
+        return ("turn", title == "Bot Chat")
+    }
+
+    /// The gateway file's keys, applied onto this device's switches. A key the file does not carry is left as it is.
+    static func apply(_ json: JSONValue, defaults: UserDefaults = .standard) {
+        let pairs = [( "notify_replies", repliesKey), ("notify_scheduled", scheduledKey), ("notify_bot_chats", botChatsKey),
+                     ("notify_errors", errorsKey), ("notify_by_content", contentKey)]
+        for (file, storage) in pairs {
+            if let on = json[file]?.boolValue { defaults.set(on, forKey: storage) }
+        }
+    }
+
+    static func deviceFields(defaults: UserDefaults = .standard) -> [String: JSONValue] {
+        [
+            "notify_replies": .bool(isOn(repliesKey, defaults: defaults)),
+            "notify_scheduled": .bool(isOn(scheduledKey, defaults: defaults)),
+            "notify_bot_chats": .bool(isOn(botChatsKey, defaults: defaults)),
+            "notify_errors": .bool(isOn(errorsKey, defaults: defaults)),
+            "notify_by_content": .bool(readsContent(defaults: defaults)),
+        ]
+    }
 }
 
 /// Local notifications for cards and finished turns while the app is not in the foreground.
@@ -578,6 +699,8 @@ enum LocalNotifier {
     @MainActor
     static func turnFinished(chat: ChatSession, error: String?) {
         guard !isForeground, !companionDelivers else { return }
+        let notice = NotifyPolicy.localKind(storedID: chat.storedID, title: chat.title, failed: error?.isEmpty == false)
+        guard NotifyPolicy.allows(kind: notice.kind, botChat: notice.botChat) else { return }
         let bot = botName(chat)
         let content = UNMutableNotificationContent()
         content.threadIdentifier = chat.storedID
@@ -594,6 +717,8 @@ enum LocalNotifier {
             content.categoryIdentifier = turnCategory
         }
         content.userInfo = userInfo(chat: chat, kind: "turn", card: nil)
+        // Whether it is worth buzzing was decided on the gateway, once, for every device. This posts only when
+        // the Companion is not delivering, and only for a kind the same policy left on.
         schedule(content, id: "turn-\(chat.storedID)-\(Int(Date().timeIntervalSince1970))")
     }
 

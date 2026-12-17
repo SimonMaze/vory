@@ -55,7 +55,7 @@ except ImportError as exc:  # pragma: no cover
 log = logging.getLogger("hermes-push")
 
 # Keep in step with plugin/vory-push/plugin.yaml; the app compares the two.
-VERSION = "1.0.42"
+VERSION = "1.0.45"
 USER_AGENT = f"Vory-Push/{VERSION} (Hermes companion)"
 try:
     # Fingerprint of the code actually running: the app compares it with the copy it ships, so a
@@ -285,6 +285,18 @@ def devices_dir() -> Path:
         return Path(d).expanduser()
     home = Path(env("HERMES_HOME") or Path.home() / ".hermes")
     return home / "push" / "devices"
+
+
+def load_policy() -> dict:
+    """The one notification policy, `<push>/policy.json`, for every device.
+
+    Missing, or not an object, means tell them everything and do not read the message.
+    One file, so a phone and a Mac are held to the same decision and both receive it."""
+    try:
+        data = json.loads((devices_dir().parent / "policy.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def webapp_token_path() -> Path:
@@ -572,6 +584,100 @@ def cron_job_name(text: str) -> str | None:
     """The job named by a cron delivery prompt (`[Cronjob "Morning brief" output …]`), else None."""
     m = re.match(r'\[Cronjob "([^"]+)"', (text or "").lstrip())
     return m.group(1) if m else None
+
+
+# A device file from before these switches has none of the keys, and is told everything.
+# Approvals, questions, a settled banner and a test are not here: something is waiting, or the
+# banner is only being replaced, so they always go.
+_NOTIFY_KEYS = {
+    "turn": "notify_replies",
+    "cron": "notify_scheduled",
+    "error": "notify_errors",
+}
+
+
+# One word back. The title model is the small one: a device that asked to have the message read
+# uses that slot (`llm.oneshot` task title_generation), not the chat's own model.
+JUDGE_INSTRUCTIONS = (
+    "You decide whether a phone should buzz for this one message. "
+    "Answer yes only when the person needs to act, is blocked, was asked something, should see a failure, "
+    "or was waiting on this result. "
+    "Answer no for status, chatter, a scheduled note with nothing that needs them, "
+    "or one bot telling another about work already handled. "
+    "Reply with one word: yes or no."
+)
+
+
+def judge_verdict(text: str) -> bool | None:
+    """Yes or no from the model's first word, or None when it did not answer.
+
+    The word has to be the whole word: "nothing" is not a no."""
+    word = re.match(r"\s*([A-Za-z]+)", text or "")
+    token = word.group(1).lower() if word else ""
+    if token == "yes":
+        return True
+    if token == "no":
+        return False
+    return None
+
+
+def judge_brief(kind: str, title: str, body: str, meta: dict | None = None) -> str:
+    """What the model is shown: the kind, the chat, the line just before, and the message."""
+    meta = meta or {}
+    if kind == "cron":
+        label = "scheduled brief"
+    elif kind == "error":
+        label = "failed turn"
+    elif meta.get("bot_chat"):
+        label = "bot chat"
+    else:
+        label = "reply"
+    parts = [f"Kind: {label}", f"Chat: {(title or 'Chat')[:120]}"]
+    prior = str(meta.get("prior") or "").strip()
+    if prior:
+        parts.append("They last said:\n" + prior[:500])
+    thread = meta.get("thread") if isinstance(meta.get("thread"), list) else []
+    lines = []
+    for m in thread[-4:]:
+        if isinstance(m, dict) and str(m.get("text") or "").strip():
+            lines.append(f"{m.get('role') or 'message'}: {str(m['text'])[:300]}")
+    if lines:
+        parts.append("Just before:\n" + "\n".join(lines))
+    parts.append("Message:\n" + str(body or "")[:800])
+    return "\n".join(parts)
+
+
+def content_holds(policy: dict, kind: str, meta: dict | None = None) -> bool:
+    """True when the gateway's policy asked for a reading and it said the message can wait.
+
+    The hold is the whole push: every device is skipped, or none are. No reading (the switch
+    absent, or the model did not answer) does not hold it."""
+    meta = meta or {}
+    if policy.get("notify_by_content") is not True or kind not in _NOTIFY_KEYS:
+        return False
+    return meta.get("content_ok") is False
+
+
+def last_user_text(messages: list | None) -> str:
+    """The newest thing the person said in an oldest-first transcript, shortened."""
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "user":
+            return str(m.get("text") or "").strip()[:500]
+    return ""
+
+
+def device_wants(policy: dict, kind: str, meta: dict | None = None) -> bool:
+    """Whether the gateway's one policy wants `kind` delivered, to every device.
+
+    A reply that landed in a Bot Chat follows `notify_bot_chats`, not the replies switch.
+    Absent means yes."""
+    meta = meta or {}
+    if kind == "turn" and meta.get("bot_chat"):
+        return policy.get("notify_bot_chats") is not False
+    key = _NOTIFY_KEYS.get(kind)
+    if key is None:
+        return True
+    return policy.get(key) is not False
 
 
 def message_notice(messages: list, *, source: str = "", stored: str = "") -> dict | None:
@@ -884,6 +990,8 @@ class Relay:
         self._quiet_checks = False
         self._inbox_settled: dict[str, set] = {}
         self._inbox_unsupported = False
+        #: This Hermes has no llm.oneshot: stop asking, and send the notification.
+        self._judge_unsupported = False
         self._inbox_check_at = 0.0
         self._reply_counts: dict[str, dict] = {}
         self._reply_baseline: set = set()
@@ -972,6 +1080,11 @@ class Relay:
         sent = 0
         origin = session_origin(str(meta.get("session_id") or ""))
         from_mac = bool(origin) and origin.get("platform") == "macos"
+        # One policy for the whole push. A kind turned off, or a reading that said no, holds every
+        # device the same way, so a phone and a Mac either both receive it or neither does.
+        policy = load_policy()
+        quiet_kind = not quiet and not device_wants(policy, kind, meta)
+        held = not quiet and content_holds(policy, kind, meta)
         prune_origins()
         for d in load_devices(self.gw.url):
             if d.get("platform") == "watchos" or d.get("device_id") in skip:
@@ -980,6 +1093,10 @@ class Relay:
                 continue
             if from_mac and d.get("platform") == "ios" and d.get("mute_desktop_origin") and not quiet:
                 log.info("push %s → %s: skipped, the chat is being driven from a Mac and this phone asked for quiet", kind, d.get("device_name") or d.get("device_id"))
+                continue
+            if quiet_kind or held:
+                log.info("push %s → %s: skipped, %s", kind, d.get("device_name") or d.get("device_id"),
+                         "the message does not need them" if held else "the gateway is quiet on " + ("bot chats" if meta.get("bot_chat") else kind))
                 continue
             ok = self.apns.send(d, payload, collapse_id=collapse)
             sent += 1 if ok else 0
@@ -1426,7 +1543,49 @@ class Relay:
         self._pushed_text[stored] = text
         self._finish_pushed[(stored, hashlib.sha1(text.encode("utf-8", "replace")).hexdigest())] = now
 
-    def _announce_message(self, profile: str | None, stored: str, chat_title: str, notice: dict) -> bool:
+    def _is_bot_chat(self, stored: str, title: str = "") -> bool:
+        """A profile's Bot Chat: titled that, or the id `profiles.list` named as its canonical session."""
+        if str(title) == "Bot Chat":
+            return True
+        return str(stored) in {str(v) for bc in self.bot_chats.values() for v in (bc.get("id"), bc.get("resolved_id")) if v}
+
+    def _wants_a_reading(self, kind: str) -> bool:
+        """True when the gateway's policy wants this kind read once, before any device is buzzed."""
+        if kind not in _NOTIFY_KEYS or self._judge_unsupported:
+            return False
+        return load_policy().get("notify_by_content") is True
+
+    async def _ask_judge(self, kind: str, title: str, body: str, meta: dict) -> bool | None:
+        """The title model's yes or no, or None when it could not be asked. None still notifies."""
+        params: dict = {"instructions": JUDGE_INSTRUCTIONS, "input": judge_brief(kind, title, body, meta),
+                        "task": "title_generation", "max_tokens": 8, "temperature": 0}
+        if meta.get("profile"):
+            params["profile"] = meta["profile"]
+        try:
+            reply = await asyncio.wait_for(self.gw.call("llm.oneshot", params), timeout=8)
+        except Exception as exc:  # noqa: BLE001
+            if is_unknown_method(exc):
+                self._judge_unsupported = True
+                log.info("this Hermes cannot read a notification (no llm.oneshot); it is sent")
+            else:
+                log.info("notification reading failed, sent anyway: %s", exc)
+            return None
+        text = reply.get("text") if isinstance(reply, dict) else ""
+        return judge_verdict(str(text or ""))
+
+    async def read_message(self, kind: str, title: str, body: str, meta: dict) -> dict:
+        """Attach the one reading, for every device. `content_ok` false is the only hold."""
+        if not self._wants_a_reading(kind):
+            return meta
+        verdict = await self._ask_judge(kind, title, body, meta)
+        if verdict is None:
+            return meta
+        return {**meta, "content_ok": verdict}
+
+    async def _push_judged(self, kind: str, title: str, body: str, meta: dict, collapse: str | None = None) -> None:
+        self.push_all(kind, title, body, await self.read_message(kind, title, body, meta), collapse=collapse)
+
+    async def _announce_message(self, profile: str | None, stored: str, chat_title: str, notice: dict, *, bot_chat: bool = False) -> bool:
         """Push one response or scheduled brief. False when this text was just announced."""
         text = str(notice.get("text") or "").strip()
         if not text or self._overlaps_recent(stored, text):
@@ -1438,11 +1597,12 @@ class Relay:
             extra = {"job": job}
         else:
             title, body, kind = bot, (f"{chat_title}: {text[:300]}" if chat_title else text[:300]), "turn"
-            extra = {}
+            extra = {"bot_chat": True} if bot_chat else {}
+        if notice.get("prior"):
+            extra["prior"] = notice["prior"]
         self._mark_pushed(stored, text)
-        self.push_all(kind, title, body,
-                      {"session_id": stored, "profile": profile or "default", "title": chat_title, "text": text[:1200], **extra},
-                      collapse=f"turn-{stored}")
+        fields = {"session_id": stored, "profile": profile or "default", "title": chat_title, "text": text[:1200], **extra}
+        self.push_all(kind, title, body, await self.read_message(kind, chat_title, text, fields), collapse=f"turn-{stored}")
         return True
 
     async def check_quiet_messages(self) -> None:
@@ -1497,7 +1657,7 @@ class Relay:
                 sid = str(item["session_id"])
                 job = str(item.get("job_name") or item.get("job_id") or "Scheduled")
                 preview = str(item.get("preview") or "").strip() or "Finished"
-                if self._announce_message(name, sid, job, {"kind": "cron", "job": job, "text": preview}):
+                if await self._announce_message(name, sid, job, {"kind": "cron", "job": job, "text": preview}):
                     log.info("scheduled brief %s (%s): pushed", job, sid[:12])
                     pushed += 1
         return pushed
@@ -1538,7 +1698,9 @@ class Relay:
             if prev is not None and tip == prev:
                 continue
             notice = message_notice(msgs, stored=rid)
-            if notice and self._announce_message(name, rid, "Bot Chat", notice):
+            if notice:
+                notice = {**notice, "prior": last_user_text(msgs)}
+            if notice and await self._announce_message(name, rid, "Bot Chat", notice, bot_chat=notice.get("kind") != "cron"):
                 if notice["kind"] == "cron":
                     log.info("cron delivery into %s's Bot Chat (%s): pushed", name, notice["job"])
                 else:
@@ -1608,7 +1770,9 @@ class Relay:
                     if named and named.lower() not in {"hermes", "new chat"}:
                         notice = {**notice, "job": named}
                 chat_title = str(s.get("title") or "Hermes")
-                if notice and self._announce_message(name, rid, chat_title, notice):
+                if notice:
+                    notice = {**notice, "prior": last_user_text(msgs)}
+                if notice and await self._announce_message(name, rid, chat_title, notice):
                     log.info("%s in %s (%s): pushed", "scheduled brief" if notice["kind"] == "cron" else "response", name or "default", rid[:12])
                     pushed += 1
             if len(seen) > 400:
@@ -1852,8 +2016,8 @@ class Relay:
         except asyncio.TimeoutError:
             thread = []
         if err:
-            self.push_all("error", f"{bot} · turn failed", f"{title}: {str(err)[:300]}",
-                          {**self.meta(sid), "title": title, "text": str(err)[:1200], "thread": thread}, collapse=f"turn-{stored}")
+            await self._push_judged("error", f"{bot} · turn failed", f"{title}: {str(err)[:300]}",
+                                    {**self.meta(sid), "title": title, "text": str(err)[:1200], "thread": thread}, collapse=f"turn-{stored}")
         else:
             text = p.get("text") if isinstance(p.get("text"), str) else ""
             # An empty completion is not a response. A brief already announced from the Inbox
@@ -1867,9 +2031,11 @@ class Relay:
                 is_cron = a.get("source") == "cron" or str(a.get("stored", "")).startswith("cron_")
                 label = "cron job finished" if is_cron else title
                 self._mark_pushed(stored, text)
-                self.push_all("cron" if is_cron else "turn", f"{bot} · {label}" if is_cron else bot,
-                              f"{title}: {text[:300]}",
-                              {**self.meta(sid), "title": title, "text": text[:1200], "thread": thread}, collapse=f"turn-{stored}")
+                fields = {**self.meta(sid), "title": title, "text": text[:1200], "thread": thread}
+                if not is_cron and self._is_bot_chat(stored, str(title)):
+                    fields["bot_chat"] = True
+                await self._push_judged("cron" if is_cron else "turn", f"{bot} · {label}" if is_cron else bot,
+                                        f"{title}: {text[:300]}", fields, collapse=f"turn-{stored}")
 
     async def _recent_thread(self, sid: str, a: dict) -> list:
         """Up to three earlier messages of the session (user and assistant text only, shortened) for
@@ -1985,7 +2151,9 @@ class Relay:
             self.la_usage.pop(sid, None); self._la_usage_pushed.pop(sid, None)
             asyncio.create_task(self._finish_turn(sid, a, p))
         elif kind == "error" and a:
-            self.push_all("error", f"{a.get('bot') or a.get('profile', 'Hermes')} · error", f"{a['title']}: {str(p.get('message', ''))[:180]}", self.meta(sid), collapse=f"err-{sid}")
+            asyncio.create_task(self._push_judged(
+                "error", f"{a.get('bot') or a.get('profile', 'Hermes')} · error",
+                f"{a['title']}: {str(p.get('message', ''))[:180]}", self.meta(sid), collapse=f"err-{sid}"))
         elif kind in ("request.cancel", "approval.settled", "clarify.settled"):
             # A server request withdrawn (`id`), or an approval or question settled after Hermes's update (`prompt_id`).
             rid = p.get("id", "") if kind == "request.cancel" else str(p.get("prompt_id") or "")

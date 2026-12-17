@@ -428,6 +428,13 @@ struct NotificationsView: View {
     @AppStorage(TypingHaptics.key) private var typingHaptics = false
     @AppStorage(PushRegistrar.enabledKey) private var notificationsOn = true
     @AppStorage(PushRegistrar.muteDesktopOriginKey) private var muteDesktopOrigin = false
+    @AppStorage(NotifyPolicy.repliesKey) private var notifyReplies = true
+    @AppStorage(NotifyPolicy.scheduledKey) private var notifyScheduled = true
+    @AppStorage(NotifyPolicy.botChatsKey) private var notifyBotChats = true
+    @AppStorage(NotifyPolicy.errorsKey) private var notifyErrors = true
+    @AppStorage(NotifyPolicy.contentKey) private var notifyByContent = false
+    /// Set while the gateway's policy is being copied onto these switches, so that copy is not written straight back.
+    @State private var applyingPolicy = false
 
     var body: some View {
         let push = model.push
@@ -445,7 +452,7 @@ struct NotificationsView: View {
                 if model.isInDemo {
                     Text("The demo's notifications come from the demo itself, on \(DeviceWords.this). This switch is for your own gateway, once you leave the demo.")
                 } else {
-                    Text(notificationsOn ? "\(DeviceWords.this.capitalized) is registered with the gateway for approvals, questions, finished turns and errors while Vory is closed." : "Off: \(DeviceWords.this) is removed from the gateway's device list, so the Companion sends it nothing. Turn it on to register again.")
+                    Text(notificationsOn ? "\(DeviceWords.this.capitalized) is registered with the gateway. Approvals and questions always arrive while Vory is closed. Replies, scheduled briefs, bot chats and errors follow the choices below." : "Off: \(DeviceWords.this) is removed from the gateway's device list, so the Companion sends it nothing. Turn it on to register again.")
                 }
             }
             #if os(iOS)
@@ -457,6 +464,31 @@ struct NotificationsView: View {
                 Text("With Vory for Mac on the same gateway: a chat whose last message was sent from the Mac notifies the Mac only. Send from \(DeviceWords.this) and the chat is \(DeviceWords.this)'s again. Needs Companion 1.0.35.")
             }
             #endif
+            Section {
+                LabeledContent("Needs you", value: "Always")
+                Toggle("Replies", isOn: $notifyReplies)
+                    .disabled(notifyChoicesLocked)
+                    .accessibilityIdentifier("settings.notify.replies")
+                Toggle("Scheduled", isOn: $notifyScheduled)
+                    .disabled(notifyChoicesLocked)
+                    .accessibilityIdentifier("settings.notify.scheduled")
+                Toggle("Bot chats", isOn: $notifyBotChats)
+                    .disabled(notifyChoicesLocked)
+                    .accessibilityIdentifier("settings.notify.botChats")
+                Toggle("Errors", isOn: $notifyErrors)
+                    .disabled(notifyChoicesLocked)
+                    .accessibilityIdentifier("settings.notify.errors")
+                Toggle("Read the message", isOn: $notifyByContent)
+                    .disabled(notifyChoicesLocked)
+                    .accessibilityIdentifier("settings.notify.content")
+            } header: { Text("What reaches you") } footer: {
+                Text("One choice for every device on this gateway. Needs you is an approval or a question: something is waiting, so it always notifies. A reply, a scheduled brief, another bot's chat and a failed turn can stay quiet, and they still show in the app. Read the message asks the gateway's small model, the one set for titles, once; when it needs you, every device is notified, and when it does not, none are. Point Title generation at a small model under Model, or it follows the main one. Needs Companion 1.0.45.")
+            }
+            .onChange(of: notifyReplies) { _, _ in syncNotifyChoices() }
+            .onChange(of: notifyScheduled) { _, _ in syncNotifyChoices() }
+            .onChange(of: notifyBotChats) { _, _ in syncNotifyChoices() }
+            .onChange(of: notifyErrors) { _, _ in syncNotifyChoices() }
+            .onChange(of: notifyByContent) { _, _ in syncNotifyChoices() }
             Section {
                 LabeledContent("Status", value: statusText(push.authorization))
                 if push.authorization == .notDetermined {
@@ -491,10 +523,24 @@ struct NotificationsView: View {
                 NavigationLink { CompanionView().pushedPage() } label: { Label("Companion", systemImage: "puzzlepiece.extension") }
                     .disabled(model.runtime == nil)
             } footer: {
-                Text("Approvals, questions, finished turns and errors while Vory is closed are delivered by the Companion on your gateway. In the foreground they arrive locally without it.")
+                Text("Approvals, questions and whatever the gateway's policy left on are delivered to every device while Vory is closed. In the foreground they arrive locally without it.")
             }
         }
-        .task { await push.refreshAuthorization() }
+        .task {
+            await push.refreshAuthorization()
+            applyingPolicy = true
+            await push.pullPolicy(runtime: model.runtime)
+            applyingPolicy = false
+        }
+    }
+
+    /// Off, and not in the demo: the device is not registered, so these choices have nothing to change.
+    /// The demo's notifications are its own, on this device, and the switches still apply to those.
+    private var notifyChoicesLocked: Bool { !model.isInDemo && !notificationsOn }
+
+    private func syncNotifyChoices() {
+        guard !applyingPolicy else { return }
+        Task { if let rt = model.runtime { await model.push.publishPolicy(runtime: rt) } }
     }
 
     private func statusText(_ s: UNAuthorizationStatus) -> String {

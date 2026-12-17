@@ -316,6 +316,77 @@ class MessageNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hermes_push.message_notice(brief)["job"], "Morning brief")
         self.assertEqual(hermes_push.message_notice(reply, source="cron")["job"], "Scheduled")
 
+    def test_a_device_is_told_what_it_asked_for_and_always_what_is_waiting(self) -> None:
+        # Absent keys are a device registered before the switches: it is told everything.
+        self.assertTrue(hermes_push.device_wants({}, "turn"))
+        self.assertTrue(hermes_push.device_wants({}, "cron"))
+        quiet = {"notify_replies": False, "notify_scheduled": False, "notify_bot_chats": False, "notify_errors": False}
+        self.assertFalse(hermes_push.device_wants(quiet, "turn"))
+        self.assertFalse(hermes_push.device_wants(quiet, "cron"))
+        self.assertFalse(hermes_push.device_wants(quiet, "error"))
+        self.assertFalse(hermes_push.device_wants(quiet, "turn", {"bot_chat": True}))
+        # A bot chat follows its own switch, so muting replies leaves it.
+        self.assertTrue(hermes_push.device_wants({"notify_replies": False}, "turn", {"bot_chat": True}))
+        self.assertFalse(hermes_push.device_wants({"notify_bot_chats": False}, "turn", {"bot_chat": True}))
+        self.assertTrue(hermes_push.device_wants({"notify_bot_chats": False}, "turn"))
+        # A scheduled brief delivered into a Bot Chat is still a brief.
+        self.assertFalse(hermes_push.device_wants({"notify_scheduled": False}, "cron", {"bot_chat": True}))
+        for kind in ("approval", "clarify", "settled", "test"):
+            self.assertTrue(hermes_push.device_wants(quiet, kind), kind)
+
+    def test_a_reading_says_yes_or_no_and_only_a_no_holds_the_phone(self) -> None:
+        self.assertTrue(hermes_push.judge_verdict("yes"))
+        self.assertTrue(hermes_push.judge_verdict("Yes."))
+        self.assertFalse(hermes_push.judge_verdict("no"))
+        self.assertFalse(hermes_push.judge_verdict("No, it can wait"))
+        self.assertIsNone(hermes_push.judge_verdict(""))
+        self.assertIsNone(hermes_push.judge_verdict("maybe later"))
+        self.assertIsNone(hermes_push.judge_verdict("nothing to report"))
+        brief = hermes_push.judge_brief("turn", "Logs", "Disk is at 94%.", {"prior": "Anything new?"})
+        self.assertIn("Kind: reply", brief)
+        self.assertIn("Anything new?", brief)
+        self.assertIn("Disk is at 94%.", brief)
+        self.assertIn("Kind: bot chat", hermes_push.judge_brief("turn", "Bot Chat", "pong", {"bot_chat": True}))
+        self.assertIn("Kind: scheduled brief", hermes_push.judge_brief("cron", "Morning", "All clear."))
+        self.assertIn("Kind: failed turn", hermes_push.judge_brief("error", "Ship", "The turn failed."))
+        phone = {"notify_by_content": True}
+        self.assertTrue(hermes_push.content_holds(phone, "turn", {"content_ok": False}))
+        self.assertFalse(hermes_push.content_holds(phone, "turn", {"content_ok": True}))
+        self.assertFalse(hermes_push.content_holds(phone, "turn", {}), "no reading still notifies")
+        self.assertFalse(hermes_push.content_holds({}, "turn", {"content_ok": False}), "a device that did not ask is not held")
+        self.assertFalse(hermes_push.content_holds(phone, "approval", {"content_ok": False}))
+
+    def test_one_policy_file_holds_every_device_the_same_way(self) -> None:
+        previous = os.environ.get("HERMES_PUSH_DEVICES_DIR")
+        home = tempfile.TemporaryDirectory()
+        try:
+            os.environ["HERMES_PUSH_DEVICES_DIR"] = str(Path(home.name) / "devices")
+            (Path(home.name) / "policy.json").write_text(
+                json.dumps({"notify_replies": False, "notify_by_content": True}), encoding="utf-8")
+            loaded = hermes_push.load_policy()
+            self.assertFalse(hermes_push.device_wants(loaded, "turn", {}))
+            self.assertTrue(hermes_push.device_wants(loaded, "approval", {}))
+            # The same answer for a reply and a brief: both devices would be held, or neither.
+            self.assertTrue(hermes_push.content_holds(loaded, "turn", {"content_ok": False}))
+            self.assertTrue(hermes_push.content_holds(loaded, "cron", {"content_ok": False}))
+            self.assertFalse(hermes_push.content_holds(loaded, "approval", {"content_ok": False}))
+            self.assertEqual(hermes_push.load_policy(), loaded)
+        finally:
+            home.cleanup()
+            if previous is None:
+                os.environ.pop("HERMES_PUSH_DEVICES_DIR", None)
+            else:
+                os.environ["HERMES_PUSH_DEVICES_DIR"] = previous
+
+    async def test_a_model_that_says_no_is_kept_and_a_missing_one_is_not(self) -> None:
+        self.relay.gw = ScriptedGateway([{"text": "no"}])
+        self.assertIs(await self.relay._ask_judge("turn", "Logs", "all quiet", {"profile": "default"}), False)
+        self.assertEqual(self.relay.gw.calls[0][0], "llm.oneshot")
+        self.assertEqual(self.relay.gw.calls[0][1]["task"], "title_generation")
+        self.relay.gw = ScriptedGateway([hermes_push.RPCError(-32601, "Method not found")])
+        self.assertIsNone(await self.relay._ask_judge("turn", "Logs", "all quiet", {}))
+        self.assertTrue(self.relay._judge_unsupported)
+
     def test_the_first_inbox_look_is_a_baseline(self) -> None:
         done = {"session_id": "s1", "running": False, "unread": True}
         fresh, settled = hermes_push.inbox_fresh([done, {"session_id": "s2", "running": True}], None)

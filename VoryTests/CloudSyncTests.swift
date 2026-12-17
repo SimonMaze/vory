@@ -180,6 +180,7 @@ struct CloudSyncTests {
         let cloud = MemoryCloudStore(), clock = Clock()
         let (phone, phoneDefaults) = device(cloud, clock, id: "phone")
         for key in [TabLayout.storageKey, PushRegistrar.enabledKey, PushRegistrar.installIDKey, PushRegistrar.muteDesktopOriginKey,
+                    NotifyPolicy.repliesKey, NotifyPolicy.scheduledKey, NotifyPolicy.botChatsKey, NotifyPolicy.errorsKey, NotifyPolicy.contentKey,
                     AppLock.enabledKey, ApprovalConfirm.modeKey, ChatStyle.textSize, "launchTab", "activeConnectionID", "companionPromptShown",
                     ComposeAction.tapKey, ComposeAction.holdKey] {
             phoneDefaults.set("x", forKey: key)

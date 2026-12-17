@@ -17,6 +17,8 @@ final class ChatListPrefs {
     var needsYouOnly: Bool { didSet { if needsYouOnly != oldValue { d.set(needsYouOnly, forKey: "chats.filter.needsYou") } } }
     var liveOnly: Bool { didSet { if liveOnly != oldValue { d.set(liveOnly, forKey: "chats.filter.live") } } }
     var showArchived: Bool { didSet { if showArchived != oldValue { d.set(showArchived, forKey: "chats.filter.archived") } } }
+    /// Quiet threads, the ones the gateway tagged as not needing the person, are hidden until this is on.
+    var showQuiet: Bool { didSet { if showQuiet != oldValue { d.set(showQuiet, forKey: "chats.filter.quiet") } } }
     var sortKey: String { didSet { if sortKey != oldValue { d.set(sortKey, forKey: "chats.sort") } } }
     var groupsOnly: Bool { didSet { if groupsOnly != oldValue { d.set(groupsOnly, forKey: "chats.filter.groups") } } }
     var projectFilter: String { didSet { if projectFilter != oldValue { keepOwn(projectFilter, "chats.filter.project") } } }
@@ -73,6 +75,7 @@ final class ChatListPrefs {
         needsYouOnly = d.object(forKey: "chats.filter.needsYou") as? Bool ?? false
         liveOnly = d.object(forKey: "chats.filter.live") as? Bool ?? false
         showArchived = d.object(forKey: "chats.filter.archived") as? Bool ?? true
+        showQuiet = d.object(forKey: "chats.filter.quiet") as? Bool ?? false
         sortKey = d.object(forKey: "chats.sort") as? String ?? "recent"
         groupsOnly = d.object(forKey: "chats.filter.groups") as? Bool ?? false
         projectFilter = d.object(forKey: "chats.filter.project") as? String ?? ""
@@ -99,6 +102,7 @@ final class ChatListPrefs {
         let new_needsYouOnly = d.object(forKey: "chats.filter.needsYou") as? Bool ?? false; if new_needsYouOnly != needsYouOnly { needsYouOnly = new_needsYouOnly }
         let new_liveOnly = d.object(forKey: "chats.filter.live") as? Bool ?? false; if new_liveOnly != liveOnly { liveOnly = new_liveOnly }
         let new_showArchived = d.object(forKey: "chats.filter.archived") as? Bool ?? true; if new_showArchived != showArchived { showArchived = new_showArchived }
+        let new_showQuiet = d.object(forKey: "chats.filter.quiet") as? Bool ?? false; if new_showQuiet != showQuiet { showQuiet = new_showQuiet }
         let new_sortKey = d.object(forKey: "chats.sort") as? String ?? "recent"; if new_sortKey != sortKey { sortKey = new_sortKey }
         let new_groupsOnly = d.object(forKey: "chats.filter.groups") as? Bool ?? false; if new_groupsOnly != groupsOnly { groupsOnly = new_groupsOnly }
         let new_byProject = d.object(forKey: "chats.byProject") as? Bool ?? false; if new_byProject != byProject { byProject = new_byProject }

@@ -137,6 +137,8 @@ struct ChatListView: View {
     /// Chats under their projects, each one foldable, instead of one flat list.
     /// Projects showing every chat instead of the first few.
     @State private var shownInFull: Set<String> = []
+    /// Threads the gateway tagged as not needing the person. Left out of the list until one needs them again.
+    @State private var quietThreads: Set<String> = []
     /// Picking several chats to move, archive or delete together.
     @State private var selecting = false
     @State private var selection: Set<String> = []
@@ -145,7 +147,7 @@ struct ChatListView: View {
     /// Rooms have no archive on the gateway; archived ones are remembered here.
     @State private var pendingRoomDelete: Room?
     private var archivedRooms: Set<String> { Set(prefs.archivedRoomsRaw.split(separator: ",").map(String.init)) }
-    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || !prefs.projectFilter.isEmpty }
+    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || prefs.showQuiet || !prefs.projectFilter.isEmpty }
     /// The profile menu's icons are rendered images; UIKit keeps the built menu, so it is given a
     /// new identity whenever a bot's colour or look changes.
     @Environment(\.colorScheme) private var colorScheme
@@ -692,6 +694,8 @@ struct ChatListView: View {
         if prefs.needsYouOnly { out = out.filter { runtime.needsAttention.contains($0.id) } }
         if prefs.liveOnly { out = out.filter { runtime.chatForStored($0.id)?.isRunning ?? false } }
         if !prefs.showArchived { out = out.filter { $0.archived != true } }
+        let revealed = !searchText.isEmpty || prefs.showQuiet
+        out = out.filter { QuietThreads.shows($0, quiet: quietThreads, revealed: revealed, needsYou: runtime.needsAttention.contains($0.id)) }
         if !prefs.projectFilter.isEmpty {
             let m = runtime.projects.membership
             out = out.filter { prefs.projectFilter == "__none__" ? m[$0.id] == nil : m[$0.id] == prefs.projectFilter }
@@ -1208,6 +1212,7 @@ struct ChatListView: View {
         // loads once the bots arrive (the `profiles` trigger above).
         guard Self.canList(allBots: prefs.allBots, botsLoaded: runtime.profilesLoaded) else { return }
         loading = sessions.isEmpty; defer { loading = false }
+        quietThreads = await QuietThreads.fetch(runtime)
         Task {
             await runtime.projects.refresh()
             // Projects are per bot: with every bot's chats listed, each bot's are read too.
@@ -2000,13 +2005,14 @@ struct ChatListFilterItems: View {
     @Environment(AppModel.self) private var model
     private var prefs: ChatListPrefs { ChatListPrefs.shared }
     private var runtime: GatewayRuntime? { model.runtime }
-    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || !prefs.projectFilter.isEmpty }
+    private var filtering: Bool { prefs.pinnedOnly || prefs.needsYouOnly || prefs.liveOnly || prefs.groupsOnly || !prefs.showArchived || prefs.showQuiet || !prefs.projectFilter.isEmpty }
     @ViewBuilder var body: some View {
             Section("Show") {
                 Toggle(isOn: Bindable(prefs).pinnedOnly) { MenuLabel("Pinned only", systemImage: "pin") }
                 Toggle(isOn: Bindable(prefs).needsYouOnly) { MenuLabel("Needs you", systemImage: "exclamationmark.bubble") }
                 Toggle(isOn: Bindable(prefs).liveOnly) { MenuLabel("Working now", systemImage: "bolt") }
                 Toggle(isOn: Bindable(prefs).showArchived) { MenuLabel("Archived", systemImage: "archivebox") }
+                Toggle(isOn: Bindable(prefs).showQuiet) { MenuLabel("Quiet chats", systemImage: "moon.zzz") }
                 Toggle(isOn: Bindable(prefs).groupsOnly) { MenuLabel("Group chats", systemImage: "person.3") }
             }
             if let runtime, runtime.projects.available == true {
@@ -2022,7 +2028,7 @@ struct ChatListFilterItems: View {
             }
             Button { model.chatListRequest = .init(.selectChats) } label: { Label("Select Chats", systemImage: "checkmark.circle") }
             if filtering {
-                Button { prefs.pinnedOnly = false; prefs.needsYouOnly = false; prefs.liveOnly = false; prefs.groupsOnly = false; prefs.showArchived = true; prefs.projectFilter = "" } label: { Label("Clear filters", systemImage: "xmark.circle") }
+                Button { prefs.pinnedOnly = false; prefs.needsYouOnly = false; prefs.liveOnly = false; prefs.groupsOnly = false; prefs.showArchived = true; prefs.showQuiet = false; prefs.projectFilter = "" } label: { Label("Clear filters", systemImage: "xmark.circle") }
             }
         }
 }

@@ -378,6 +378,27 @@ class MessageNoticeTests(unittest.IsolatedAsyncioTestCase):
             else:
                 os.environ["HERMES_PUSH_DEVICES_DIR"] = previous
 
+    def test_a_thread_that_can_wait_is_tagged_and_one_that_needs_them_is_not(self) -> None:
+        previous = os.environ.get("HERMES_PUSH_DEVICES_DIR")
+        home = tempfile.TemporaryDirectory()
+        try:
+            os.environ["HERMES_PUSH_DEVICES_DIR"] = str(Path(home.name) / "devices")
+            hermes_push.mark_quiet_thread("chat-1", quiet=True)
+            hermes_push.mark_quiet_thread("chat-2", quiet=True)
+            hermes_push.mark_quiet_thread("", quiet=True)
+            tagged = hermes_push.load_quiet_threads()
+            self.assertEqual(set(tagged), {"chat-1", "chat-2"})
+            hermes_push.mark_quiet_thread("chat-1", quiet=False)
+            self.assertEqual(set(hermes_push.load_quiet_threads()), {"chat-2"})
+            hermes_push.mark_quiet_thread("chat-2", quiet=False)
+            self.assertEqual(hermes_push.load_quiet_threads(), {})
+        finally:
+            home.cleanup()
+            if previous is None:
+                os.environ.pop("HERMES_PUSH_DEVICES_DIR", None)
+            else:
+                os.environ["HERMES_PUSH_DEVICES_DIR"] = previous
+
     async def test_a_model_that_says_no_is_kept_and_a_missing_one_is_not(self) -> None:
         self.relay.gw = ScriptedGateway([{"text": "no"}])
         self.assertIs(await self.relay._ask_judge("turn", "Logs", "all quiet", {"profile": "default"}), False)

@@ -55,7 +55,7 @@ except ImportError as exc:  # pragma: no cover
 log = logging.getLogger("hermes-push")
 
 # Keep in step with plugin/vory-push/plugin.yaml; the app compares the two.
-VERSION = "1.0.45"
+VERSION = "1.0.46"
 USER_AGENT = f"Vory-Push/{VERSION} (Hermes companion)"
 try:
     # Fingerprint of the code actually running: the app compares it with the copy it ships, so a
@@ -297,6 +297,58 @@ def load_policy() -> dict:
     except Exception:  # noqa: BLE001
         return {}
     return data if isinstance(data, dict) else {}
+
+
+#: How many quiet threads to remember. The newest stay; an old one that is still quiet is tagged again
+#: the next time it finishes.
+_QUIET_CAP = 400
+
+
+def _quiet_path() -> Path:
+    return devices_dir().parent / "quiet-threads.json"
+
+
+def load_quiet_threads() -> dict:
+    """Session ids the reading last said can wait, each with when it was tagged.
+
+    `<push>/quiet-threads.json`. Missing means nothing is hidden. One file, so every device
+    leaves the same threads out of the chat list."""
+    try:
+        data = json.loads(_quiet_path().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    ids = data.get("ids") if isinstance(data, dict) else None
+    if not isinstance(ids, dict):
+        return {}
+    out = {}
+    for sid, at in ids.items():
+        if not sid:
+            continue
+        try:
+            out[str(sid)] = float(at)
+        except (TypeError, ValueError):
+            out[str(sid)] = 0.0
+    return out
+
+
+def mark_quiet_thread(session_id: str, quiet: bool) -> None:
+    """Tag a thread the reading said can wait, or take the tag off when it needs the person again."""
+    session_id = str(session_id or "").strip()
+    if not session_id:
+        return
+    ids = load_quiet_threads()
+    if quiet:
+        ids[session_id] = time.time()
+        if len(ids) > _QUIET_CAP:
+            keep = sorted(ids, key=ids.get, reverse=True)[:_QUIET_CAP]
+            ids = {sid: ids[sid] for sid in keep}
+    elif session_id not in ids:
+        return
+    else:
+        ids.pop(session_id, None)
+    path = _quiet_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"ids": ids}), encoding="utf-8")
 
 
 def webapp_token_path() -> Path:
@@ -1580,6 +1632,12 @@ class Relay:
         verdict = await self._ask_judge(kind, title, body, meta)
         if verdict is None:
             return meta
+        # The same answer that holds the notification tags the thread, so the chat list can leave it out.
+        # A later reading that says it needs them, or an approval, takes the tag off.
+        try:
+            mark_quiet_thread(str(meta.get("session_id") or ""), quiet=not verdict)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("quiet-thread tag failed: %s", exc)
         return {**meta, "content_ok": verdict}
 
     async def _push_judged(self, kind: str, title: str, body: str, meta: dict, collapse: str | None = None) -> None:
@@ -1871,6 +1929,12 @@ class Relay:
             return
         self.notified.add(rid)
         a = self.attached.get(sid, {})
+        # An approval or a question means the thread needs the person: it comes back to the chat list.
+        if method in {"approval", "clarify", "sudo", "secret", "vault.unlock_prompt", "vault.save_login", "vault.code"}:
+            try:
+                mark_quiet_thread(str(a.get("stored") or sid), quiet=False)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("quiet-thread tag failed: %s", exc)
         title = a.get("title", "Hermes")
         bot = a.get("bot") or a.get("profile", "Hermes")
         if method == "approval":

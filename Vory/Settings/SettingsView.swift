@@ -482,7 +482,7 @@ struct NotificationsView: View {
                     .disabled(notifyChoicesLocked)
                     .accessibilityIdentifier("settings.notify.content")
             } header: { Text("What reaches you") } footer: {
-                Text("One choice for every device on this gateway. Needs you is an approval or a question: something is waiting, so it always notifies. A reply, a scheduled brief, another bot's chat and a failed turn can stay quiet, and they still show in the app. Read the message asks the gateway's small model, the one set for titles, once; when it needs you, every device is notified, and when it does not, none are. Point Title generation at a small model under Model, or it follows the main one. Needs Companion 1.0.45.")
+                Text("One choice for every device on this gateway. Needs you is an approval or a question: something is waiting, so it always notifies. A reply, a scheduled brief, another bot's chat and a failed turn can stay quiet, and they still show in the app. Read the message asks the gateway's small model, the one set for titles, once; when it needs you, every device is notified, and when it does not, none are and that chat leaves the list until it does. Quiet chats in the chat list's filter shows them again. Point Title generation at a small model under Model, or it follows the main one. Needs Companion 1.0.46.")
             }
             .onChange(of: notifyReplies) { _, _ in syncNotifyChoices() }
             .onChange(of: notifyScheduled) { _, _ in syncNotifyChoices() }

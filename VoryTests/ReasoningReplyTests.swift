@@ -158,6 +158,32 @@ import Testing
         #expect(replies(TranscriptItem.fromHistory(ended)) == [Self.table])
     }
 
+    @Test func aJobDeliveryIsNotPartOfTheConversation() {
+        let job = "[Cronjob \"Topic news digest\" output — scheduled job, not the user. Review it.]"
+        let rows = [
+            row("user", "what is on today", at: 1),
+            row("assistant", "Calendar is clear.", at: 2),
+            row("user", job, at: 3),
+            row("assistant", "Eight new items.", at: 4),
+            row("tool", "state written", at: 5),
+            row("user", "Message from 🤖 ruby (@ruby): the task is still open", at: 6),
+            row("assistant", "I'll leave it.", at: 7),
+        ]
+        let built = TranscriptItem.fromHistory(rows)
+        let texts = built.compactMap { item -> String? in
+            switch item.kind {
+            case .user(let t, _): return t
+            case .assistant(let t, _, _): return t
+            default: return nil
+            }
+        }
+        #expect(texts == ["what is on today", "Calendar is clear.", "Message from 🤖 ruby (@ruby): the task is still open", "I'll leave it."])
+        #expect(!texts.contains { $0.contains("Eight new") })
+        // The job's own chat is not a delivery into a conversation: its rows stay.
+        let own = [row("user", "Search the web for new items.", at: 1), row("assistant", "Eight new items.", at: 2)]
+        #expect(replies(TranscriptItem.fromHistory(own)) == ["Eight new items."])
+    }
+
     @Test func historyKeepsThinkingOutOfTheReplies() {
         // Still running: the last row may be thinking in progress.
         let running = [row("user", "rank the labs", at: 1), row("assistant", "", reasoning: "Searching first", at: 2)]

@@ -28,6 +28,8 @@ struct PendingRoute: Hashable, Sendable {
     var title: String?
     /// The tab to go back to when this chat closes (the way the compose circle's chats do).
     var returnTab: AppModel.AppTab?
+    /// The scheduled job a cron notification names, when it is not already that job's own chat.
+    var job: String? = nil
 
     /// What Approve or Deny answers (`ChatSession.approvalToAnswer(named:)`): that and nothing
     /// else, or with none the chat's approval when it has just one.
@@ -46,6 +48,7 @@ extension PendingRoute {
         kind = hermes["kind"] as? String
         requestID = hermes["request_id"] as? String
         cardID = hermes["card_id"] as? String
+        job = hermes["job"] as? String
     }
 
     /// The Live Activity's Approve / Deny (`vory://approval?session=…&choice=…&request=…`): its

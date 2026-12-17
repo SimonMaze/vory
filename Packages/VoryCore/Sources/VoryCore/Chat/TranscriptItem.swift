@@ -266,8 +266,30 @@ public struct TranscriptItem: Hashable, Sendable, Identifiable {
     /// `running`: the chat's turn is still going. `settled`: replies this device already showed
     /// as finished (normalized), so a turn started right after on another device does not take
     /// back the answer before it.
+    /// A scheduled job handed into a conversation (`[Cronjob "…"]`), not someone speaking.
+    /// The job's own chat is where that run lives; the conversation keeps the person and other bots.
+    public static func isJobDelivery(_ text: String?) -> Bool {
+        (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("[cronjob")
+    }
+
+    /// Drops each job delivery and the turn that answers it, through to the next message that is
+    /// not one. A person, or another bot, ends the run and stays.
+    static func omittingJobDeliveries(_ messages: [TranscriptMessage]) -> [TranscriptMessage] {
+        var out: [TranscriptMessage] = []
+        var skipping = false
+        for m in messages {
+            if m.role == "user" {
+                skipping = isJobDelivery(m.text)
+                if skipping { continue }
+            }
+            if skipping { continue }
+            out.append(m)
+        }
+        return out
+    }
+
     public static func fromHistory(_ messages: [TranscriptMessage], running: Bool = false, settled: Set<String> = []) -> [TranscriptItem] {
-        let messages = namingToolRows(messages)
+        let messages = omittingJobDeliveries(namingToolRows(messages))
         var out: [TranscriptItem] = []
         for (i, m) in messages.enumerated() {
             if let item = fromHistory(m, index: i) { out.append(item); continue }

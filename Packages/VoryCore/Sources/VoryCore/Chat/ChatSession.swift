@@ -1197,6 +1197,8 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
         isRunning = (r["running"]?.boolValue ?? info?.running ?? false) || sentSince
         if let inflight = r["inflight"], !inflight.isNull {
             let user = inflight["user"]?.stringValue ?? ""
+            // A job delivered into this chat is not this conversation. Its own chat, in Scheduled, has the run.
+            if !TranscriptItem.isJobDelivery(user) {
             let lastUser = items.last(where: { if case .user = $0.kind { return true }; return false })
             let lastUserText: String? = lastUser.flatMap { if case .user(let t, _) = $0.kind { return t }; return nil }
             // Where this turn begins in `messages`: mid-turn the gateway has already flushed the
@@ -1242,6 +1244,7 @@ public final class ChatSession: @MainActor Identifiable, ChatIdentity {
                 streamingItemID = id
                 items.append(TranscriptItem(id: id, kind: .assistant(text: partial, reasoning: nil, streaming: streaming)))
                 if !streaming { finishStreaming(finalText: nil) }
+            }
             }
         }
         // No reply streams in this snapshot: the one this device was drawing is history's row

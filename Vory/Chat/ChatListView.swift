@@ -374,10 +374,11 @@ struct ChatListView: View {
                 guard let r else { lastRouted = nil; return }
                 guard r != lastRouted else { return }
                 lastRouted = r
-                // Already looking at that chat: nothing to push (a second copy of the same chat
-                // used to land on top, and a confirmation asked there could go to the covered one).
-                guard model.visibleChatID != r.storedSessionID else { return }
-                open(ChatRoute(storedID: r.storedSessionID, title: r.title ?? (r.kind == "readonly" ? "Bot Chat" : nil), profile: r.profile, readOnly: r.kind == "readonly"),
+                // A job's notice opens that job's own chat, in Scheduled, not the conversation the delivery was copied into.
+                let target = jobRoute(r)
+                guard model.visibleChatID != target.id else { return }
+                if target.scheduled { prefs.scheduledOpen = true }
+                open(ChatRoute(storedID: target.id, title: target.title ?? (r.kind == "readonly" ? "Bot Chat" : nil), profile: r.profile, readOnly: r.kind == "readonly"),
                      returningTo: r.returnTab)
             }
             .alert("Delete group chat?", isPresented: Binding(get: { pendingRoomDelete != nil }, set: { if !$0 { pendingRoomDelete = nil } })) {
@@ -911,6 +912,20 @@ struct ChatListView: View {
     }
 
     // MARK: Scheduled (#673)
+
+    /// A cron notification opens that job's own chat, in the Scheduled section, not the conversation
+    /// the delivery was copied into. Already that chat, or no matching run loaded: the route's session.
+    private func jobRoute(_ r: PendingRoute) -> (id: String, title: String?, scheduled: Bool) {
+        guard r.kind == "cron" else { return (r.storedSessionID, r.title, false) }
+        if let own = sessions.first(where: { $0.id == r.storedSessionID }), ScheduledChats.isScheduled(own) {
+            return (own.id, own.displayTitle, true)
+        }
+        let job = (r.job ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !job.isEmpty, let hit = sessions.first(where: { ScheduledChats.isScheduled($0) && ($0.title ?? "").hasPrefix(job) }) {
+            return (hit.id, hit.displayTitle, true)
+        }
+        return (r.storedSessionID, r.title, false)
+    }
 
     /// The rows as drawn: the person's chats, and the scheduled ones for their section. A search's results are one flat
     /// list, as they are with projects.
